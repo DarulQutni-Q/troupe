@@ -12,6 +12,7 @@ import { useClaudeLimitActions } from '@/components/chat/claude-account/limit-ac
 import { useCodexLimitActions } from '@/components/chat/codex-account/limit-actions'
 import { useCodexLimitProbe } from '@/components/chat/codex-account/limit-probe'
 import { ComuConsentCardHost } from '@/components/comu/ComuConsentCardHost'
+import { DeviceChangesBanner } from '@/components/DeviceChangesBanner'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { ExternalLinkConfirmHost } from '@/components/external-link/ExternalLinkConfirm'
 import { GlobalContextMenu } from '@/components/GlobalContextMenu'
@@ -28,6 +29,7 @@ import { useWindowState } from '@/hooks/use-window-state'
 import { primeServerCapability } from '@/lib/tauri-runtime'
 import { getCurrentWindow } from '@/lib/tauri-window'
 import { ensureClientIdentity } from '@/lib/web-client-identity'
+import { useRuneFallbackNotice } from '@/pages/app-preferences/rune-fallback-notice'
 import { useUpdateToast } from './components/UpdateAvailableToast'
 import { WhatsNewModal } from './components/WhatsNewModal'
 import { useAcpAgents } from './hooks/use-acp-agents'
@@ -117,6 +119,7 @@ function AppEffects(): null {
   // Desktop classic window only: the first start after install/upgrade fetches
   // Rune in the background and offers "Restart into Rune" once it is ready.
   useRuneReadyToast()
+  useRuneFallbackNotice()
   useRuneBootFallbackNotice()
   useVisibilityState()
   useTerminalExitNotification()
@@ -238,6 +241,7 @@ export default function TauriApp(): React.JSX.Element {
           <GlobalContextMenu>
             <ErrorBoundary context="App Root">
               <AppEffects />
+              <DeviceChangesBanner />
               <Toaster />
               <ExternalLinkConfirmHost />
               {/* Headless ACP auth: global host for the browser-open paste-back

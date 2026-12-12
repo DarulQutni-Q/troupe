@@ -200,6 +200,10 @@ pub(in crate::web::ws) struct HandlerEnv {
     pub(in crate::web::ws) subscriptions: Arc<Subscriptions>,
     /// Attributes ticket answers (first-wins) to this connection.
     pub(in crate::web::ws) connection_id: ClientId,
+    /// The access a Troupe Connect device would enroll with on this
+    /// connection (the host-wide write switch and policy): a view-only
+    /// ceiling refuses `devices.request_changes`.
+    pub(in crate::web::ws) connect_access_ceiling: crate::web::auth::registry::Access,
 }
 
 impl HandlerEnv {
@@ -230,6 +234,7 @@ impl HandlerEnv {
             out_tx,
             subscriptions: Arc::clone(&conn.subscriptions),
             connection_id: conn.access.connection_id(),
+            connect_access_ceiling: conn.access.legacy_token_access(),
         }
     }
 
@@ -601,6 +606,13 @@ fn pre_auth_reply(request: &WsRequest, conn: &mut ConnState, env: &HandlerEnv) -
                 device.id.clone(),
                 conn.device_cancellation.clone(),
             ));
+            // A decline (or renewal) of the request to make changes that
+            // committed between reading this device and registering the
+            // socket missed it; wake it so it reconnects (1012) and its reply
+            // carries the request state that is current now.
+            if crate::web::auth::devices::change_request_moved(&auth, device) {
+                conn.device_cancellation.cancel();
+            }
         }
     }
     if conn.access.write_follows_remote_writes() {

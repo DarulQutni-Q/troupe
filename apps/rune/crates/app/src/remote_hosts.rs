@@ -758,6 +758,14 @@ pub(crate) fn native_device_auth(pairing: Option<client::device::Pairing>) -> Op
     })
 }
 
+/// [`native_device_auth`] for a Troupe Connect relay pairing link (#2840 H3).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn native_relay_device_auth(pairing: client::device::Pairing) -> Option<client::DeviceAuth> {
+    let dir = store::device_store_dir()?;
+    let store = std::sync::Arc::new(client::device::native_file::FileDeviceStore::new(&dir));
+    Some(client::DeviceAuth::with_relay_pairing(store, pairing))
+}
+
 /// The page protocol React's mixed-content rule keys on (`https:`), when there is one.
 pub fn page_protocol() -> Option<String> {
     #[cfg(target_arch = "wasm32")]
@@ -910,16 +918,21 @@ impl State {
         {
             return None;
         }
+        // #2840 H3 / #2844 review: every saved route goes to the client, which
+        // narrows each race to relay routes (and the relay factory, the only one
+        // that may send the code) while a relay pairing code is unspent, and races
+        // them all again once enrolled (`RacingWsClient::current_race_config`).
+        let routes = host.routes.clone();
+        let authenticate_payload: client::route_probe::AuthenticatePayload = std::sync::Arc::new(
+            device.route_payload_factory(config.client_instance_id.clone(), config.device_id.clone()),
+        );
         Some(client::raced_ws::RouteRaceConfig {
             host_id: host.id.clone(),
             public_spki: host.public_spki.clone(),
-            routes: host.routes.clone(),
+            routes,
             page_protocol: page_protocol(),
             last_successful_url: model::remote::last_successful_route_url(&host, self.remote_epoch.current()),
-            authenticate_payload: std::sync::Arc::new(device.route_payload_factory(
-                config.client_instance_id.clone(),
-                config.device_id.clone(),
-            )),
+            authenticate_payload,
         })
     }
 }

@@ -84,7 +84,8 @@ try {
 finally {
   if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
   Get-Process -Name troupe-server -ErrorAction SilentlyContinue |
-    Where-Object { $_.Path -and $_.Path.StartsWith($Dir) } |
+    # Read Path once: a server exiting with the app can drop it between two reads.
+    Where-Object { $path = $_.Path; $path -and $path.StartsWith($Dir) } |
     Stop-Process -Force -ErrorAction SilentlyContinue
   Start-Sleep -Seconds 2
   Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp

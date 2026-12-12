@@ -745,3 +745,179 @@ fn e2ee_relay_switches_mid_chat_to_healthy_lan_without_losing_events() {
     );
     assert_eq!(h.client.inner().cursor("s1").unwrap().last_seq, 2);
 }
+
+/// #2844 review: a fresh device that redeems a relay pairing code inside the
+/// relay probe's E2EE channel adopts that route with the issued credential.
+/// Before the fix the inner machine refused the local challenge for want of a
+/// credential (`DEVICE_AUTH_UNAVAILABLE`) and never saved the one issued.
+#[test]
+fn a_relay_pairing_enrollment_is_adopted_with_its_issued_credential() {
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+    use ring::aead::{AES_256_GCM, Aad, LessSafeKey, UnboundKey};
+    use ring::agreement::{
+        ECDH_P256, EphemeralPrivateKey, UnparsedPublicKey as AgreementPublicKey, agree_ephemeral,
+    };
+    use ring::hkdf::{HKDF_SHA256, Salt};
+    use ring::rand::SystemRandom;
+    use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
+    use crate::e2ee::{
+        Aes256KeyLen, DIR_CLIENT_TO_HOST, DIR_HOST_TO_CLIENT, E2EE_VERSION, E2eeClientFrame,
+        E2eeEncryptedFrame, E2eeHelloFrame, decode_p256_spki_raw, e2ee_hello_transcript,
+        encode_p256_spki, make_nonce,
+    };
+
+    let rng = SystemRandom::new();
+    let host_pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+    let host_pair =
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, host_pkcs8.as_ref(), &rng).unwrap();
+    let host_spki = encode_p256_spki(host_pair.public_key().as_ref());
+
+    let store = Arc::new(MemoryDeviceStore::new());
+    let device = DeviceAuth::with_relay_pairing(
+        store.clone(),
+        crate::device::Pairing {
+            code: "relay-code".into(),
+            host_id: "host-1".into(),
+            fingerprint: crate::device::host_fingerprint(&host_spki).unwrap(),
+        },
+    );
+    // Saved routes include LAN; while the code is unspent only the relay races.
+    let routes = vec![
+        route("http://192.168.1.20:8080", RouteKind::Lan),
+        route("https://connect.example.com", RouteKind::Relay),
+    ];
+    let race_cfg = RouteRaceConfig {
+        host_id: "host-1".into(),
+        public_spki: host_spki.clone(),
+        routes,
+        page_protocol: None,
+        last_successful_url: None,
+        authenticate_payload: Arc::new(device.route_payload_factory("tab-1".into(), "dev-1".into())),
+    };
+    let mut h = Harness {
+        client: RacingWsClient::new(
+            WsClient::new(Config { device: Some(device.clone()), token: None, ..config() }),
+            Some(race_cfg),
+        ),
+        now: 0.0,
+        opens: Vec::new(),
+        sent: Vec::new(),
+        closes: Vec::new(),
+    };
+    h.step(Event::Start);
+    for _ in 0..4 {
+        if !h.opens.is_empty() {
+            break;
+        }
+        h.now += 1.0;
+        h.step(Event::Tick);
+    }
+    assert_eq!(h.opens.len(), 1, "only the relay route races: {:?}", h.opens);
+    let (relay_socket, url) = h.opens[0].clone();
+    assert_eq!(url, "wss://connect.example.com/v1/relay/host-1/ws");
+
+    let host_eph = EphemeralPrivateKey::generate(&ECDH_P256, &rng).unwrap();
+    let eph_spki = encode_p256_spki(host_eph.compute_public_key().unwrap().as_ref());
+    let sig = host_pair
+        .sign(&rng, e2ee_hello_transcript("host-1", "chan-pair", &eph_spki).as_bytes())
+        .unwrap();
+    let hello = serde_json::to_string(&E2eeHelloFrame {
+        kind: "e2ee_hello".into(),
+        version: E2EE_VERSION,
+        host_id: "host-1".into(),
+        channel_id: "chan-pair".into(),
+        host_public_spki: host_spki.clone(),
+        ephemeral_spki: eph_spki,
+        signature: B64.encode(sig.as_ref()),
+    })
+    .unwrap();
+    h.step(Event::Socket(SocketEvent::Opened(relay_socket)));
+    h.step(Event::Socket(SocketEvent::Text(relay_socket, hello)));
+    let reply = h
+        .sent
+        .iter()
+        .find(|(s, f)| *s == relay_socket && f["type"] == "e2ee_client")
+        .expect("e2ee_client frame sent")
+        .1
+        .clone();
+    let reply: E2eeClientFrame = serde_json::from_value(reply).unwrap();
+    let client_raw = decode_p256_spki_raw(&reply.ephemeral_spki).unwrap();
+    let shared =
+        agree_ephemeral(host_eph, &AgreementPublicKey::new(&ECDH_P256, &client_raw), |s| s.to_vec()).unwrap();
+    let prk = Salt::new(HKDF_SHA256, b"chan-pair").extract(&shared);
+    let key = |info: &[u8]| {
+        let mut k = [0u8; 32];
+        prk.expand(&[info], Aes256KeyLen).and_then(|okm| okm.fill(&mut k)).unwrap();
+        LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &k).unwrap())
+    };
+    let host_recv = key(b"troupe-e2ee-c2h-v1");
+    let host_send = key(b"troupe-e2ee-h2c-v1");
+    let mut seq = 0_u64;
+    let mut seal = |plain: Value| -> String {
+        let mut buf = plain.to_string().into_bytes();
+        host_send
+            .seal_in_place_append_tag(make_nonce(DIR_HOST_TO_CLIENT, seq), Aad::empty(), &mut buf)
+            .unwrap();
+        let frame = serde_json::to_string(&E2eeEncryptedFrame { kind: "e2ee_msg".into(), seq, ct: B64.encode(&buf) })
+            .unwrap();
+        seq += 1;
+        frame
+    };
+    let open = |frame: &Value| -> Value {
+        let enc: E2eeEncryptedFrame = serde_json::from_value(frame.clone()).unwrap();
+        let mut ct = B64.decode(&enc.ct).unwrap();
+        let plain = host_recv
+            .open_in_place(make_nonce(DIR_CLIENT_TO_HOST, enc.seq), Aad::empty(), &mut ct)
+            .unwrap();
+        serde_json::from_slice(plain).unwrap()
+    };
+
+    let challenge = json!({
+        "sid": null, "seq": 0, "type": "authChallenge",
+        "payload": { "version": 2, "hostId": "host-1", "publicSpki": host_spki,
+                     "nonce": "nonce-pair", "expiresAt": 30_000, "carrier": "ws" }
+    });
+    h.step(Event::Socket(SocketEvent::Text(relay_socket, seal(challenge))));
+    let auth = h
+        .sent
+        .iter()
+        .filter(|(s, f)| *s == relay_socket && f["type"] == "e2ee_msg")
+        .map(|(_, f)| open(f))
+        .find(|f| f["type"] == "authenticate")
+        .expect("the probe authenticates inside the E2EE channel");
+    assert_eq!(auth["payload"]["pairingCode"], "relay-code");
+
+    let enrolled = json!({
+        "id": "route-probe-authenticate",
+        "ok": true,
+        "payload": {
+            "version": 2,
+            "host": {"id": "host-1", "displayName": "Host", "publicSpki": host_spki, "generation": 1},
+            "device": {"id": "dev-enrolled", "approval": "approved", "access": "full-control"},
+            "credential": "issued-credential",
+            "historyMode": "server"
+        }
+    });
+    let outputs = h.step(Event::Socket(SocketEvent::Text(relay_socket, seal(enrolled))));
+    assert_eq!(h.client.winner().unwrap().route.kind, RouteKind::Relay);
+    assert!(
+        !format!("{outputs:?}").contains("DEVICE_AUTH_UNAVAILABLE"),
+        "the adopted route was refused locally: {outputs:?}"
+    );
+    assert_eq!(
+        store.load("host-1").and_then(|r| r.credential).as_deref(),
+        Some("issued-credential"),
+        "the issued credential is saved"
+    );
+
+    // The adopted session is live: a subscribe goes out, sealed, on the relay socket.
+    h.step(Event::Command(Command::Subscribe { session_id: "s1".into(), cursor: Cursor::default() }));
+    let subscribed = h
+        .sent
+        .iter()
+        .filter(|(s, f)| *s == relay_socket && f["type"] == "e2ee_msg")
+        .map(|(_, f)| open(f))
+        .any(|f| f["type"] == "subscribe");
+    assert!(subscribed, "the adopted relay session did not authenticate");
+}

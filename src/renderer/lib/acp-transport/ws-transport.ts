@@ -1,13 +1,19 @@
+import { toast } from 'sonner'
 import { setActiveRemoteRoute } from '../active-remote-route'
 import {
   DEVICE_CHALLENGE_WAIT_MS,
   DeviceApprovalRefusal,
   DeviceAuth,
   deviceRefusalKind,
+  isPairingCodeRefusal,
+  isRouteRaceRefusal,
+  PAIRING_LINK_SPENT_DETAIL,
+  PAIRING_LINK_SPENT_TITLE,
   pollDeviceApproval,
   validDeviceChallenge
 } from '../device-auth'
 import { recordDeviceEnrollment, recordDeviceRefusal } from '../device-auth-persist'
+import { noteDeviceAuthenticated } from '../device-changes-request'
 import { type DeviceChallenge, deviceSecurityState } from '../device-credential'
 import {
   hasStoredDeviceCredential,
@@ -55,6 +61,7 @@ import type {
   DevicePublic,
   DevicesListReply,
   DevicesRejectReply,
+  DevicesRequestChangesReply,
   DevicesRevokeReply,
   PairingCreateReply,
   PushConfigReply,
@@ -2303,6 +2310,10 @@ export class WsAcpTransport implements AcpTransport {
     return this.request<DevicePublic>('devices.set_access', { deviceId, access })
   }
 
+  async requestDeviceChanges(): Promise<DevicesRequestChangesReply> {
+    return this.request<DevicesRequestChangesReply>('devices.request_changes', {})
+  }
+
   getAuthenticatedDeviceId(): string | null {
     return this.authenticatedDeviceId ?? this.deviceAuth.deviceId
   }
@@ -2726,12 +2737,24 @@ export class WsAcpTransport implements AcpTransport {
   /** Hand an already-authenticated probe socket to the ordinary transport machinery. */
   private adoptAuthenticatedSocket(winner: RouteRaceWinner<WebSocket>): void {
     this.wireAdoptedSocket(winner.connection)
-    const replyDevice = (winner.rawAuthReply as { device?: { id?: unknown; access?: unknown } })
-      ?.device
+    const reply = (winner.rawAuthReply ?? {}) as {
+      device?: { id?: unknown; access?: unknown }
+      host?: { displayName?: unknown }
+      changesRequested?: unknown
+      canRequestChanges?: unknown
+      approvalCode?: unknown
+    }
+    const replyDevice = reply.device
+    const displayName = reply.host?.displayName
     this.finishAuthenticatedHandshake(
       {
+        // The winner's verified host identity wins over the reply's.
         hostId: winner.hostId,
+        ...(typeof displayName === 'string' ? { host: { id: winner.hostId, displayName } } : {}),
         ...(replyDevice && typeof replyDevice === 'object' ? { device: replyDevice } : {}),
+        changesRequested: reply.changesRequested,
+        canRequestChanges: reply.canRequestChanges,
+        approvalCode: reply.approvalCode,
         historyMode: winner.historyMode,
         runtimePolicy: winner.runtimePolicy
       },
@@ -2833,13 +2856,29 @@ export class WsAcpTransport implements AcpTransport {
     // endpoint's self-asserted challenge cannot prove control of the pinned
     // host key. Until the credential unit injects signing, stay on the
     // configured origin socket rather than entering a race that cannot win.
-    if (
-      savedHost &&
-      !this.authenticateRoutePayload &&
-      ((await this.deviceAuth.restore(savedHost.id)) || hasConnectSession())
-    ) {
-      this.authenticateRoutePayload = ({ challenge }) =>
-        this.deviceAuth.payload(challenge as DeviceChallenge, null, true)
+    if (savedHost && !this.authenticateRoutePayload) {
+      const enrolledOrSignedIn =
+        (await this.deviceAuth.restore(savedHost.id)) || hasConnectSession()
+      // #2840 H3: a relay pairing link races its relay route with the code.
+      // The code only rides the E2EE relay, whose handshake proves the pinned
+      // host key; a direct route's self-asserted challenge cannot.
+      // Until that code enrolls this device, it is the only enrollment
+      // method on every route, signed in or not (#2844 review): a direct
+      // route racing a Connect grant could replace the relay's credential.
+      const relayPairing = this.deviceAuth.hasRelayPairingFor(savedHost.id)
+      if (enrolledOrSignedIn || relayPairing) {
+        this.authenticateRoutePayload = ({ route, challenge }) => {
+          if (relayPairing && !this.deviceAuth.hasCredential && route.kind !== 'relay') {
+            throw new Error('A pairing code is only sent over the encrypted relay')
+          }
+          return this.deviceAuth.payload(
+            challenge as DeviceChallenge,
+            null,
+            true,
+            route.kind === 'relay'
+          )
+        }
+      }
     }
     this.deviceChallenge = null
     this.deviceChallengeFailure = null
@@ -2854,20 +2893,7 @@ export class WsAcpTransport implements AcpTransport {
       } catch (error) {
         const refusal = (error instanceof RouteRaceError ? error.failures : [error]).find(
           (failure): failure is AcpTransportError =>
-            failure instanceof AcpTransportError &&
-            [
-              'DEVICE_REVOKED',
-              'DEVICE_REJECTED',
-              'DEVICE_PENDING',
-              'AUTH_REVOKED',
-              'AUTH_NOT_APPROVED',
-              'AUTH_WRONG_KEY',
-              'AUTH_UNKNOWN_CREDENTIAL',
-              'AUTH_INVALID_SECRET',
-              WS_ERROR_CODES.UNAUTHORIZED,
-              WS_ERROR_CODES.PROTOCOL_VERSION_MISMATCH,
-              WS_ERROR_CODES.INVALID_CLIENT_IDENTITY
-            ].includes(failure.code)
+            failure instanceof AcpTransportError && isRouteRaceRefusal(failure.code)
         )
         if (refusal) {
           await recordDeviceRefusal(
@@ -2875,6 +2901,12 @@ export class WsAcpTransport implements AcpTransport {
             refusal.code,
             'WsAcpTransport.wireAdoptedSocket'
           )
+          if (isPairingCodeRefusal(refusal.code)) {
+            toast.error(PAIRING_LINK_SPENT_TITLE, {
+              id: 'pairing-link-spent',
+              description: PAIRING_LINK_SPENT_DETAIL
+            })
+          }
           const refusalKind = deviceRefusalKind(refusal.code)
           if (
             refusalKind === 'revoked' ||
@@ -4084,11 +4116,14 @@ export class WsAcpTransport implements AcpTransport {
   private finishAuthenticatedHandshake(
     auth: {
       hostId?: string
-      host?: { id?: unknown }
+      host?: { id?: unknown; displayName?: unknown }
       device?: { id?: unknown; access?: unknown }
       capabilities?: { write?: unknown }
       historyMode?: HistoryMode
       runtimePolicy?: AcpRuntimePolicy
+      changesRequested?: unknown
+      canRequestChanges?: unknown
+      approvalCode?: unknown
     },
     adopted = false,
     authenticatedWithCredential = adopted
@@ -4124,6 +4159,10 @@ export class WsAcpTransport implements AcpTransport {
     this.noteAuthenticatedHost(auth)
     if (this.deviceAuth.hasCredential) {
       flagDeviceAuthenticated()
+      // A Troupe Connect device opens view-only; show its request to make
+      // changes (asking for the code only when this device holds none for
+      // this host) or offer Make changes.
+      void noteDeviceAuthenticated(auth, () => this.requestDeviceChanges())
     }
     if (authenticatedWithCredential && this.deviceAuth.hasCredential) {
       const activeId = getActiveHostId()

@@ -28,6 +28,14 @@ pub const DEVICE_ACCESS_COMPAT_UNSUPPORTED_MESSAGE: &str =
 /// Refusal for a full-control change while administrator policy caps remote
 /// access at view-only. The message is the policy's own admin text.
 pub const REMOTE_POLICY_VIEW_ONLY_CODE: &str = "REMOTE_POLICY_VIEW_ONLY";
+/// Refusal for `devices.request_changes` from a device that cannot ask: not a
+/// signed Troupe Connect device, not approved, or already able to make changes.
+pub const DEVICE_CHANGES_NOT_ALLOWED_CODE: &str = "DEVICE_CHANGES_NOT_ALLOWED";
+pub const DEVICE_CHANGES_NOT_ALLOWED_MESSAGE: &str =
+    "only an approved view-only Troupe Connect device can ask to make changes";
+/// The shared approval-slot limit (pending devices plus open change requests).
+pub const DEVICE_PENDING_LIMIT_CODE: &str = "PAIRING_PENDING_LIMIT";
+pub const DEVICE_PENDING_LIMIT_MESSAGE: &str = "too many devices are waiting for approval";
 pub const DEVICE_MANAGEMENT_UNAVAILABLE_CODE: &str = "AUTH_UNAVAILABLE";
 pub const DEVICE_MANAGEMENT_UNAVAILABLE_MESSAGE: &str = "device registry unavailable";
 
@@ -67,6 +75,7 @@ pub(crate) fn public_device(device: &Device) -> DevicePublic {
         },
         compat: matches!(device.origin, DeviceOrigin::Compat),
         requires_token_rotation: matches!(device.origin, DeviceOrigin::Compat),
+        changes_requested: device.changes_requested(),
     }
 }
 
@@ -154,8 +163,12 @@ pub(crate) fn approve_device(
             super::principal::DEVICE_REVOKED_MESSAGE,
         ));
     }
-    if !matches!(current.approval, Approval::Pending) {
+    let changes = current.changes_requested();
+    if !changes && !matches!(current.approval, Approval::Pending) {
         return Err(error(DEVICE_NOT_PENDING_CODE, DEVICE_NOT_PENDING_MESSAGE));
+    }
+    if changes {
+        refuse_full_control_under_policy(&access, crate::web::host_policy::current())?;
     }
     let valid = current
         .approval_code_hash
@@ -175,7 +188,16 @@ pub(crate) fn approve_device(
         .map(public_device)
         .ok_or(error(DEVICE_NOT_FOUND_CODE, DEVICE_NOT_FOUND_MESSAGE))?;
     drop(registry);
-    log::info!("Remote device approved");
+    if changes {
+        // Wake the device's sockets so they reconnect (1012) with the new
+        // access at once; an unchanged view-only access wakes nothing.
+        if matches!(public.access, DeviceAccess::FullControl) {
+            let _ = auth.cancel_device_sockets_except(device_id, None);
+        }
+        log::info!("Remote device allowed to make changes ({:?})", public.access);
+    } else {
+        log::info!("Remote device approved");
+    }
     Ok(public)
 }
 
@@ -205,10 +227,16 @@ pub(crate) fn approve_device_as_operator(
             super::principal::DEVICE_REVOKED_MESSAGE,
         ));
     }
-    if !matches!(current.approval, Approval::Pending) {
+    let changes = current.changes_requested();
+    if !changes && !matches!(current.approval, Approval::Pending) {
         return Err(error(DEVICE_NOT_PENDING_CODE, DEVICE_NOT_PENDING_MESSAGE));
     }
-    let access = access.unwrap_or(current.access);
+    // A request to make changes asks for full control; an enrollment keeps
+    // the access the device requested while pairing.
+    let access = access.unwrap_or(if changes { Access::FullControl } else { current.access });
+    if changes {
+        refuse_full_control_under_policy(&access, crate::web::host_policy::current())?;
+    }
     registry.approve(auth.dir(), device_id, access).map_err(|_| unavailable)?;
     let public = registry
         .devices
@@ -217,7 +245,16 @@ pub(crate) fn approve_device_as_operator(
         .map(public_device)
         .ok_or(error(DEVICE_NOT_FOUND_CODE, DEVICE_NOT_FOUND_MESSAGE))?;
     drop(registry);
-    log::info!("Remote device approved by the host-local operator");
+    if changes {
+        // Wake the device's sockets so they reconnect (1012) with the new
+        // access at once; an unchanged view-only access wakes nothing.
+        if matches!(public.access, DeviceAccess::FullControl) {
+            let _ = auth.cancel_device_sockets_except(device_id, None);
+        }
+        log::info!("Remote device allowed to make changes by the host-local operator ({:?})", public.access);
+    } else {
+        log::info!("Remote device approved by the host-local operator");
+    }
     Ok(public)
 }
 
@@ -384,25 +421,54 @@ pub(crate) fn principal_access_changed(
 }
 
 /// The close frame for a signed socket woken by its device cancellation
-/// token. An access change wakes the token too, so a socket whose device is
-/// still approved with a different access reconnects with 1012
-/// `DEVICE_ACCESS_CHANGED`; every other wake (revocation) keeps the 4001
-/// revoked close.
+/// token. Only a device that may no longer stay (revoked, rejected, or
+/// pending again after approval) gets the 4001 revoked close; a device that is
+/// still allowed reconnects with 1012 `DEVICE_ACCESS_CHANGED`. Deciding from
+/// the live state, not from whether the access differs, keeps a socket that
+/// authenticated with the new access just before an access-change wake from
+/// being told it was revoked.
 pub(crate) fn device_wake_close(
     auth: Option<&RemoteAuth>,
     principal: Option<&DevicePrincipal>,
 ) -> (u16, &'static str) {
-    if principal_access_changed(auth, principal) {
+    let still_allowed = principal
+        .and_then(DevicePrincipal::signed_device)
+        .zip(auth)
+        .is_some_and(|((device_id, _, approval), auth)| {
+            !super::principal::device_socket_must_close(auth.live_state(device_id), approval)
+        });
+    if still_allowed {
         (DEVICE_ACCESS_CHANGED_CLOSE_CODE, DEVICE_ACCESS_CHANGED_REASON)
     } else {
         (4001, super::principal::DEVICE_REVOKED_CODE)
     }
 }
 
+/// Whether the request to make changes of `seen` (a row read before its
+/// socket registered for wakes) differs from the live registry: opened,
+/// closed or given another code since. A socket registered after such a
+/// change missed its wake, so the caller wakes it itself.
+pub(crate) fn change_request_moved(auth: &RemoteAuth, seen: &Device) -> bool {
+    auth.device(&seen.id).is_some_and(|live| {
+        live.changes_requested() != seen.changes_requested()
+            || (live.changes_requested() && live.approval_code_hash != seen.approval_code_hash)
+    })
+}
+
+/// What [`reject_device`] did, decided under the registry lock.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum RejectOutcome {
+    /// A device waiting for enrollment approval is now rejected (or already was).
+    Rejected,
+    /// An approved view-only device's request to make changes was declined;
+    /// it stays approved and view-only. Carries its new public row.
+    ChangesDeclined(DevicePublic),
+}
+
 pub(crate) fn reject_device(
     auth: &RemoteAuth,
     device_id: &str,
-) -> Result<(), ManagementError> {
+) -> Result<RejectOutcome, ManagementError> {
     let unavailable = error(
         DEVICE_MANAGEMENT_UNAVAILABLE_CODE,
         DEVICE_MANAGEMENT_UNAVAILABLE_MESSAGE,
@@ -421,7 +487,25 @@ pub(crate) fn reject_device(
         ));
     }
     if matches!(current.approval, Approval::Rejected) {
-        return Ok(());
+        return Ok(RejectOutcome::Rejected);
+    }
+    if current.changes_requested() {
+        // Declining a request to make changes keeps the device view-only and
+        // starts the longer cooldown before it may ask again.
+        registry.set_change_request(auth.dir(), device_id, None).map_err(|_| unavailable)?;
+        auth.change_requests.lock().record_denied(device_id, super::change_requests::now_ms());
+        let public = registry
+            .devices
+            .iter()
+            .find(|device| device.id == device_id)
+            .map(public_device)
+            .ok_or(error(DEVICE_NOT_FOUND_CODE, DEVICE_NOT_FOUND_MESSAGE))?;
+        drop(registry);
+        // A view-only requester gets no device-list events, so wake its
+        // sockets: they reconnect (1012) and learn the request is closed.
+        auth.cancel_device_sockets_except(device_id, None);
+        log::info!("Remote device request to make changes declined; it stays view-only");
+        return Ok(RejectOutcome::ChangesDeclined(public));
     }
     if !matches!(current.approval, Approval::Pending) {
         return Err(error(DEVICE_NOT_PENDING_CODE, DEVICE_NOT_PENDING_MESSAGE));
@@ -429,8 +513,24 @@ pub(crate) fn reject_device(
     registry.reject(auth.dir(), device_id).map_err(|_| unavailable)?;
     drop(registry);
     log::info!("Remote device rejected");
+    Ok(RejectOutcome::Rejected)
+}
+
+fn refuse_full_control_under_policy(
+    access: &Access,
+    policy: crate::web::host_policy::RemotePolicy,
+) -> Result<(), ManagementError> {
+    if matches!(access, Access::FullControl) && policy.forces_view_only() {
+        log::warn!("Remote device request to make changes refused by administrator policy");
+        return Err(error(
+            REMOTE_POLICY_VIEW_ONLY_CODE,
+            crate::web::host_policy::ADMIN_VIEW_ONLY_MESSAGE,
+        ));
+    }
     Ok(())
 }
+
+pub(crate) use super::change_requests::request_device_changes;
 
 pub(crate) fn revoke_device(
     auth: &RemoteAuth,
