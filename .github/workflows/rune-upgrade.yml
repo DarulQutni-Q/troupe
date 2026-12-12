@@ -60,11 +60,21 @@ jobs:
         run: |
           set -euo pipefail
           [[ -n "$RUN_ID" ]] || { echo "::error::build_candidate needs candidate_run_id"; exit 1; }
-          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n rune-web-bundle -D apps/rune/target/web-troupe
-          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n mcp-registry-snapshot -D mcp-snapshot
-          rm -rf src-tauri/resources/mcp-registry && mkdir -p src-tauri/resources && mv mcp-snapshot src-tauri/resources/mcp-registry
-          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n rune-nightly-linux-x64 -D rune-archive
-          version=$(tar -xzOf rune-archive/troupe-rune-*-linux-x64.tar.gz VERSION | tr -d '[:space:]')
+          # Only this repo's nightly or release runs: their artifacts come from dev or a tag.
+          path=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq .path)
+          case "$path" in
+            .github/workflows/nightly.yml | .github/workflows/release.yml) ;;
+            *) echo "::error::run $RUN_ID is not a nightly.yml or release.yml run"; exit 1 ;;
+          esac
+          dl="$RUNNER_TEMP/candidate-run"
+          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n rune-web-bundle -D "$dl/web"
+          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n mcp-registry-snapshot -D "$dl/mcp"
+          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n rune-nightly-linux-x64 -D "$dl/rune"
+          mkdir -p apps/rune/target src-tauri/resources
+          rm -rf apps/rune/target/web-troupe src-tauri/resources/mcp-registry
+          cp -r "$dl/web" apps/rune/target/web-troupe
+          cp -r "$dl/mcp" src-tauri/resources/mcp-registry
+          version=$(tar -xzOf "$dl"/rune/troupe-rune-*-linux-x64.tar.gz VERSION | tr -d '[:space:]')
           echo "VERSION=$version" >> "$GITHUB_ENV"
           test -s apps/rune/target/web-troupe/index.html
 
@@ -165,10 +175,10 @@ jobs:
           BASELINE_TAG: ${{ inputs.baseline_tag || 'v0.7.0' }}
         run: |
           set -euo pipefail
-          mkdir -p baseline
-          gh release download "$BASELINE_TAG" -R "$GITHUB_REPOSITORY" -D baseline \
+          mkdir -p "$RUNNER_TEMP/baseline"
+          gh release download "$BASELINE_TAG" -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/baseline" \
             -p "Troupe_${BASELINE_TAG#v}_amd64.AppImage" -p troupe-server
-          ls -l baseline
+          ls -l "$RUNNER_TEMP/baseline"
 
       - name: Download the candidate
         env:
@@ -178,30 +188,37 @@ jobs:
           BUILT: ${{ needs.build-candidate.result == 'success' }}
         run: |
           set -euo pipefail
-          mkdir -p candidate
+          cand="$RUNNER_TEMP/candidate"
+          mkdir -p "$cand"
           if [[ -n "$RUN_ID" ]]; then
+            # Only this repo's nightly or release runs: their artifacts come from dev or a tag.
+            path=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq .path)
+            case "$path" in
+              .github/workflows/nightly.yml | .github/workflows/release.yml) ;;
+              *) echo "::error::run $RUN_ID is not a nightly.yml or release.yml run"; exit 1 ;;
+            esac
             if [[ "$BUILT" == true ]]; then
-              gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n rune-upgrade-candidate-appimage -D candidate/app
+              gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n rune-upgrade-candidate-appimage -D "$cand/app"
             else
-              gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n nightly-linux-x64 -D candidate/app
+              gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n nightly-linux-x64 -D "$cand/app"
             fi
-            gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n rune-nightly-linux-x64 -D candidate/rune
-            archive=$(find candidate/rune -name 'troupe-rune-*-linux-x64.tar.gz' | head -1)
+            gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n rune-nightly-linux-x64 -D "$cand/rune"
+            archive=$(find "$cand/rune" -name 'troupe-rune-*-linux-x64.tar.gz' | head -1)
             version=$(tar -xzOf "$archive" VERSION | tr -d '[:space:]')
-            appimage=$(find candidate/app -name "*_${version}_amd64.AppImage" | head -1)
+            appimage=$(find "$cand/app" -name "*_${version}_amd64.AppImage" | head -1)
           else
             case "$TAG" in
               nightly) manifest=rune-nightly.json ;;
               *) manifest=rune-stable.json ;;
             esac
-            gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D candidate -p "$manifest"
-            version=$(jq -r .version "candidate/$manifest")
-            gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D candidate \
+            gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D "$cand" -p "$manifest"
+            version=$(jq -r .version "$cand/$manifest")
+            gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D "$cand" \
               -p "troupe-rune-$version-linux-x64.tar.gz" -p "troupe-rune-$version-linux-x64.tar.gz.sig" \
               -p "Troupe_${version}_amd64.AppImage" ||
               { echo "::error::release $TAG has no Troupe_${version}_amd64.AppImage beside its Rune $version archive"; exit 1; }
-            archive="candidate/troupe-rune-$version-linux-x64.tar.gz"
-            appimage="candidate/Troupe_${version}_amd64.AppImage"
+            archive="$cand/troupe-rune-$version-linux-x64.tar.gz"
+            appimage="$cand/Troupe_${version}_amd64.AppImage"
           fi
           [[ -s "${appimage:-}" ]] || { echo "::error::no Troupe AppImage for Rune $version"; exit 1; }
           [[ -s "$archive.sig" ]] || { echo "::error::no signature beside $archive"; exit 1; }
@@ -216,8 +233,8 @@ jobs:
         run: |
           dbus-run-session -- xvfb-run -a -s '-screen 0 1280x800x24' \
             bash scripts/rune/upgrade-test.sh \
-              --baseline-appimage "baseline/Troupe_${BASELINE_TAG#v}_amd64.AppImage" \
-              --baseline-server baseline/troupe-server \
+              --baseline-appimage "$RUNNER_TEMP/baseline/Troupe_${BASELINE_TAG#v}_amd64.AppImage" \
+              --baseline-server "$RUNNER_TEMP/baseline/troupe-server" \
               --candidate-appimage "$appimage" \
               --candidate-archive "$archive" \
               --out upgrade-out
