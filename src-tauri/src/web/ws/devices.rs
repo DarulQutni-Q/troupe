@@ -3,7 +3,7 @@
 use super::*;
 use crate::web::auth::devices::{
     approve_device, emit_device_access_changed, ensure_manager, list_devices, reject_device, request_device_changes, revoke_device,
-    set_device_access_and_wake, ManagementError,
+    set_device_access_and_wake, ManagementError, RejectOutcome,
 };
 use crate::web::auth::principal::RemoteAuth;
 use crate::web::auth::registry::Access;
@@ -168,16 +168,12 @@ pub(super) async fn handle_devices_reject(id: String, payload: &Value, env: &Han
         Ok(payload) => payload,
         Err(reply) => return *reply,
     };
-    let request_open = auth.device(&payload.device_id).is_some_and(|device| device.changes_requested());
-    if let Err(error) = reject_device(&auth, &payload.device_id) {
-        return refusal(id, error);
-    }
-    if request_open {
+    match reject_device(&auth, &payload.device_id) {
         // Declining a request to make changes keeps the device approved and
         // view-only; tell open device lists so the request row goes away.
-        if let Some(device) = auth.device(&payload.device_id) {
-            emit_device_access_changed(&auth, &crate::web::auth::devices::public_device(&device));
-        }
+        Ok(RejectOutcome::ChangesDeclined(device)) => emit_device_access_changed(&auth, &device),
+        Ok(RejectOutcome::Rejected) => {}
+        Err(error) => return refusal(id, error),
     }
     ok_with_payload(
         id,
@@ -215,8 +211,9 @@ pub(super) async fn handle_devices_set_access(id: String, payload: &Value, env: 
 
 /// `devices.request_changes`: the signed device on this connection, approved
 /// view-only through Troupe Connect, asks the owner to let it make changes. It
-/// gets a fresh six-digit code to show; open device-management screens get the
-/// request through `device.paired` with the same code.
+/// gets a six-digit code to show (the open request's own code when it asks
+/// again); open device-management screens get a new code through
+/// `device.paired`. Refused while this connection's ceiling is view-only.
 pub(super) async fn handle_devices_request_changes(id: String, payload: &Value, env: &HandlerEnv) -> WsReply {
     let Some(device_id) = env
         .principal
@@ -241,16 +238,27 @@ pub(super) async fn handle_devices_request_changes(id: String, payload: &Value, 
         Ok(payload) => payload,
         Err(reply) => return *reply,
     };
-    match request_device_changes(&auth, &device_id, crate::web::host_policy::current()) {
-        Ok((_, approval_code)) => {
-            if let Some(device) = auth.device(&device_id) {
-                auth.emit_device_paired(&device, Some(approval_code.clone()), false);
+    let issued = request_device_changes(
+        &auth,
+        &device_id,
+        crate::web::host_policy::current(),
+        env.connect_access_ceiling.clone(),
+        crate::web::auth::change_requests::now_ms(),
+    );
+    match issued {
+        Ok(issued) => {
+            // Only a new code reaches this computer's device lists; handing
+            // back the open request's code leaves them as they are.
+            if issued.fresh {
+                if let Some(device) = auth.device(&device_id) {
+                    auth.emit_device_paired(&device, Some(issued.approval_code.clone()), false);
+                }
             }
             ok_with_payload(
                 id,
                 &DevicesRequestChangesReply {
                     device_id,
-                    approval_code,
+                    approval_code: issued.approval_code,
                 },
             )
         }

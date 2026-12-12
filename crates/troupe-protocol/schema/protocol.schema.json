@@ -733,7 +733,7 @@
           "$ref": "#/$defs/DeviceAuthCapabilities"
         },
         "changesRequested": {
-          "description": "This device is approved view-only and its request to make changes is\nwaiting for the owner. The reply that created or renewed the request\ncarries its code in `approval_code`; a later sign-in gets a fresh code\nfrom `devices.request_changes`.",
+          "description": "This device is approved view-only and its request to make changes is\nwaiting for the owner. The reply that created or renewed the request\ncarries its code in `approval_code`; a later sign-in without a code\ngets the open request's code from `devices.request_changes`.",
           "type": "boolean"
         },
         "credential": {
@@ -920,7 +920,7 @@
       "type": "object"
     },
     "DevicesRequestChangesReply": {
-      "description": "`devices.request_changes` reply payload. `approval_code` is the six-digit\nhuman comparison code the device shows; it replaces any earlier code for\nthe same request and is not an authentication secret.",
+      "description": "`devices.request_changes` reply payload. `approval_code` is the six-digit\nhuman comparison code the device shows. Asking again while the request is\nopen returns the same code (for up to ten minutes); it is not an\nauthentication secret.",
       "properties": {
         "approvalCode": {
           "type": "string"

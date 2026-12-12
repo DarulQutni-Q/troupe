@@ -436,10 +436,20 @@ pub(crate) fn device_wake_close(
     }
 }
 
+/// What [`reject_device`] did, decided under the registry lock.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum RejectOutcome {
+    /// A device waiting for enrollment approval is now rejected (or already was).
+    Rejected,
+    /// An approved view-only device's request to make changes was declined;
+    /// it stays approved and view-only. Carries its new public row.
+    ChangesDeclined(DevicePublic),
+}
+
 pub(crate) fn reject_device(
     auth: &RemoteAuth,
     device_id: &str,
-) -> Result<(), ManagementError> {
+) -> Result<RejectOutcome, ManagementError> {
     let unavailable = error(
         DEVICE_MANAGEMENT_UNAVAILABLE_CODE,
         DEVICE_MANAGEMENT_UNAVAILABLE_MESSAGE,
@@ -458,14 +468,22 @@ pub(crate) fn reject_device(
         ));
     }
     if matches!(current.approval, Approval::Rejected) {
-        return Ok(());
+        return Ok(RejectOutcome::Rejected);
     }
     if current.changes_requested() {
-        // Declining a request to make changes keeps the device view-only.
+        // Declining a request to make changes keeps the device view-only and
+        // starts the longer cooldown before it may ask again.
         registry.set_change_request(auth.dir(), device_id, None).map_err(|_| unavailable)?;
+        auth.change_requests.lock().record_denied(device_id, super::change_requests::now_ms());
+        let public = registry
+            .devices
+            .iter()
+            .find(|device| device.id == device_id)
+            .map(public_device)
+            .ok_or(error(DEVICE_NOT_FOUND_CODE, DEVICE_NOT_FOUND_MESSAGE))?;
         drop(registry);
         log::info!("Remote device request to make changes declined; it stays view-only");
-        return Ok(());
+        return Ok(RejectOutcome::ChangesDeclined(public));
     }
     if !matches!(current.approval, Approval::Pending) {
         return Err(error(DEVICE_NOT_PENDING_CODE, DEVICE_NOT_PENDING_MESSAGE));
@@ -473,7 +491,7 @@ pub(crate) fn reject_device(
     registry.reject(auth.dir(), device_id).map_err(|_| unavailable)?;
     drop(registry);
     log::info!("Remote device rejected");
-    Ok(())
+    Ok(RejectOutcome::Rejected)
 }
 
 fn refuse_full_control_under_policy(
@@ -490,80 +508,7 @@ fn refuse_full_control_under_policy(
     Ok(())
 }
 
-fn six_digit_code() -> Result<String, ManagementError> {
-    let mut bytes = [0u8; 4];
-    getrandom::getrandom(&mut bytes).map_err(|_| {
-        error(DEVICE_MANAGEMENT_UNAVAILABLE_CODE, DEVICE_MANAGEMENT_UNAVAILABLE_MESSAGE)
-    })?;
-    Ok(format!("{:06}", u32::from_le_bytes(bytes) % 1_000_000))
-}
-
-/// `devices.request_changes`: an approved view-only Troupe Connect device
-/// asks the owner to let it make changes. Opens (or renews) the request with
-/// a fresh six-digit code and returns it for the device to show. The request
-/// takes one of the shared approval slots ([`super::pairing::MAX_PENDING_DEVICES`]).
-pub(crate) fn request_device_changes(
-    auth: &RemoteAuth,
-    device_id: &str,
-    policy: crate::web::host_policy::RemotePolicy,
-) -> Result<(DevicePublic, String), ManagementError> {
-    if policy.forces_view_only() {
-        log::warn!("Remote device request to make changes refused by administrator policy");
-        return Err(error(
-            REMOTE_POLICY_VIEW_ONLY_CODE,
-            crate::web::host_policy::ADMIN_VIEW_ONLY_MESSAGE,
-        ));
-    }
-    let unavailable = error(
-        DEVICE_MANAGEMENT_UNAVAILABLE_CODE,
-        DEVICE_MANAGEMENT_UNAVAILABLE_MESSAGE,
-    );
-    let mut registry = auth.registry.write();
-    let current = registry
-        .devices
-        .iter()
-        .find(|device| device.id == device_id)
-        .cloned()
-        .ok_or(error(DEVICE_NOT_FOUND_CODE, DEVICE_NOT_FOUND_MESSAGE))?;
-    if current.revoked {
-        return Err(error(
-            super::principal::DEVICE_REVOKED_CODE,
-            super::principal::DEVICE_REVOKED_MESSAGE,
-        ));
-    }
-    if !matches!(current.approval, Approval::Approved)
-        || !matches!(current.access, Access::ViewOnly)
-        || !matches!(current.origin, DeviceOrigin::Connect)
-    {
-        log::warn!("Remote device request to make changes refused: device cannot ask");
-        return Err(error(
-            DEVICE_CHANGES_NOT_ALLOWED_CODE,
-            DEVICE_CHANGES_NOT_ALLOWED_MESSAGE,
-        ));
-    }
-    let waiting = registry
-        .devices
-        .iter()
-        .filter(|device| device.id != device_id && device.awaits_owner())
-        .count();
-    if waiting >= super::pairing::MAX_PENDING_DEVICES {
-        log::warn!("Remote device request to make changes refused: approval slots are full");
-        return Err(error(DEVICE_PENDING_LIMIT_CODE, DEVICE_PENDING_LIMIT_MESSAGE));
-    }
-    let code = six_digit_code()?;
-    registry
-        .set_change_request(auth.dir(), device_id, Some(approval_code_hash(&code)))
-        .map_err(|_| unavailable)?;
-    let public = registry
-        .devices
-        .iter()
-        .find(|device| device.id == device_id)
-        .map(public_device)
-        .ok_or(error(DEVICE_NOT_FOUND_CODE, DEVICE_NOT_FOUND_MESSAGE))?;
-    drop(registry);
-    log::info!("Remote device asked to make changes");
-    Ok((public, code))
-}
+pub(crate) use super::change_requests::request_device_changes;
 
 pub(crate) fn revoke_device(
     auth: &RemoteAuth,

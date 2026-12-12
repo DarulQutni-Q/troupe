@@ -679,18 +679,16 @@ impl RemoteAuth {
 
     /// Send `device.paired` to live approved full-control and host-local
     /// sockets only. The payload never carries the credential, pairing code,
-    /// public key, or credential digest.
+    /// public key, or credential digest. A device with an open request to
+    /// make changes pushes "{device} wants to make changes" instead of "New
+    /// device paired".
     pub fn emit_device_paired(&self, device: &Device, approval_code: Option<String>, legacy: bool) {
-        crate::web::push::events::publish(crate::web::push::events::Event {
-            id: format!("device-paired:{}", device.id),
-            host_id: Some(self.host().id.clone()),
-            state_dir: Some(super::principal::normalized_state_dir(&self.storage_dir)),
-            chat: None,
-            chat_title: None,
-            kind: crate::web::push::events::Kind::DevicePaired,
-            created: crate::web::push::events::now(),
-            excluded_device: Some(device.id.clone()),
-        });
+        crate::web::push::events::publish(device_notice(
+            device,
+            self.host().id.clone(),
+            super::principal::normalized_state_dir(&self.storage_dir),
+            crate::web::push::events::now(),
+        ));
         let payload = serde_json::to_value(DevicePairedEvent {
             device: super::devices::public_device(device),
             approval_code,
@@ -729,6 +727,33 @@ impl RemoteAuth {
         for outbound in targets {
             let _ = outbound.enqueue(Outbound::Close(frame.clone())).await;
         }
+    }
+}
+
+/// The push event for a `device.paired` notice. A change request carries the
+/// device's name for the notification body and a per-request id, so a new
+/// request after a deny is not dropped as a duplicate of the last one.
+pub(crate) fn device_notice(
+    device: &Device,
+    host_id: String,
+    state_dir: std::path::PathBuf,
+    created: u64,
+) -> crate::web::push::events::Event {
+    use crate::web::push::events::{Event, Kind};
+    let changes = device.changes_requested();
+    Event {
+        id: if changes {
+            format!("device-changes:{}:{created}", device.id)
+        } else {
+            format!("device-paired:{}", device.id)
+        },
+        host_id: Some(host_id),
+        state_dir: Some(state_dir),
+        chat: None,
+        chat_title: changes.then(|| device.name.clone()),
+        kind: if changes { Kind::DeviceChangesRequested } else { Kind::DevicePaired },
+        created,
+        excluded_device: Some(device.id.clone()),
     }
 }
 

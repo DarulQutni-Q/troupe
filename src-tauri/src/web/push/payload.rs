@@ -84,7 +84,7 @@ pub(crate) fn sanitize_title(raw: &str) -> Option<String> {
 
 pub fn build(host_id: &str, event: &Event, hide_content: bool) -> Payload {
     let chat_id = match event.kind {
-        Kind::DevicePaired => None,
+        Kind::DevicePaired | Kind::DeviceChangesRequested => None,
         _ => event
             .chat
             .as_deref()
@@ -97,11 +97,12 @@ pub fn build(host_id: &str, event: &Event, hide_content: bool) -> Payload {
             Kind::TurnFinished => "An agent finished",
             Kind::PermissionNeeded | Kind::QuestionWaiting => "An agent needs you",
             Kind::DevicePaired => "New device paired",
+            Kind::DeviceChangesRequested => "A device wants to make changes",
         };
         ("Troupe".to_string(), body.to_string())
     } else {
         let title = match event.kind {
-            Kind::DevicePaired => "Troupe".to_string(),
+            Kind::DevicePaired | Kind::DeviceChangesRequested => "Troupe".to_string(),
             _ => event
                 .chat_title
                 .as_deref()
@@ -109,12 +110,16 @@ pub fn build(host_id: &str, event: &Event, hide_content: bool) -> Payload {
                 .unwrap_or_else(|| "Troupe".to_string()),
         };
         let body = match event.kind {
-            Kind::TurnFinished => "Agent finished",
-            Kind::PermissionNeeded => "Approval needed",
-            Kind::QuestionWaiting => "Question waiting",
-            Kind::DevicePaired => "New device paired",
+            Kind::TurnFinished => "Agent finished".to_string(),
+            Kind::PermissionNeeded => "Approval needed".to_string(),
+            Kind::QuestionWaiting => "Question waiting".to_string(),
+            Kind::DevicePaired => "New device paired".to_string(),
+            Kind::DeviceChangesRequested => match event.chat_title.as_deref().and_then(sanitize_title) {
+                Some(device) => format!("{device} wants to make changes"),
+                None => "A device wants to make changes".to_string(),
+            },
         };
-        (title, body.to_string())
+        (title, body)
     };
     Payload {
         v: PAYLOAD_VERSION,

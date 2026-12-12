@@ -159,9 +159,11 @@ impl Challenge {
             }
             (device, Some(credential), approval_code)
         } else if payload.get("connectGrant").is_some() {
-            let (device, credential, approval_code, created) =
+            let (device, credential, approval_code, notify) =
                 self.verify_connect_grant(payload, now(), legacy_access)?;
-            if created || approval_code.is_some() {
+            // A new device, or a new code for this computer to compare. A
+            // retry or an open request keeping its code tells nobody again.
+            if notify {
                 self.auth
                     .emit_device_paired(&device, approval_code.clone(), false);
             }
@@ -320,7 +322,7 @@ impl Challenge {
             enrolled.device,
             enrolled.credential,
             enrolled.approval_code,
-            enrolled.created,
+            enrolled.created || enrolled.fresh_code,
         ))
     }
 }

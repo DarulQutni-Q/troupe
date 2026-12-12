@@ -101,6 +101,8 @@ pub struct RemoteAuth {
     pub(crate) pairing: Mutex<super::pairing::PairingStore>,
     pub(crate) trust_sockets: Mutex<Vec<super::pairing::TrustSocket>>,
     pub(crate) device_cancellations: Mutex<Vec<DeviceSocketCancellation>>,
+    /// In-memory state of requests to make changes (codes, cooldowns).
+    pub(crate) change_requests: Mutex<super::change_requests::ChangeRequests>,
 }
 
 impl RemoteAuth {
@@ -117,6 +119,7 @@ impl RemoteAuth {
             pairing: Mutex::new(super::pairing::PairingStore::new()),
             trust_sockets: Mutex::new(Vec::new()),
             device_cancellations: Mutex::new(Vec::new()),
+            change_requests: Mutex::new(super::change_requests::ChangeRequests::default()),
         }))
     }
 
