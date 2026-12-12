@@ -635,6 +635,9 @@ pub(crate) struct ConnectEnrollment {
     pub(crate) credential: String,
     pub(crate) approval_code: Option<String>,
     pub(crate) created: bool,
+    /// A new approval code was issued (this computer should hear about it).
+    /// `false` when a retry or an open request hands back its current code.
+    pub(crate) fresh_code: bool,
 }
 
 /// Save `next` and adopt it. On a reported write error, re-read the registry:
@@ -663,7 +666,7 @@ fn commit_registry(
     }
 }
 
-fn random_approval_code() -> Result<String, PairingError> {
+pub(crate) fn random_approval_code() -> Result<String, PairingError> {
     let mut bytes = [0u8; 4];
     getrandom::getrandom(&mut bytes).map_err(|_| PairingError::Unavailable)?;
     let num = u32::from_le_bytes(bytes) % 1_000_000;
@@ -792,6 +795,7 @@ impl RemoteAuth {
                         credential: cached.credential,
                         approval_code,
                         created: false,
+                        fresh_code: false,
                     });
                 }
             }
@@ -801,13 +805,29 @@ impl RemoteAuth {
             let existing = &mut next.devices[index];
             existing.last_seen = now;
             existing.credential_hash = cred_hash.clone();
-            let approval_code = if existing.awaits_owner() {
+            // An open request to make changes keeps the code the owner may be
+            // comparing (see `change_requests`); a pending enrollment, or a
+            // request whose code this host no longer holds, gets a new one.
+            let mut memos = self.change_requests.lock();
+            let kept = if existing.changes_requested() {
+                memos.reusable_code(&existing.id, existing.approval_code_hash.as_deref(), now)
+            } else {
+                None
+            };
+            let fresh_code = kept.is_none() && existing.awaits_owner();
+            let approval_code = if let Some(code) = kept {
+                Some(code)
+            } else if existing.awaits_owner() {
                 let code = random_approval_code()?;
                 existing.approval_code_hash = Some(approval_code_hash(&code));
+                if existing.changes_requested() {
+                    memos.record_issued(&existing.id, &code, now);
+                }
                 Some(code)
             } else {
                 None
             };
+            drop(memos);
             let updated = existing.clone();
             commit_registry(&self.storage_dir, &mut registry, next)?;
             let cred_plain = credential.expose().to_string();
@@ -827,6 +847,7 @@ impl RemoteAuth {
                 credential: cred_plain,
                 approval_code,
                 created: false,
+                fresh_code,
             });
         }
 
@@ -874,6 +895,9 @@ impl RemoteAuth {
         let mut next = registry.clone();
         next.devices.push(device.clone());
         commit_registry(&self.storage_dir, &mut registry, next)?;
+        if let (true, Some(code)) = (device.changes_requested(), approval_code.as_deref()) {
+            self.change_requests.lock().record_issued(&device.id, code, now);
+        }
         let cred_plain = credential.expose().to_string();
         cache.insert(
             cache_key,
@@ -892,11 +916,13 @@ impl RemoteAuth {
             device.access,
             device.changes_requested()
         );
+        let fresh_code = approval_code.is_some();
         Ok(ConnectEnrollment {
             device,
             credential: cred_plain,
             approval_code,
             created: true,
+            fresh_code,
         })
     }
 }

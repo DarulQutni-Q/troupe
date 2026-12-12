@@ -171,8 +171,8 @@ fn reject_is_permanent_and_authentication_state_is_rejected() {
         Approval::Pending,
         Some("123456"),
     )]);
-    reject_device(&auth, "device-reject").unwrap();
-    reject_device(&auth, "device-reject").unwrap();
+    assert_eq!(reject_device(&auth, "device-reject").unwrap(), RejectOutcome::Rejected);
+    assert_eq!(reject_device(&auth, "device-reject").unwrap(), RejectOutcome::Rejected);
     assert_eq!(auth.live_state("device-reject"), crate::web::auth::principal::LiveDeviceState::Rejected);
     assert!(auth.device("device-reject").unwrap().approval_code_hash.is_none());
     assert_eq!(
@@ -394,7 +394,16 @@ fn operator_approval_of_a_change_request_defaults_to_full_control() {
 #[test]
 fn denying_a_change_request_keeps_the_device_view_only_and_usable() {
     let (dir, auth) = auth_with(vec![connect_viewer("tablet", Some("482913"))]);
-    reject_device(&auth, "tablet").unwrap();
+    // The outcome is decided under the registry lock and carries the new row
+    // the callers announce with `device.approved`.
+    match reject_device(&auth, "tablet").unwrap() {
+        RejectOutcome::ChangesDeclined(public) => {
+            assert_eq!(public.id, "tablet");
+            assert_eq!(public.access, troupe_protocol::ws::DeviceAccess::ViewOnly);
+            assert!(!public.changes_requested);
+        }
+        other => panic!("expected a declined change request, got {other:?}"),
+    }
     let memory = assert_memory_matches_disk(&auth, &dir, "tablet");
     assert_eq!(memory.approval, Approval::Approved);
     assert_eq!(memory.access, Access::ViewOnly);
@@ -416,34 +425,30 @@ fn a_view_only_connect_device_can_ask_again_with_a_fresh_code() {
         device("paired-viewer", Access::ViewOnly, Approval::Approved, None),
         Device { access: Access::FullControl, ..connect_viewer("already-full", None) },
     ]);
-    let (public, code) = request_device_changes(&auth, "asker", RemotePolicy::Unrestricted).unwrap();
+    let now = crate::web::auth::change_requests::now_ms();
+    let ask = |id: &str, policy| request_device_changes(&auth, id, policy, Access::FullControl, now);
+    let issued = ask("asker", RemotePolicy::Unrestricted).unwrap();
+    assert!(issued.fresh);
+    let (public, code) = (issued.device, issued.approval_code);
     assert!(public.changes_requested);
     assert_eq!(code.len(), 6);
     assert!(code.bytes().all(|b| b.is_ascii_digit()));
     let memory = assert_memory_matches_disk(&auth, &dir, "asker");
     assert_eq!(memory.approval_code_hash.as_deref(), Some(approval_code_hash(&code).as_str()));
 
-    // Asking again replaces the code; only the newest one approves.
-    let (_, renewed) = request_device_changes(&auth, "asker", RemotePolicy::Unrestricted).unwrap();
-    assert_eq!(
-        assert_memory_matches_disk(&auth, &dir, "asker").approval_code_hash.as_deref(),
-        Some(approval_code_hash(&renewed).as_str())
-    );
+    // Asking again keeps the open request's code (see change_requests_tests).
+    let again = ask("asker", RemotePolicy::Unrestricted).unwrap();
+    assert!(!again.fresh);
+    assert_eq!(again.approval_code, code);
 
     let not_allowed = Err(ManagementError {
         code: DEVICE_CHANGES_NOT_ALLOWED_CODE,
         message: DEVICE_CHANGES_NOT_ALLOWED_MESSAGE,
     });
-    assert_eq!(request_device_changes(&auth, "paired-viewer", RemotePolicy::Unrestricted).map(|_| ()), not_allowed);
-    assert_eq!(request_device_changes(&auth, "already-full", RemotePolicy::Unrestricted).map(|_| ()), not_allowed);
-    assert_eq!(
-        request_device_changes(&auth, "asker", RemotePolicy::ViewOnly).map(|_| ()).unwrap_err().code,
-        REMOTE_POLICY_VIEW_ONLY_CODE
-    );
-    assert_eq!(
-        request_device_changes(&auth, "missing", RemotePolicy::Unrestricted).map(|_| ()).unwrap_err().code,
-        DEVICE_NOT_FOUND_CODE
-    );
+    assert_eq!(ask("paired-viewer", RemotePolicy::Unrestricted).map(|_| ()), not_allowed);
+    assert_eq!(ask("already-full", RemotePolicy::Unrestricted).map(|_| ()), not_allowed);
+    assert_eq!(ask("asker", RemotePolicy::ViewOnly).map(|_| ()).unwrap_err().code, REMOTE_POLICY_VIEW_ONLY_CODE);
+    assert_eq!(ask("missing", RemotePolicy::Unrestricted).map(|_| ()).unwrap_err().code, DEVICE_NOT_FOUND_CODE);
 }
 
 #[test]
@@ -461,12 +466,13 @@ fn change_requests_share_the_pending_device_limit() {
         .collect();
     devices.push(connect_viewer("late", None));
     let (_dir, auth) = auth_with(devices);
+    let now = crate::web::auth::change_requests::now_ms();
     assert_eq!(
-        request_device_changes(&auth, "late", RemotePolicy::Unrestricted).map(|_| ()),
+        request_device_changes(&auth, "late", RemotePolicy::Unrestricted, Access::FullControl, now).map(|_| ()),
         Err(ManagementError { code: DEVICE_PENDING_LIMIT_CODE, message: DEVICE_PENDING_LIMIT_MESSAGE })
     );
     // A device that already holds a slot may renew its own code.
-    assert!(request_device_changes(&auth, "open-0", RemotePolicy::Unrestricted).is_ok());
+    assert!(request_device_changes(&auth, "open-0", RemotePolicy::Unrestricted, Access::FullControl, now).is_ok());
 }
 
 #[test]
