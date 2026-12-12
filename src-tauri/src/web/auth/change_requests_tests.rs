@@ -134,3 +134,18 @@ fn a_change_request_notice_names_the_device_and_a_new_device_does_not() {
     assert_eq!(notice.chat_title, None);
     assert_eq!(notice.id, "device-paired:phone");
 }
+
+#[test]
+fn only_a_view_only_connect_device_without_a_request_is_offered_make_changes() {
+    let viewer = connect_viewer("phone");
+    assert!(viewer.can_request_changes());
+    let asking = Device {
+        approval_code_hash: Some(crate::web::auth::devices::approval_code_hash("482913")),
+        ..connect_viewer("asking")
+    };
+    assert!(!asking.can_request_changes());
+    assert!(!Device { access: Access::FullControl, ..connect_viewer("full") }.can_request_changes());
+    assert!(!Device { origin: DeviceOrigin::Paired, ..connect_viewer("paired") }.can_request_changes());
+    assert!(!Device { revoked: true, ..connect_viewer("revoked") }.can_request_changes());
+    assert!(!Device { approval: Approval::Pending, ..connect_viewer("pending") }.can_request_changes());
+}

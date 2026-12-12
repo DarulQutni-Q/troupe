@@ -817,6 +817,11 @@ pub struct DeviceAuthenticateReply {
     /// gets the open request's code from `devices.request_changes`.
     #[serde(default, skip_serializing_if = "bool_is_false")]
     pub changes_requested: bool,
+    /// This device is approved view-only, signed in through Troupe Connect and
+    /// has no open request: it may ask to make changes with
+    /// `devices.request_changes` (clients offer "Make changes").
+    #[serde(default, skip_serializing_if = "bool_is_false")]
+    pub can_request_changes: bool,
 }
 
 impl std::fmt::Debug for DeviceAuthenticateReply {
@@ -832,6 +837,7 @@ impl std::fmt::Debug for DeviceAuthenticateReply {
             .field("credential", &self.credential.as_ref().map(|_| "<redacted>"))
             .field("approval_code", &self.approval_code.as_ref().map(|_| "<redacted>"))
             .field("changes_requested", &self.changes_requested)
+            .field("can_request_changes", &self.can_request_changes)
             .finish()
     }
 }

@@ -200,6 +200,7 @@ impl Challenge {
             credential,
             approval_code,
             changes_requested: device.changes_requested(),
+            can_request_changes: device.can_request_changes(),
         };
         Ok((device, reply))
     }
