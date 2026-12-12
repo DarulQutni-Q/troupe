@@ -2,15 +2,15 @@
 
 use super::*;
 use crate::web::auth::devices::{
-    approve_device, emit_device_access_changed, ensure_manager, list_devices, reject_device, revoke_device, set_device_access_and_wake,
-    ManagementError,
+    approval_code_hash, approve_device, emit_device_access_changed, ensure_manager, list_devices, reject_device, request_device_changes, revoke_device,
+    set_device_access_and_wake, ManagementError, RejectOutcome,
 };
 use crate::web::auth::principal::RemoteAuth;
 use crate::web::auth::registry::Access;
 use troupe_protocol::ws::{
     DeviceAccess, DeviceApprovedEvent, DeviceRevokedEvent, DevicesApprovePayload, DevicesListPayload,
     DevicesListReply, DevicesRejectPayload, DevicesRejectReply, DevicesRevokePayload, DevicesRevokeReply,
-    DevicesSetAccessPayload,
+    DevicesRequestChangesPayload, DevicesRequestChangesReply, DevicesSetAccessPayload,
 };
 
 fn refusal(id: String, error: ManagementError) -> WsReply {
@@ -168,8 +168,12 @@ pub(super) async fn handle_devices_reject(id: String, payload: &Value, env: &Han
         Ok(payload) => payload,
         Err(reply) => return *reply,
     };
-    if let Err(error) = reject_device(&auth, &payload.device_id) {
-        return refusal(id, error);
+    match reject_device(&auth, &payload.device_id) {
+        // Declining a request to make changes keeps the device approved and
+        // view-only; tell open device lists so the request row goes away.
+        Ok(RejectOutcome::ChangesDeclined(device)) => emit_device_access_changed(&auth, &device),
+        Ok(RejectOutcome::Rejected) => {}
+        Err(error) => return refusal(id, error),
     }
     ok_with_payload(
         id,
@@ -200,6 +204,69 @@ pub(super) async fn handle_devices_set_access(id: String, payload: &Value, env: 
         Ok(device) => {
             emit_device_access_changed(&auth, &device);
             ok_with_payload(id, &device)
+        }
+        Err(error) => refusal(id, error),
+    }
+}
+
+/// `devices.request_changes`: the signed device on this connection, approved
+/// view-only through Troupe Connect, asks the owner to let it make changes. It
+/// gets a six-digit code to show (the open request's own code when it asks
+/// again); open device-management screens get a new code through
+/// `device.paired`. Refused while this connection's ceiling is view-only.
+pub(super) async fn handle_devices_request_changes(id: String, payload: &Value, env: &HandlerEnv) -> WsReply {
+    let Some(device_id) = env
+        .principal
+        .get()
+        .and_then(|principal| principal.signed_device())
+        .map(|(device_id, _, _)| device_id.to_string())
+    else {
+        return WsReply::err_with_code(
+            id,
+            crate::web::auth::devices::DEVICE_CHANGES_NOT_ALLOWED_CODE,
+            crate::web::auth::devices::DEVICE_CHANGES_NOT_ALLOWED_MESSAGE,
+        );
+    };
+    let Some(auth) = env.remote_auth() else {
+        return WsReply::err_with_code(
+            id,
+            crate::web::auth::devices::DEVICE_MANAGEMENT_UNAVAILABLE_CODE,
+            crate::web::auth::devices::DEVICE_MANAGEMENT_UNAVAILABLE_MESSAGE,
+        );
+    };
+    let _: DevicesRequestChangesPayload = match parse_payload(&id, payload, "devices.request_changes") {
+        Ok(payload) => payload,
+        Err(reply) => return *reply,
+    };
+    let issued = request_device_changes(
+        &auth,
+        &device_id,
+        crate::web::host_policy::current(),
+        env.connect_access_ceiling.clone(),
+        crate::web::auth::change_requests::now_ms(),
+    );
+    match issued {
+        Ok(issued) => {
+            // Only a new code reaches this computer's device lists; handing
+            // back the open request's code leaves them as they are. A request
+            // the owner already answered, or one that has since been given
+            // another code, is not announced.
+            if issued.fresh {
+                let issued_hash = approval_code_hash(&issued.approval_code);
+                if let Some(device) = auth.device(&device_id).filter(|device| {
+                    device.changes_requested()
+                        && device.approval_code_hash.as_deref() == Some(issued_hash.as_str())
+                }) {
+                    auth.emit_device_paired(&device, Some(issued.approval_code.clone()), false);
+                }
+            }
+            ok_with_payload(
+                id,
+                &DevicesRequestChangesReply {
+                    device_id,
+                    approval_code: issued.approval_code,
+                },
+            )
         }
         Err(error) => refusal(id, error),
     }

@@ -193,6 +193,10 @@ pub(in crate::web::ws) struct HandlerEnv {
     pub(in crate::web::ws) subscriptions: Arc<Subscriptions>,
     /// Attributes ticket answers (first-wins) to this connection.
     pub(in crate::web::ws) connection_id: ClientId,
+    /// The access a Troupe Connect device would enroll with on this
+    /// connection (the host-wide write switch and policy): a view-only
+    /// ceiling refuses `devices.request_changes`.
+    pub(in crate::web::ws) connect_access_ceiling: crate::web::auth::registry::Access,
 }
 
 impl HandlerEnv {
@@ -223,6 +227,7 @@ impl HandlerEnv {
             out_tx,
             subscriptions: Arc::clone(&conn.subscriptions),
             connection_id: conn.access.connection_id(),
+            connect_access_ceiling: conn.access.legacy_token_access(),
         }
     }
 

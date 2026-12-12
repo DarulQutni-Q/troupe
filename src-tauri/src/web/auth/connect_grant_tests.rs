@@ -108,6 +108,13 @@ fn connect_grant_enrolls_device_honors_require_approval_and_blocks_revoked_keys(
         .unwrap();
     assert_eq!(device.origin, DeviceOrigin::Connect);
     assert_eq!(reply.device.approval, DeviceApproval::Approved);
+    // The linked owner's device opens view-only and asks to make changes.
+    assert_eq!(reply.device.access, troupe_protocol::ws::DeviceAccess::ViewOnly);
+    assert!(reply.changes_requested);
+    // With a request already open there is nothing more to ask for.
+    assert!(!reply.can_request_changes);
+    assert_eq!(reply.approval_code.as_deref().map(str::len), Some(6));
+    assert!(reply.routes.is_some());
     assert!(reply.credential.is_some());
 
     // Revoke that device and assert a fresh connectGrant for the same key is rejected
@@ -166,6 +173,7 @@ fn connect_grant_enrolls_device_honors_require_approval_and_blocks_revoked_keys(
         .unwrap();
     assert_eq!(reply3.device.approval, DeviceApproval::Pending);
     assert_eq!(reply3.approval_code.as_deref().map(str::len), Some(6));
+    assert!(!reply3.can_request_changes, "a pending device keeps the pending flow");
 
     // HTTP carrier must refuse connectGrant before touching the device registry
     let mut http_ch = Challenge::new(dir.path().to_path_buf(), "http").unwrap();
@@ -620,4 +628,148 @@ fn enroll_connect_device_enforces_the_shared_pending_limit_for_new_rows_only() {
         )
         .expect("an existing pending row may still re-enroll");
     assert_eq!(retried.device.id, "pending-0");
+}
+
+#[test]
+fn owner_device_opens_view_only_at_once_with_a_request_to_make_changes() {
+    use crate::web::auth::devices::{approval_code_hash, approve_device};
+    use crate::web::auth::principal::{LiveDeviceState, RemoteAuth};
+    use crate::web::auth::registry::Approval;
+    use crate::web::host_policy::RemotePolicy;
+
+    let dir = tempfile::tempdir().unwrap();
+    let auth = RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
+    let (_pair, spki) = generate_test_p256();
+    let t0 = 1_700_000_000_000;
+    let first = auth
+        .enroll_connect_device(&spki, Some("Pixel 8"), Some("android"), Access::FullControl, t0, RemotePolicy::Unrestricted)
+        .expect("owner device enrolls");
+    assert!(first.created);
+    assert_eq!(first.device.approval, Approval::Approved);
+    assert_eq!(first.device.access, Access::ViewOnly);
+    assert!(first.device.changes_requested());
+    assert_eq!(auth.live_state(&first.device.id), LiveDeviceState::Approved);
+    let code = first.approval_code.clone().expect("a six-digit code for the request");
+    assert_eq!(code.len(), 6);
+
+    // A retry inside the window replays the same credential and code.
+    let retry = auth
+        .enroll_connect_device(&spki, Some("Pixel 8"), Some("android"), Access::FullControl, t0 + 5_000, RemotePolicy::Unrestricted)
+        .unwrap();
+    assert_eq!(retry.credential, first.credential);
+    assert_eq!(retry.approval_code.as_deref(), Some(code.as_str()));
+
+    assert!(first.fresh_code);
+    assert!(!retry.fresh_code, "a retry replays the code; nobody hears about it again");
+
+    // A later sign-in while the owner may still be comparing keeps the code
+    // and its stored hash, and tells nobody again.
+    let later = auth
+        .enroll_connect_device(&spki, Some("Pixel 8"), Some("android"), Access::FullControl, t0 + 35_000, RemotePolicy::Unrestricted)
+        .unwrap();
+    assert_eq!(later.approval_code.as_deref(), Some(code.as_str()));
+    assert!(!later.fresh_code);
+    let stored = auth.device(&first.device.id).unwrap();
+    assert_eq!(stored.approval_code_hash.as_deref(), Some(approval_code_hash(&code).as_str()));
+    assert_eq!(stored.access, Access::ViewOnly);
+    // `devices.request_changes` from the same device hands back that code too.
+    let asked = crate::web::auth::devices::request_device_changes(
+        &auth,
+        &first.device.id,
+        RemotePolicy::Unrestricted,
+        Access::FullControl,
+        t0 + 40_000,
+    )
+    .unwrap();
+    assert_eq!(asked.approval_code, code);
+    assert!(!asked.fresh);
+
+    // Past the reuse window a sign-in renews the code; the stored hash follows it.
+    let renewal = auth
+        .enroll_connect_device(
+            &spki,
+            Some("Pixel 8"),
+            Some("android"),
+            Access::FullControl,
+            t0 + crate::web::auth::change_requests::CHANGE_CODE_REUSE_MS + 1_000,
+            RemotePolicy::Unrestricted,
+        )
+        .unwrap();
+    assert!(renewal.fresh_code);
+    let renewed = renewal.approval_code.clone().expect("renewed code");
+    assert_ne!(renewed, code);
+    let stored = auth.device(&first.device.id).unwrap();
+    assert_eq!(stored.approval_code_hash.as_deref(), Some(approval_code_hash(&renewed).as_str()));
+
+    let approved = approve_device(&auth, &first.device.id, &renewed, Access::FullControl).unwrap();
+    assert_eq!(approved.access, troupe_protocol::ws::DeviceAccess::FullControl);
+    assert!(!approved.changes_requested);
+
+    // Once it can make changes, a new sign-in carries no code.
+    let after = auth
+        .enroll_connect_device(&spki, None, None, Access::FullControl, t0 + 20 * 60_000, RemotePolicy::Unrestricted)
+        .unwrap();
+    assert!(after.approval_code.is_none());
+    assert_eq!(after.device.access, Access::FullControl);
+}
+
+#[test]
+fn owner_device_gets_no_request_while_the_host_or_policy_is_view_only() {
+    use crate::web::auth::principal::RemoteAuth;
+    use crate::web::auth::registry::Approval;
+    use crate::web::host_policy::RemotePolicy;
+
+    let dir = tempfile::tempdir().unwrap();
+    let auth = RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
+    let t0 = 1_700_000_000_000;
+    for (ceiling, policy) in [
+        (Access::ViewOnly, RemotePolicy::Unrestricted),
+        (Access::FullControl, RemotePolicy::ViewOnly),
+    ] {
+        let (_pair, spki) = generate_test_p256();
+        let enrolled = auth.enroll_connect_device(&spki, None, None, ceiling, t0, policy).unwrap();
+        assert_eq!(enrolled.device.approval, Approval::Approved);
+        assert_eq!(enrolled.device.access, Access::ViewOnly);
+        assert!(enrolled.approval_code.is_none());
+        assert!(!enrolled.device.changes_requested());
+        // It can still ask later (the host answers whether it lets devices make changes).
+        assert!(enrolled.device.can_request_changes());
+    }
+}
+
+#[test]
+fn owner_device_still_opens_view_only_when_every_approval_slot_is_taken() {
+    use crate::web::auth::pairing::MAX_PENDING_DEVICES;
+    use crate::web::auth::principal::RemoteAuth;
+    use crate::web::auth::registry::{Approval, Device};
+    use crate::web::host_policy::RemotePolicy;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut reg = DeviceRegistry::load(dir.path()).unwrap();
+    for i in 0..MAX_PENDING_DEVICES {
+        reg.devices.push(Device {
+            id: format!("waiting-{i}"),
+            name: "Waiting".into(),
+            platform: "web".into(),
+            first_seen: 1,
+            last_seen: 1,
+            access: Access::ViewOnly,
+            approval: Approval::Approved,
+            public_spki: format!("spki-{i}"),
+            credential_hash: String::new(),
+            revoked: false,
+            approval_code_hash: Some("hash".into()),
+            origin: DeviceOrigin::Connect,
+            legacy_device_id: None,
+        });
+    }
+    reg.save(dir.path()).unwrap();
+    let auth = RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
+    let (_pair, spki) = generate_test_p256();
+    let enrolled = auth
+        .enroll_connect_device(&spki, None, None, Access::FullControl, 1_700_000_000_000, RemotePolicy::Unrestricted)
+        .expect("view-only access does not need a slot");
+    assert_eq!(enrolled.device.approval, Approval::Approved);
+    assert_eq!(enrolled.device.access, Access::ViewOnly);
+    assert!(enrolled.approval_code.is_none());
 }

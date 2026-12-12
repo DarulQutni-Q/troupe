@@ -748,6 +748,7 @@ fn unresolved_remote_policy_fails_closed_until_health_resolves() {
         origin: troupe_protocol::ws::DeviceOrigin::Paired,
         compat: false,
         requires_token_rotation: false,
+        changes_requested: false,
     };
     rt.update_if(move |s, _| {
         s.device_trust.list.pending_approval_codes.insert("dev-p".into(), "123456".into());
