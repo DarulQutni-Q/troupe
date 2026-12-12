@@ -82,3 +82,18 @@ fn a_relay_pairing_code_is_never_sent_outside_the_relay_route_factory() {
     let payload = relay(&relay_challenge()).expect("the relay route may redeem the code");
     assert_eq!(payload["pairingCode"], "code");
 }
+
+/// #2844 review: holding a relay pairing code must not block a signed-in owner's
+/// Connect grant on a direct route; the code itself still stays off that route.
+#[test]
+fn a_held_relay_code_leaves_the_connect_grant_path_open() {
+    let device = relay_device();
+    device.set_connect_grant("host-id", Some("grant".into()));
+    let general = device.route_payload_factory("tab".into(), "install".into());
+    let payload = general(&relay_challenge()).expect("the Connect grant enrolls a direct route");
+    assert_eq!(payload["connectGrant"], "grant");
+    assert!(payload.get("pairingCode").is_none());
+
+    let relay = device.relay_route_payload_factory("tab".into(), "install".into());
+    assert_eq!(relay(&relay_challenge()).unwrap()["pairingCode"], "code");
+}

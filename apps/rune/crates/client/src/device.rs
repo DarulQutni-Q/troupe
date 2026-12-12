@@ -483,17 +483,21 @@ impl DeviceAuth {
             }
         }
         // #2844 review: the relay pairing code rides only the relay route's factory.
+        // Elsewhere it is withheld: a signed-in owner's Connect grant still enrolls,
+        // anything else is refused.
         let relay_code_here = relay_route && self.has_relay_pairing_for(&challenge.host_id);
         let relay_code_elsewhere = self.inner.relay_pairing.load(std::sync::atomic::Ordering::Relaxed)
             && pairing.is_some()
             && !relay_route;
         if relay_code_elsewhere
+            && connect_grant.is_none()
             && self
                 .record(&challenge.host_id)
                 .is_none_or(|record| record.credential.is_none())
         {
             return Err(DeviceAuthError::CredentialRequired);
         }
+        let pairing = if relay_code_elsewhere { None } else { pairing };
         let mut record = match self.record(&challenge.host_id) {
             Some(record) => record,
             None => {

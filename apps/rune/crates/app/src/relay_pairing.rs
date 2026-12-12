@@ -29,6 +29,11 @@ pub(crate) const INVALID_RELAY_LINK: &str =
 pub(crate) const UNTRUSTED_RELAY_LINK: &str =
     "This pairing link uses a Troupe Connect server this app does not trust. Ask for a new pairing code on the other computer.";
 
+/// Toast shown when a link names a host this device saved without a relay route:
+/// the link never adds one (#2844 review), so the code has no route to ride.
+pub(crate) const NO_RELAY_ROUTE_TITLE: &str = "This computer has no Troupe Connect route";
+pub(crate) const NO_RELAY_ROUTE_DETAIL: &str = "Remove it and open the link again.";
+
 /// A parsed relay pairing link.
 #[derive(Clone, Debug)]
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -131,6 +136,14 @@ impl State {
                 None => return,
             },
         };
+        let has_relay_route = saved
+            .routes
+            .iter()
+            .any(|route| route.kind == troupe_protocol::ws::RouteKind::Relay);
+        if !has_relay_route {
+            log::warn!("[relay-pairing] saved host {host_id} has no relay route; the link cannot pair it");
+            self.toast_error(NO_RELAY_ROUTE_TITLE, NO_RELAY_ROUTE_DETAIL);
+        }
         #[cfg(test)]
         self.host_switcher.relay_pairing_hosts.push(host_id.clone());
 
@@ -145,7 +158,7 @@ impl State {
                 .find(|route| route.kind == troupe_protocol::ws::RouteKind::Relay)
                 .and_then(|route| model::remote::route_endpoint_base(route, &host_id))
             else {
-                // An already saved host without a relay route: select it as it is.
+                // An already saved host without a relay route (toast above): select it as it is.
                 self.switch_host(&host_id);
                 return;
             };

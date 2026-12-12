@@ -21,6 +21,7 @@
  * fingerprint equals the link's `key`, the value the host signs pairing with.
  */
 
+import { toast } from 'sonner'
 import { hostFingerprint } from './device-credential'
 import {
   getInitialDevicePairing,
@@ -32,6 +33,14 @@ import { savedHostsStore } from './saved-hosts'
 import { isHostedWebClient } from './troupe-connect/hosted-mode'
 
 const SOURCE = 'relay-pairing'
+
+/**
+ * Copy shown when a link names a host this browser saved without a relay
+ * route: a link never adds one (#2844 review), so its code has no route to
+ * ride. Same copy as Rune's `NO_RELAY_ROUTE_*`.
+ */
+export const NO_RELAY_ROUTE_TITLE = 'This computer has no Troupe Connect route'
+export const NO_RELAY_ROUTE_DETAIL = 'Remove it and open the link again.'
 
 let pendingSave: { hostId: string; promise: Promise<void> } | null = null
 
@@ -70,12 +79,24 @@ async function saveRelayPairingHost(
     // route (or key) on a host this browser already saved: a crafted link
     // could otherwise slip an attacker relay into the route race (#2844
     // review). An existing host is only selected; its own routes carry the code.
-    if (await store.getHost(target.hostId)) {
+    const existing = await store.getHost(target.hostId)
+    if (existing) {
       void logFrontendError({
         level: 'info',
         source: SOURCE,
         message: `Opening relay pairing link for already saved host ${target.hostId}: selecting it, routes unchanged`
       })
+      if (!existing.routes.some((route) => route.kind === 'relay')) {
+        void logFrontendError({
+          level: 'warn',
+          source: SOURCE,
+          message: `Saved host ${target.hostId} has no relay route; its pairing link cannot pair it`
+        })
+        toast.error(NO_RELAY_ROUTE_TITLE, {
+          id: `relay-pairing-no-route-${target.hostId}`,
+          description: NO_RELAY_ROUTE_DETAIL
+        })
+      }
       return
     }
     await store.upsertHost(

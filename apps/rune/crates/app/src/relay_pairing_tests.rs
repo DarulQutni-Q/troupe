@@ -178,6 +178,19 @@ fn a_link_never_adds_or_changes_routes_on_an_already_saved_host() {
     assert_eq!(after.display_name, "Studio");
     // It is still selected.
     assert_eq!(s.host_switcher.relay_pairing_hosts, vec!["host-relay".to_owned()]);
+    // #2844 review: the link is a dead end for this host, and says so.
+    let toasts: Vec<String> = s.toasts.visible().iter().map(|t| t.title.clone()).collect();
+    assert_eq!(toasts, vec![NO_RELAY_ROUTE_TITLE.to_owned()]);
+}
+
+#[test]
+fn a_new_host_from_a_link_shows_no_dead_end_toast() {
+    let mut s = State::default();
+    let relay = relay_pairing_from_link(&relay_link(KEY, "https%3A%2F%2Fconnect.usetroupe.dev"))
+        .unwrap()
+        .unwrap();
+    s.open_relay_pairing(relay);
+    assert!(s.toasts.visible().is_empty());
 }
 
 #[test]

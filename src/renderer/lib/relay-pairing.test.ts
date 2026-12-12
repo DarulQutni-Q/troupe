@@ -11,9 +11,17 @@ import {
   getActiveHostId,
   setActiveHostId
 } from './host-context'
-import { __resetRelayPairingForTesting, ensureRelayPairingHost } from './relay-pairing'
+import {
+  __resetRelayPairingForTesting,
+  ensureRelayPairingHost,
+  NO_RELAY_ROUTE_DETAIL,
+  NO_RELAY_ROUTE_TITLE
+} from './relay-pairing'
 import { __resetSavedHostsForTesting, savedHostsStore } from './saved-hosts'
 import { writeStoredConnectSession } from './troupe-connect/session-cache'
+
+const toastError = vi.hoisted(() => vi.fn())
+vi.mock('sonner', () => ({ toast: { error: toastError } }))
 
 const hosted = vi.hoisted(() => ({ value: true }))
 vi.mock('./troupe-connect/hosted-mode', () => ({
@@ -35,6 +43,7 @@ const relayLink: PairingFragment = {
 beforeEach(() => {
   vi.stubGlobal('crypto', webcrypto)
   hosted.value = true
+  toastError.mockClear()
   __resetSavedHostsForTesting()
   __resetRelayPairingForTesting()
   __resetHostAuthenticationForTesting()
@@ -91,6 +100,23 @@ describe('relay pairing links (#2840 H3)', () => {
     expect(after?.routes).toEqual(before?.routes)
     expect(after?.routes.some((r) => r.kind === 'relay')).toBe(false)
     expect(after?.displayName).toBe('Studio')
+    // The link is a dead end for this host, and says so (#2844 review).
+    expect(toastError).toHaveBeenCalledWith(
+      NO_RELAY_ROUTE_TITLE,
+      expect.objectContaining({ description: NO_RELAY_ROUTE_DETAIL })
+    )
+  })
+
+  it('selects a saved host that has a relay route without a dead-end message', async () => {
+    const store = savedHostsStore()
+    await store.upsertHost(
+      { id: 'host-relay', displayName: 'Studio', publicSpki: SPKI, generation: 1 },
+      []
+    )
+    await store.addManualRoute('host-relay', 'https://connect.usetroupe.dev', 'relay')
+    _setInitialDevicePairingForTesting(relayLink)
+    await ensureRelayPairingHost('host-relay')
+    expect(toastError).not.toHaveBeenCalled()
   })
 
   it('selects the link host on the hosted web app only', () => {
@@ -108,6 +134,7 @@ describe('relay pairing links (#2840 H3)', () => {
     await ensureRelayPairingHost('host-relay')
     const saved = await savedHostsStore().getHost('host-relay')
     expect(saved?.publicSpki).toBe(SPKI)
+    expect(toastError).not.toHaveBeenCalled()
     expect(saved?.routes).toEqual([
       expect.objectContaining({
         url: 'https://connect.usetroupe.dev',
