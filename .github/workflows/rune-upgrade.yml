@@ -11,6 +11,9 @@
 name: Rune upgrade test
 
 on:
+  # TEMP-V1-STABLE: proves the stable path from this branch; removed before review.
+  push:
+    branches: [rune/s080-v1]
   workflow_dispatch:
     inputs:
       candidate_run_id:
@@ -57,7 +60,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ inputs.candidate_run_id }}
-          TAG: ${{ inputs.candidate_tag || 'nightly' }}
+          TAG: ${{ inputs.candidate_tag || (github.event_name == 'push' && 'v0.8.0') || 'nightly' }}
         run: |
           set -euo pipefail
           if [[ -n "$RUN_ID" ]]; then
@@ -136,7 +139,11 @@ jobs:
           set -euo pipefail
           cand="$RUNNER_TEMP/candidate"
           mkdir -p "$cand"
-          if [[ -n "$RUN_ID" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            gh run download 49029758160 -R "$GITHUB_REPOSITORY" -n temp-stable-candidate -D "$cand"
+            archive="$cand/troupe-rune-0.8.0-linux-x64.tar.gz"
+            appimage="$cand/Troupe_0.8.0_amd64.AppImage"
+          elif [[ -n "$RUN_ID" ]]; then
             # Only this repo's successful nightly or release runs, on dev or a release tag.
             [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::candidate_run_id must be a run number"; exit 1; }
             read -r path conclusion branch < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" \
