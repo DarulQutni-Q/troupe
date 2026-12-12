@@ -116,7 +116,7 @@ fn every_ws_request_round_trips() {
             WsRequestType::DevicesReject => drop(round_trip::<DevicesRejectPayload>(&label, body)),
             WsRequestType::DevicesSetAccess => drop(round_trip::<DevicesSetAccessPayload>(&label, body)),
             WsRequestType::DevicesRequestChanges => {
-                drop(round_trip::<DevicesRequestChangesPayload>(&label, body));
+                let _ = round_trip::<DevicesRequestChangesPayload>(&label, body);
             }
             WsRequestType::HttpInvoke => drop(round_trip::<HttpInvokeRequest>(&label, body)),
             WsRequestType::SshSessionRespondHostKey => {
