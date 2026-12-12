@@ -155,14 +155,16 @@ fn device_fetches_a_fresh_code_after_a_sign_in_that_carried_none() {
 }
 
 #[test]
-fn a_reconnect_keeps_the_code_this_device_already_shows() {
+fn a_reconnect_keeps_the_code_on_screen_and_takes_a_renewed_one() {
     let mut rt = runtime_with(loaded(), (1280.0, 900.0));
     authenticate(&mut rt, device_reply(DeviceAccess::ViewOnly, true, Some("482913")));
-    // Every reconnect replies `changesRequested` without a code.
+    // A reconnect replies `changesRequested` without a code: the code stays
+    // on screen while the host is asked again.
     authenticate(&mut rt, device_reply(DeviceAccess::ViewOnly, true, None));
-    authenticate(&mut rt, device_reply(DeviceAccess::ViewOnly, true, None));
-    assert!(calls_of(&rt, WsRequestType::DevicesRequestChanges).is_empty(), "it holds a code");
     assert!(shows(&rt, "482 913"));
+    let (call, _) = last_call_of(&rt, WsRequestType::DevicesRequestChanges).expect("the code is checked again");
+    reply_ok(&mut rt, call, json!({ "deviceId": "dev-connect", "approvalCode": "730118" }));
+    assert!(shows(&rt, "730 118"));
 }
 
 #[test]

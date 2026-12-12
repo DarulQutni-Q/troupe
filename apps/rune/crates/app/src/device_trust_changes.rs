@@ -58,6 +58,10 @@ impl State {
                 log::info!("[device-trust] request to make changes open without a code here; asking for it");
                 self.send_device_trust(DeviceTrustCall::RequestChanges, devices_request_changes_command);
             }
+            ChangesOutcome::RefreshCode => {
+                log::info!("[device-trust] request to make changes open; checking the shown code with the host");
+                self.send_device_trust(DeviceTrustCall::RequestChanges, devices_request_changes_command);
+            }
             ChangesOutcome::Approved(host) => {
                 log::info!("[device-trust] request to make changes approved; this device can make changes");
                 self.toasts.push(self.now, ToastKind::Success, changes_approved_toast(&host), None);

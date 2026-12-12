@@ -89,10 +89,22 @@ fn a_sign_in_without_a_code_fetches_one_only_when_this_device_holds_none() {
     s.apply_code("105377".into());
     assert_eq!(s.code(), Some("105377"));
 
-    // Every reconnect replies `changesRequested` without a code: keep it.
-    assert_eq!(s.note_authenticated(auth(DeviceAccess::ViewOnly, true, None)), ChangesOutcome::Nothing);
-    assert_eq!(s.note_authenticated(auth(DeviceAccess::ViewOnly, true, None)), ChangesOutcome::Nothing);
+    // Every reconnect replies `changesRequested` without a code: keep showing
+    // it while checking it with the host.
+    assert_eq!(s.note_authenticated(auth(DeviceAccess::ViewOnly, true, None)), ChangesOutcome::RefreshCode);
     assert_eq!(s.code(), Some("105377"));
+    s.apply_code("105377".into());
+    assert_eq!(s.note_authenticated(auth(DeviceAccess::ViewOnly, true, None)), ChangesOutcome::RefreshCode);
+    // A code renewed meanwhile (another window, or expiry) replaces it.
+    s.apply_code("730118".into());
+    assert_eq!(s.code(), Some("730118"));
+    // A failed re-check keeps the code.
+    assert_eq!(s.note_authenticated(auth(DeviceAccess::ViewOnly, true, None)), ChangesOutcome::RefreshCode);
+    s.apply_refusal("PAIRING_PENDING_LIMIT");
+    assert_eq!(s.code(), Some("730118"));
+    // A late reply after the re-check settled changes nothing.
+    s.apply_code("999999".into());
+    assert_eq!(s.code(), Some("730118"));
 
     // Another host does not reuse it.
     let other = ChangesAuth { key: Some("host-2:dev-1".into()), ..auth(DeviceAccess::ViewOnly, true, None) };

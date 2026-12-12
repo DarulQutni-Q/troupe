@@ -142,6 +142,8 @@ pub struct ThisDeviceChanges {
     pub host_name: Option<String>,
     /// `{hostId}:{deviceId}` the status belongs to; a code is kept only for it.
     key: Option<String>,
+    /// A `devices.request_changes` re-checking the shown code is in flight.
+    refreshing: bool,
 }
 
 /// One signed `authenticate` reply, as [`ThisDeviceChanges::note_authenticated`] reads it.
@@ -164,6 +166,10 @@ pub enum ChangesOutcome {
     /// The request is open but this device holds no code for it: send
     /// `devices.request_changes` (the status is already `Asking`).
     FetchCode,
+    /// The request is open and this device shows a code for it: send
+    /// `devices.request_changes` again (the code stays on screen) so a code
+    /// the host renewed meanwhile replaces it.
+    RefreshCode,
     /// The owner approved the request: toast with this host name.
     Approved(String),
     /// The request closed without approval: the device stays view only.
@@ -172,12 +178,14 @@ pub enum ChangesOutcome {
 
 impl ThisDeviceChanges {
     /// Update from a signed `authenticate` reply. A reply that says the
-    /// request is open but carries no code reuses the code this device already
-    /// holds for the same host and device, and fetches one only when it holds none.
+    /// request is open but carries no code keeps showing the code this device
+    /// holds for the same host and device while it asks the host again, and
+    /// fetches one when it holds none.
     pub fn note_authenticated(&mut self, auth: ChangesAuth) -> ChangesOutcome {
         let same_device = auth.key.is_some() && auth.key == self.key;
         let previous = std::mem::take(&mut self.status);
         let previous_host = self.host_name.take();
+        self.refreshing = false;
         let was_open = matches!(previous, ChangesStatus::Requested { .. } | ChangesStatus::Asking);
         self.key = auth.key;
         if auth.access == Some(DeviceAccess::FullControl) {
@@ -223,7 +231,8 @@ impl ThisDeviceChanges {
         match previous {
             ChangesStatus::Requested { code: Some(code) } if same_device => {
                 self.status = ChangesStatus::Requested { code: Some(code) };
-                ChangesOutcome::Nothing
+                self.refreshing = true;
+                ChangesOutcome::RefreshCode
             }
             _ => {
                 self.status = ChangesStatus::Asking;
@@ -248,13 +257,17 @@ impl ThisDeviceChanges {
 
     /// The code from `devices.request_changes`.
     pub fn apply_code(&mut self, fresh: String) {
-        if self.status == ChangesStatus::Asking {
+        let refreshed = self.refreshing && matches!(self.status, ChangesStatus::Requested { .. });
+        self.refreshing = false;
+        if self.status == ChangesStatus::Asking || refreshed {
             self.status = ChangesStatus::Requested { code: Some(fresh) };
         }
     }
 
     /// `devices.request_changes` was refused with `code`.
     pub fn apply_refusal(&mut self, code: &str) {
+        // A failed re-check keeps the code on screen.
+        self.refreshing = false;
         if self.status == ChangesStatus::Asking {
             self.status = ChangesStatus::Refused(ChangesRefusal::from_code(code));
         }
