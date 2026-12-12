@@ -255,8 +255,11 @@ export function RemoteAccessSettings({
       reason: REMOTE_ACCESS_COPY['conflict.noRoutePair'],
       focusAnchor: REMOTE_ACCESS_ANCHORS.webAddress
     }
+  // Full-control pairing follows the host's "Let my devices make changes",
+  // never this browser's own write admission (always true for a localhost
+  // owner, even with remote writes off).
   const pairAllowWrites =
-    remotePolicy === 'unrestricted' && (isDesktop ? hostWrites === true : admitsWrites)
+    remotePolicy === 'unrestricted' && hostWrites === true && (isDesktop || admitsWrites)
 
   const appUrl = (meta?.appPublicUrl || DEFAULT_APP_URL).replace(/\/+$/, '')
   const githubLink = linked && hostStatus?.hostId ? `${appUrl}/c/${hostStatus.hostId}` : null

@@ -334,6 +334,22 @@ describe('Remote access page', () => {
     ).toBeInTheDocument()
   })
 
+  it('Add a device: pairing offers only View only while "Let my devices make changes" is off', async () => {
+    signedInLinked()
+    hostWritesRef.current = false
+    const createPairing = vi.fn(async () => ({
+      code: 'c',
+      url: 'https://x.example/pair#c',
+      expiresAt: Date.now() + 60_000,
+      access: 'view-only' as const
+    }))
+    render(<RemoteAccessSettings transport={{ createPairing }} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open on another device' }))
+    const dialog = screen.getByRole('dialog', { name: 'Add a device' })
+    fireEvent.click(within(dialog).getByRole('radio', { name: /Pair without GitHub/ }))
+    expect(await within(dialog).findByRole('radio', { name: 'Full control' })).toBeDisabled()
+  })
+
   it('Add a device: a view-only browser cannot pair another device', () => {
     signedInLinked()
     render(<RemoteAccessSettings transport={{ getAuthenticatedDeviceAccess: () => 'view-only' }} />)
