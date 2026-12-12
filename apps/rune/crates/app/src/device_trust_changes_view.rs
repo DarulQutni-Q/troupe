@@ -4,6 +4,7 @@
 //! with React (`device-change-requests.tsx`, `DeviceChangesBanner.tsx`).
 
 use model::device_changes::{changes_code_label, changes_request_title, copy, format_approval_code};
+use ui::overlay::FieldMenu as _;
 use rune::{El, col, icon, row, text, text_input};
 use theme::Tokens;
 use troupe_protocol::ws::DevicePublic;
