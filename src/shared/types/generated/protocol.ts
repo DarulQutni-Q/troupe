@@ -345,6 +345,12 @@ export type DeviceAuthenticateReply = {
    * the owner to let it make changes.
    */
   approvalCode?: string
+  /**
+   * This device is approved view-only, signed in through Troupe Connect and
+   * has no open request: it may ask to make changes with
+   * `devices.request_changes` (clients offer "Make changes").
+   */
+  canRequestChanges?: boolean
   capabilities: DeviceAuthCapabilities
   /**
    * This device is approved view-only and its request to make changes is
