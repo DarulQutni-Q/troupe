@@ -466,6 +466,12 @@ if [[ -z "$fake_archive" ]]; then
 else
   fake_version=$(tar -xzOf "$fake_archive" VERSION | tr -d '[:space:]')
   fake_file=$(basename "$fake_archive")
+  # Stable runs only its own version, so its fake must carry it; nightly's must be older.
+  if [[ $nightly == 0 && "$fake_version" != "$version" ]]; then
+    fail "the fake archive is $fake_version but this stable candidate is $version"
+  elif [[ $nightly == 1 && "$fake_version" == "$version" ]]; then
+    fail "the fake archive must be older than the nightly candidate $version"
+  fi
   # A subfolder, so a stable fake never shadows the candidate's archive of the same name.
   mkdir -p "$serve/fake"
   cp "$fake_archive" "$fake_archive.sig" "$serve/fake/"

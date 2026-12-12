@@ -4,9 +4,10 @@
 # the switch back, the crash fallback, the kill switch and the web client's `/` routing on
 # ubuntu-22.04 under Xvfb. The candidate comes from a workflow run's artifacts
 # (nightly.yml: nightly-linux-x64 and rune-nightly-linux-x64) or from a release tag
-# (`nightly`, or `vX.Y.0` with rune-stable.json). Step 6's fake archive is signed with the
-# updater key in its own step, before anything from the candidate runs; the test step never
-# gets the key, and the fake is never uploaded.
+# (`nightly`, or `vX.Y.0` with rune-stable.json). Step 6's fake archive is built and signed
+# with the updater key in its own job, which reads only the run's or tag's metadata, never the
+# candidate's files; the test job never gets the key, and the fake reaches it as job outputs,
+# never as an uploaded artifact.
 name: Rune upgrade test
 
 on:
@@ -34,8 +35,69 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  fake:
+    name: Build and sign the fake archive
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.sign.outputs.version }}
+      tar: ${{ steps.sign.outputs.tar }}
+      sig: ${{ steps.sign.outputs.sig }}
+    steps:
+      - name: Checkout the script
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          sparse-checkout: scripts/rune
+          persist-credentials: false
+
+      # Nightly candidates get an older fake (0.0.1); a stable one gets its own version, read
+      # from the release run's tag or the tag input, never from the candidate's files.
+      - name: Pick the fake's version
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.candidate_run_id }}
+          TAG: ${{ inputs.candidate_tag || 'nightly' }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$RUN_ID" ]]; then
+            [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::candidate_run_id must be a run number"; exit 1; }
+            read -r path branch < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" \
+              --jq '[.path, .head_branch] | map(. // "-") | join(" ")')
+            case "$path" in
+              .github/workflows/nightly.yml) tag=nightly ;;
+              .github/workflows/release.yml) tag=$branch ;;
+              *) echo "::error::run $RUN_ID is not a nightly.yml or release.yml run"; exit 1 ;;
+            esac
+          else
+            tag=$TAG
+          fi
+          case "$tag" in
+            nightly) version=0.0.1 ;;
+            v[0-9]*) version=${tag#v} ;;
+            *) echo "::error::cannot tell the candidate's channel from '$tag'"; exit 1 ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build and sign
+        id: sign
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          VERSION: ${{ steps.pick.outputs.version }}
+        run: |
+          set -euo pipefail
+          bash scripts/rune/upgrade-fake-archive.sh "$VERSION" "$RUNNER_TEMP/fake"
+          fake="$RUNNER_TEMP/fake/troupe-rune-$VERSION-linux-x64.tar.gz"
+          {
+            echo "version=$VERSION"
+            echo "tar=$(base64 -w0 "$fake")"
+            echo "sig=$(tr -d '\n' < "$fake.sig")"
+          } >> "$GITHUB_OUTPUT"
+
   upgrade:
     name: Upgrade and switch test
+    needs: fake
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -109,14 +171,19 @@ jobs:
           echo "Candidate: $appimage, $archive"
           { echo "appimage=$appimage"; echo "archive=$archive"; } >> "$GITHUB_ENV"
 
-      # Before anything from the candidate runs; only its server binary is copied into the fake.
-      - name: Build and sign the fake archive
+      - name: Write the fake archive
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          FAKE_VERSION: ${{ needs.fake.outputs.version }}
+          FAKE_TAR: ${{ needs.fake.outputs.tar }}
+          FAKE_SIG: ${{ needs.fake.outputs.sig }}
         run: |
-          bash scripts/rune/upgrade-fake-archive.sh "$archive" "$RUNNER_TEMP/fake"
-          echo "fake=$(ls "$RUNNER_TEMP"/fake/troupe-rune-*-linux-x64.tar.gz)" >> "$GITHUB_ENV"
+          set -euo pipefail
+          [[ "$FAKE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          mkdir -p "$RUNNER_TEMP/fake"
+          fake="$RUNNER_TEMP/fake/troupe-rune-$FAKE_VERSION-linux-x64.tar.gz"
+          printf '%s' "$FAKE_TAR" | base64 -d > "$fake"
+          printf '%s\n' "$FAKE_SIG" > "$fake.sig"
+          echo "fake=$fake" >> "$GITHUB_ENV"
 
       - name: Run the upgrade test
         env:
