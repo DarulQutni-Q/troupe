@@ -28,6 +28,7 @@ import { useWindowState } from '@/hooks/use-window-state'
 import { primeServerCapability } from '@/lib/tauri-runtime'
 import { getCurrentWindow } from '@/lib/tauri-window'
 import { ensureClientIdentity } from '@/lib/web-client-identity'
+import { useRuneFallbackNotice } from '@/pages/app-preferences/rune-fallback-notice'
 import { useUpdateToast } from './components/UpdateAvailableToast'
 import { WhatsNewModal } from './components/WhatsNewModal'
 import { useAcpAgents } from './hooks/use-acp-agents'
@@ -117,6 +118,7 @@ function AppEffects(): null {
   // Desktop classic window only: the first start after install/upgrade fetches
   // Rune in the background and offers "Restart into Rune" once it is ready.
   useRuneReadyToast()
+  useRuneFallbackNotice()
   useRuneBootFallbackNotice()
   useVisibilityState()
   useTerminalExitNotification()
