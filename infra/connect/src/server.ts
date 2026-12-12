@@ -2,6 +2,7 @@ import { type ConnectRuntime, createConnectRuntime, handleConnectHttp } from './
 import { hostRelayAuthTranscript, sha256B64Url, verifyP256Transcript } from './crypto'
 import {
   authorizeRelayChannelSession,
+  relayAddressKey,
   relayChannelSessionToken,
   selectedRelaySubprotocol
 } from './relay-client-auth'
@@ -162,7 +163,7 @@ export async function startConnectServer(input: {
               clientClass: isSession ? 'session' : 'anonymous',
               // The socket peer: this server is not behind Cloudflare, so a
               // client-sent CF-Connecting-IP is not trusted here.
-              address: srv.requestIP(request)?.address ?? 'unknown'
+              address: relayAddressKey(srv.requestIP(request)?.address)
             }
             if (relayHub.room(hostId).clientAdmission(nowMs, origin) !== 'ok') {
               return new Response('Too many relay connections to this host; try again shortly', {

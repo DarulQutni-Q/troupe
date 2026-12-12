@@ -9,7 +9,8 @@ import {
   INTERNAL_CLIENT_ADDRESS_HEADER,
   INTERNAL_CLIENT_CLASS_HEADER,
   RELAY_BEARER_SUBPROTOCOL_PREFIX,
-  RELAY_SUBPROTOCOL
+  RELAY_SUBPROTOCOL,
+  relayAddressKey
 } from './relay-client-auth'
 import {
   HostRelayRoom,
@@ -276,6 +277,34 @@ describe('worker edge: relay client classification', () => {
     )
     expect(forwarded[0]!.headers.get(INTERNAL_CLIENT_CLASS_HEADER)).toBe('anonymous')
     expect(forwarded[0]!.headers.get(INTERNAL_CLIENT_ADDRESS_HEADER)).toBe('203.0.113.7')
+  })
+
+  test('keys IPv6 clients by their /64 and leaves IPv4 as is (#2844 review)', async () => {
+    expect(relayAddressKey('203.0.113.7')).toBe('203.0.113.7')
+    expect(relayAddressKey('2001:db8:1:2:aaaa::1')).toBe('2001:db8:1:2::/64')
+    expect(relayAddressKey('2001:0DB8:0001:0002:ffff:ffff:ffff:fffe')).toBe('2001:db8:1:2::/64')
+    expect(relayAddressKey('2001:db8::1')).toBe('2001:db8:0:0::/64')
+    expect(relayAddressKey('[2001:db8:1:2::9]')).toBe('2001:db8:1:2::/64')
+    expect(relayAddressKey('fe80::1%eth0')).toBe('fe80:0:0:0::/64')
+    expect(relayAddressKey('::ffff:198.51.100.4')).toBe('198.51.100.4')
+    expect(relayAddressKey('2001:db8:1:3::1')).not.toBe(relayAddressKey('2001:db8:1:2::1'))
+    expect(relayAddressKey('')).toBe('unknown')
+    expect(relayAddressKey(null)).toBe('unknown')
+
+    // The edge stamps the /64, so a client rotating addresses in its /64 shares one budget.
+    const { env, forwarded } = workerWithStubs(() => false)
+    for (const ip of ['2001:db8:1:2::1', '2001:db8:1:2:dead:beef:0:7']) {
+      await workerEntry.fetch(
+        new Request('https://connect.usetroupe.dev/v1/relay/h1/ws', {
+          headers: { Upgrade: 'websocket', 'CF-Connecting-IP': ip }
+        }),
+        env
+      )
+    }
+    expect(forwarded.map((r) => r.headers.get(INTERNAL_CLIENT_ADDRESS_HEADER))).toEqual([
+      '2001:db8:1:2::/64',
+      '2001:db8:1:2::/64'
+    ])
   })
 
   test('a valid owner session in the subprotocol or header is admitted as session; a bad one stays anonymous', async () => {
