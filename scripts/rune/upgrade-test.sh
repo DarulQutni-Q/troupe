@@ -369,6 +369,11 @@ else
 fi
 tree_dump "4-projects"
 click_text "${seed_projects[0]}" || log "  (could not click the ${seed_projects[0]} row)"
+# A project's chats may start collapsed in the rail; open them (the seeded project id is its name).
+if drive "{\"cmd\":\"find\",\"key\":\"project-chats-toggle-${seed_projects[0]}\"}" 2>/dev/null | grep -q 'Show chats'; then
+  log "  ${seed_projects[0]}'s chats start collapsed in the rail; expanding them"
+  drive "{\"cmd\":\"click\",\"key\":\"project-chats-toggle-${seed_projects[0]}\"}" > /dev/null
+fi
 chat_shown() { tree_has "$seed_chat" || tree_has "${seed_prompt:0:24}"; }
 if wait_until 60 chat_shown; then
   pass "Rune shows the seeded chat"
@@ -459,6 +464,8 @@ else
     expect_log "Rune $fake_version marked failed" 30 "the install is marked failed"
     expect_log "opening the classic app: ClassicAfterFailure" 30 "classic opens after the failure"
     expect_classic "after two failed starts" && shot "6-failure-toast"
+    # The classic webview's text is not readable from here: the toast is checked on the frame.
+    log "  the 'Rune failed to start' toast is not asserted; see shots/6-failure-toast.png"
     if [[ -f "$runes/$fake_version/.failed" ]]; then pass "<data dir>/rune/$fake_version/.failed exists"; else fail "no .failed marker in rune/$fake_version"; fi
     c=$(choice_field client)
     [[ "$c" == "<absent>" ]] && pass "the failure wrote no client" || fail "the failure wrote client=$c"
