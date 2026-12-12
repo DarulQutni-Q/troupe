@@ -25,7 +25,9 @@ use crate::remote::connect_service::{
     poll_headless_link_once, retry_pending_unlink, runtime_for_dir, send_heartbeat,
     sign_relay_host_auth,
 };
+use crate::remote::connect_relay_auth::{RelayAuthWatch, RELAY_AUTH_DEADLINE};
 use crate::remote::e2ee::{E2eeClientFrame, HostE2eePending};
+use crate::remote::relay_channel_tag;
 use crate::web::auth::{
     connect_grant::{ConnectConfigFile, PendingHeadlessRequest},
     identity::HostIdentity,
@@ -40,8 +42,8 @@ mod ws;
 use ws::connect_ws;
 
 use budget::{
-    BudgetedRx, ChannelInbox, RelayOutbox, CHANNEL_IN_BUDGET_BYTES, OUT_ENQUEUE_TIMEOUT,
-    RELAY_OUT_BUDGET_BYTES,
+    prune_ended_channels, BudgetedRx, ChannelInbox, RelayOutbox, CHANNEL_IN_BUDGET_BYTES,
+    OUT_ENQUEUE_TIMEOUT, RELAY_OUT_BUDGET_BYTES,
 };
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
@@ -470,6 +472,7 @@ async fn run_relay_session(
                 }
             }
             _ = cli_poll.tick() => {
+                prune_ended_channels(&mut channels);
                 let latest = ConnectConfigFile::load_or_default(state_dir);
                 *rt.linked_app_origins.lock() = allowed_app_origins_for_config(&latest);
                 if LinkFingerprint::from_cfg(&latest) != initial_fp {
@@ -497,10 +500,14 @@ async fn run_relay_session(
                                     "/terminal/ws" | "terminal_ws" => "/terminal/ws",
                                     _ => "/ws",
                                 };
+                                let pruned = prune_ended_channels(&mut channels);
+                                if pruned > 0 {
+                                    log::debug!("Troupe Connect relay dropped {pruned} ended channel(s)");
+                                }
                                 let (inbox, ch_rx) = ChannelInbox::new(CHANNEL_IN_BUDGET_BYTES);
                                 channels.insert(channel_id.clone(), inbox);
                                 let (host_c, out_c) = (host.clone(), outbox.clone());
-                                tokio::spawn(run_e2ee_ws_channel(channel_id, local_port, subpath, host_c, ch_rx, out_c));
+                                tokio::spawn(run_e2ee_ws_channel(channel_id, local_port, subpath, host_c, ch_rx, out_c, RELAY_AUTH_DEADLINE));
                             }
                             ControlFrame::WsFrame { channel_id, data, .. } => {
                                 if channels.get(&channel_id).is_some_and(|inbox| !inbox.try_push(data)) {
@@ -554,6 +561,24 @@ async fn send_ws_close(out: &RelayOutbox, channel_id: String) {
     send_frame(out, &ControlFrame::WsClose { channel_id }).await;
 }
 
+/// How long the bridge waits to hand the local socket its close frame once the
+/// auth deadline has already passed.
+const RELAY_CLOSE_GRACE: Duration = Duration::from_secs(1);
+
+/// Runs `send` to completion once the channel is authenticated; before that,
+/// only until `deadline` (`None` when the deadline wins). #2844 review.
+async fn until_authenticated<T>(
+    authenticated: bool,
+    deadline: tokio::time::Instant,
+    send: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    if authenticated {
+        Some(send.await)
+    } else {
+        tokio::time::timeout_at(deadline, send).await.ok()
+    }
+}
+
 async fn run_e2ee_ws_channel(
     channel_id: String,
     local_port: u16,
@@ -561,9 +586,26 @@ async fn run_e2ee_ws_channel(
     host: HostIdentity,
     mut from_relay_rx: BudgetedRx,
     to_relay_tx: RelayOutbox,
+    auth_deadline: Duration,
 ) {
+    // #2844 review: a channel that has not authenticated by this instant is closed,
+    // so idle unauthenticated channels cannot hold the host's relay budget.
+    let deadline = tokio::time::Instant::now() + auth_deadline;
+    let mut auth = RelayAuthWatch::default();
     let local_url = format!("ws://127.0.0.1:{local_port}{subpath}");
-    let Ok(local_ws) = connect_ws(&local_url, &[("x-forwarded-for", RELAY_FORWARDED_IP)]).await
+    // The tag gives relay pairing attempts their own rate budget (`relay_channel_tag`).
+    // #2844 review: without a tag the local socket would count against the
+    // loopback and LAN/tunnel budgets, so the channel is closed instead.
+    let Some(tag) = relay_channel_tag::header_value(&channel_id) else {
+        log::warn!("Troupe Connect relay channel closed: its channel tag is unavailable");
+        send_ws_close(&to_relay_tx, channel_id).await;
+        return;
+    };
+    let headers: Vec<(&'static str, &str)> = vec![
+        ("x-forwarded-for", RELAY_FORWARDED_IP),
+        (relay_channel_tag::RELAY_CHANNEL_HEADER, tag.as_str()),
+    ];
+    let Ok(local_ws) = connect_ws(&local_url, &headers).await
     else {
         send_ws_close(&to_relay_tx, channel_id).await;
         return;
@@ -579,7 +621,8 @@ async fn run_e2ee_ws_channel(
         return;
     }
 
-    let Some(first_msg) = tokio::time::timeout(Duration::from_secs(10), from_relay_rx.recv())
+    let handshake_until = deadline.min(tokio::time::Instant::now() + Duration::from_secs(10));
+    let Some(first_msg) = tokio::time::timeout_at(handshake_until, from_relay_rx.recv())
         .await
         .ok()
         .flatten()
@@ -600,15 +643,31 @@ async fn run_e2ee_ws_channel(
 
     let (mut local_sink, mut local_stream) = local_ws.split();
     loop {
+        // #2844 review: until the channel authenticates, every send in this
+        // loop is bounded by the auth deadline, so a peer that stops reading
+        // cannot hold the channel open past it.
+        let authenticated = auth.authenticated();
         tokio::select! {
+            () = tokio::time::sleep_until(deadline), if !authenticated => {
+                log::warn!("Troupe Connect relay channel closed: not authenticated within {}s", auth_deadline.as_secs());
+                let _ = tokio::time::timeout(
+                    RELAY_CLOSE_GRACE,
+                    local_sink.send(WsMessage::Close(None)),
+                )
+                .await;
+                break;
+            }
             from_client = from_relay_rx.recv() => {
                 let Some(encrypted) = from_client else {
-                    let _ = local_sink.send(WsMessage::Close(None)).await;
+                    let close = local_sink.send(WsMessage::Close(None));
+                    let _ = until_authenticated(authenticated, deadline, close).await;
                     break;
                 };
                 match cipher.open_text(&encrypted.item) {
                     Ok(pt) => {
-                        if local_sink.send(WsMessage::Text(pt.into())).await.is_err() {
+                        auth.observe_client(&pt);
+                        let send = local_sink.send(WsMessage::Text(pt.into()));
+                        if !matches!(until_authenticated(authenticated, deadline, send).await, Some(Ok(()))) {
                             break;
                         }
                     }
@@ -622,18 +681,23 @@ async fn run_e2ee_ws_channel(
                 let Some(Ok(msg)) = from_local else {
                     break;
                 };
-                match msg {
+                let text = match msg {
                     WsMessage::Text(text) => {
-                        let Ok(sealed) = cipher.seal_text(&text) else { break };
-                        if !send_ws_data(&to_relay_tx, &channel_id, sealed).await { break; }
+                        if auth.observe_host(&text) {
+                            log::info!("Troupe Connect relay channel authenticated");
+                        }
+                        text.to_string()
                     }
-                    WsMessage::Binary(bin) => {
-                        let b64_inner = format!("__bin__:{}", B64.encode(&bin));
-                        let Ok(sealed) = cipher.seal_text(&b64_inner) else { break };
-                        if !send_ws_data(&to_relay_tx, &channel_id, sealed).await { break; }
-                    }
+                    WsMessage::Binary(bin) => format!("__bin__:{}", B64.encode(&bin)),
                     WsMessage::Close(_) => break,
-                    _ => {}
+                    _ => continue,
+                };
+                let Ok(sealed) = cipher.seal_text(&text) else { break };
+                let send = send_ws_data(&to_relay_tx, &channel_id, sealed);
+                // #2844 review: read after `observe_host`, so the reply that
+                // authenticates the channel is not held to the pre-auth deadline.
+                if until_authenticated(auth.authenticated(), deadline, send).await != Some(true) {
+                    break;
                 }
             }
         }

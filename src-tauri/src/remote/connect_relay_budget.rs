@@ -4,6 +4,7 @@
 //! bytes retained behind a stalled relay socket or a slow local socket are
 //! bounded no matter how long a write waits.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -100,4 +101,21 @@ impl ChannelInbox {
             })
             .is_ok()
     }
+}
+
+impl ChannelInbox {
+    /// The channel task has ended and dropped its receiver.
+    pub(super) fn is_closed(&self) -> bool {
+        self.tx.is_closed()
+    }
+}
+
+/// Drops inboxes whose channel task has ended. When the host closes a channel
+/// itself (auth deadline, decrypt failure, local socket gone), the edge drops
+/// it and no `ws_close` comes back, so without this the map would grow until
+/// the relay session reconnects (#2844 review). Returns how many were dropped.
+pub(super) fn prune_ended_channels(channels: &mut HashMap<String, ChannelInbox>) -> usize {
+    let before = channels.len();
+    channels.retain(|_, inbox| !inbox.is_closed());
+    before - channels.len()
 }

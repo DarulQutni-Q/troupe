@@ -332,6 +332,7 @@ mod rail_project_drag;
 mod rail_read;
 mod rail_view;
 mod thread_window;
+mod relay_pairing;
 mod remote_hosts;
 mod remote_policy;
 #[cfg(test)]

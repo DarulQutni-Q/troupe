@@ -326,6 +326,12 @@ impl Machine for WsClient {
 }
 
 impl WsClient {
+    /// The connection settings this client was built with.
+    #[must_use]
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
     #[must_use]
     pub fn new(config: Config) -> Self {
         Self {
