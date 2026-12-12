@@ -225,24 +225,31 @@ impl State {
     }
 
     /// Why Pair without GitHub cannot run now, and the control on this page that would fix it
-    /// (spec section 4): end-to-end encrypted only leaves no direct route, and a desktop without
-    /// a running web address has none. A web client off a standalone server pairs only as an
-    /// approved full-control device (React `canPairFromSection`), with no Change link. `None`
-    /// when pairing has a route.
+    /// (spec section 4, React `pairBlock`). A web client that is itself a view-only device cannot
+    /// create pairing codes; one off a standalone server pairs only as an approved full-control
+    /// device (React `canPair`), with no Change link. A linked host with its relay up pairs
+    /// through Troupe Connect (H3, #2844), even under end-to-end encrypted only; without the
+    /// relay, end-to-end encrypted only leaves no route, and a desktop without a running web
+    /// address has none. `None` when pairing has a route.
     pub(crate) fn remote_access_pair_blocked(&self) -> Option<(&'static str, Option<&'static str>)> {
-        if crate::settings_about::is_web(self) {
+        let web = crate::settings_about::is_web(self);
+        if web {
             // A server whose `/server/config` this client reads (or is reading) pairs as the old
             // Connect another device card did; a shared-live client needs full control.
             let config = self.about.config.is_some() || matches!(self.about.load, crate::settings_server::Load::Loading);
-            if self.first_run.standalone_server || config || self.remote_access_web_device_may_pair() {
-                return None;
+            let view_only = self.device_trust.list.current_device_access == Some(troupe_protocol::ws::DeviceAccess::ViewOnly);
+            let can_pair = !view_only && (self.first_run.standalone_server || config || self.remote_access_web_device_may_pair());
+            if !can_pair {
+                return Some((model::device_trust::copy::PAIRING_NOT_ALLOWED, None));
             }
-            return Some((model::device_trust::copy::PAIRING_NOT_ALLOWED, None));
         }
-        if self.about.tunnel.relay_only && !self.about.tunnel.running {
+        let status = self.troupe_connect.model.host_status.as_ref();
+        let relay_pairing = status.is_some_and(|h| h.linked && h.relay_connected);
+        let e2ee_only = status.is_some_and(|h| h.e2ee_only) || self.about.tunnel.relay_only;
+        if e2ee_only && !relay_pairing {
             return Some((remote_access::copy("conflict.e2eePair"), Some(remote_access::anchor::E2EE_ONLY)));
         }
-        if !self.about.tunnel.running {
+        if !web && !relay_pairing && !self.about.tunnel.running {
             return Some((remote_access::copy("conflict.noRoutePair"), Some(remote_access::anchor::WEB_ADDRESS)));
         }
         None

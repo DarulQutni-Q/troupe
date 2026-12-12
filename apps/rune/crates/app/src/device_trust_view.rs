@@ -349,7 +349,10 @@ pub(crate) fn revoke_confirm(s: &State, t: &'static Tokens, layer: &mut Vec<El>)
         return;
     };
     // "Remove {device}? It will need to sign in or pair again." (#2840 spec, Devices).
-    let sentence = model::remote_access::fill("devices.remove.confirm", &[("device", &target.name)]);
+    // Removing the device in use warns it disconnects now (React `devices.remove.confirmSelf`).
+    let is_self = s.device_trust.list.current_device_id.as_deref() == Some(target.id.as_str());
+    let key = if is_self { "devices.remove.confirmSelf" } else { "devices.remove.confirm" };
+    let sentence = model::remote_access::fill(key, &[("device", &target.name)]);
     let (title, message) = match sentence.split_once("? ") {
         Some((question, rest)) => (format!("{question}?"), rest.to_owned()),
         None => (sentence.clone(), String::new()),

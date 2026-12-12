@@ -46,14 +46,14 @@ fn host_with_request(live_code: bool) -> rune::Runtime<State> {
 #[test]
 fn host_shows_the_request_with_its_code_and_approve_grants_full_control() {
     let mut rt = host_with_request(true);
-    assert!(present(&rt, "change-request-dev-connect"));
+    assert!(present(&rt, "remote-access-request-dev-connect"));
     assert!(shows(&rt, "Pixel 8 wants to make changes"));
     assert!(shows(&rt, "Check that Pixel 8 shows"));
     assert!(shows(&rt, "482 913"));
     // The device keeps its normal, approved row meanwhile.
     assert!(present(&rt, "device-row-dev-connect"));
 
-    tap(&mut rt, "change-request-approve-dev-connect");
+    tap(&mut rt, "device-approve-dev-connect");
     let (_, payload) = last_call_of(&rt, WsRequestType::DevicesApprove).expect("devices.approve sent");
     assert_eq!(
         payload,
@@ -64,7 +64,7 @@ fn host_shows_the_request_with_its_code_and_approve_grants_full_control() {
 #[test]
 fn host_deny_sends_devices_reject() {
     let mut rt = host_with_request(true);
-    tap(&mut rt, "change-request-deny-dev-connect");
+    tap(&mut rt, "device-reject-dev-connect");
     let (_, payload) = last_call_of(&rt, WsRequestType::DevicesReject).expect("devices.reject sent");
     assert_eq!(payload, json!({ "deviceId": "dev-connect" }));
     assert!(calls_of(&rt, WsRequestType::DevicesApprove).is_empty());
@@ -73,15 +73,15 @@ fn host_deny_sends_devices_reject() {
 #[test]
 fn host_asks_for_the_code_shown_on_the_device_when_it_missed_the_event() {
     let mut rt = host_with_request(false);
-    assert!(present(&rt, "change-request-manual-code-dev-connect"));
-    tap(&mut rt, "change-request-approve-dev-connect");
+    assert!(present(&rt, "device-manual-code-dev-connect"));
+    tap(&mut rt, "device-approve-dev-connect");
     assert!(calls_of(&rt, WsRequestType::DevicesApprove).is_empty(), "no code, no approval");
     rt.update_if(|s, _| {
         s.device_trust.manual_codes.insert("dev-connect".into(), rune::TextEdit::new("105377"));
         true
     });
     settle(&mut rt);
-    tap(&mut rt, "change-request-approve-dev-connect");
+    tap(&mut rt, "device-approve-dev-connect");
     let (_, payload) = last_call_of(&rt, WsRequestType::DevicesApprove).expect("devices.approve sent");
     assert_eq!(
         payload,

@@ -184,7 +184,7 @@ fn pair_without_github_is_disabled_under_relay_only_with_a_change_link() {
 
     pair_toggle(&mut rt);
     assert!(present(&rt, "remote-access-pair-blocked-conflict"));
-    assert!(shows(&rt, "Needs a web address or same Wi-Fi. Devices signed in with GitHub don't need this."));
+    assert!(shows(&rt, "Needs Troupe Connect online: End-to-end encrypted only pairs through it. Devices signed in with GitHub don't need this."));
     assert!(calls_of(&rt, WsRequestType::PairingCreate).is_empty(), "no pairing.create under relay-only");
     assert!(!rt.state.device_trust.pairing_open);
     // Change closes the sheet and rings End-to-end encrypted only.
@@ -200,6 +200,20 @@ fn pair_without_github_is_disabled_under_relay_only_with_a_change_link() {
     pair_toggle(&mut rt);
     assert!(shows(&rt, "Turn on a web address first."));
     assert!(calls_of(&rt, WsRequestType::PairingCreate).is_empty());
+    // H3 (#2844): a linked host with its relay up pairs through Troupe Connect, even under
+    // End-to-end encrypted only and with no web address (React `relayPairing`).
+    pair_toggle(&mut rt);
+    rt.update_if(|s, _| {
+        s.about.tunnel.relay_only = true;
+        let mut status = crate::settings_troupe_connect_tests::sample_host_status("https://connect.usetroupe.dev");
+        status.linked = true;
+        status.relay_connected = true;
+        status.e2ee_only = true;
+        s.troupe_connect.model.host_status = Some(status);
+        true
+    });
+    settle(&mut rt);
+    assert!(rt.state.remote_access_pair_blocked().is_none());
 }
 
 #[test]
@@ -414,7 +428,7 @@ fn approve_reject_and_revoke_send_exact_methods_and_revoke_requires_confirmation
 
     // Verify rendered metadata, badges, and short code (#2840 spec, Devices rows A, B).
     assert!(shows(&rt, "Alice's iPhone wants to make changes"));
-    assert!(shows(&rt, "482913"));
+    assert!(shows(&rt, "482 913"));
     assert!(shows(&rt, "Check that Alice's iPhone shows"));
     assert!(shows(&rt, "Work MacBook"));
     assert!(shows(&rt, "This device"));

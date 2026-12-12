@@ -81,10 +81,13 @@ fn writes_row(s: &State, t: &'static Tokens) -> El {
     row_with(s, t, anchor::DEVICE_WRITES, copy("devices.writes"), None, lines, Some(toggle))
 }
 
-/// Row B: one device waiting for approval (warning tint, word and icon).
+/// Row B: one device waiting for approval, or (H2) an approved view-only device that signed in
+/// through Troupe Connect and asks to make changes (warning tint, word and icon).
 fn request_row(s: &State, t: &'static Tokens, device: &DevicePublic) -> El {
     let c = &t.colors;
     let id = device.id.clone();
+    // A change request asks for full control; a new device keeps the access it was paired with.
+    let change_request = device_display_state(device) == DeviceDisplayState::Approved;
     let busy = s.device_trust.list.is_busy(&id);
     let code = s.device_trust.list.pending_approval_codes.get(&id);
     let mut words = col()
@@ -109,7 +112,7 @@ fn request_row(s: &State, t: &'static Tokens, device: &DevicePublic) -> El {
                 .items_center()
                 .flex_wrap()
                 .child(muted(t, fill_text_device(before, &device.name)))
-                .child(text(code.clone()).font(mono(12.0, 600.0, 16.0)).color(c.foreground))
+                .child(text(model::device_changes::format_approval_code(code)).font(mono(12.0, 600.0, 16.0)).color(c.foreground))
                 .child(muted(t, after.to_owned()))
         }
         None => {
@@ -121,7 +124,11 @@ fn request_row(s: &State, t: &'static Tokens, device: &DevicePublic) -> El {
                 .single_line()
                 .align_y(rune::Align::Center)
                 .key(format!("device-manual-code-{id}"))
-                .label(format!("Approval code for {}", device.name))
+                .label(if change_request {
+                    model::device_changes::changes_code_label(&device.name)
+                } else {
+                    format!("Approval code for {}", device.name)
+                })
                 .placeholder("6-digit code".to_owned(), c.muted_foreground)
                 .color(c.foreground)
                 .w(128.0)
@@ -140,7 +147,7 @@ fn request_row(s: &State, t: &'static Tokens, device: &DevicePublic) -> El {
         words = words.child(text(*message).role("alert").font(sans(12.0, 400.0, 16.0)).color(c.destructive).wrap());
     }
     let ready = s.effective_approval_code(&id).len() == 6;
-    let access = device.access;
+    let access = if change_request { DeviceAccess::FullControl } else { device.access };
     let approve_id = id.clone();
     let deny_id = id.clone();
     row()
@@ -204,7 +211,10 @@ fn device_row(s: &State, t: &'static Tokens, device: &DevicePublic, layer: &mut 
         title = title.child(tag(t, format!("device-this-{id}"), copy("devices.thisDevice")));
     }
     let mut words = col().grow(1.0).min_w(0.0).gap(2.0).child(title).child(muted(t, meta).key(format!("remote-access-device-meta-{id}")));
-    if let Some((_, message)) = s.device_trust.list.action_error.as_ref().filter(|(err_id, _)| *err_id == id) {
+    // A device asking to make changes shows its error on its Row B request instead (React).
+    if let Some((_, message)) =
+        s.device_trust.list.action_error.as_ref().filter(|(err_id, _)| *err_id == id && !device.changes_requested)
+    {
         words = words.child(text(*message).role("alert").font(sans(12.0, 400.0, 16.0)).color(c.destructive).wrap());
     }
 
@@ -319,6 +329,9 @@ pub(crate) fn devices(s: &State, t: &'static Tokens, phone: bool, layer: &mut Ve
 
     let sorted = list.sorted_devices();
     let pending: Vec<&DevicePublic> = sorted.iter().filter(|d| device_display_state(d) == DeviceDisplayState::Pending).collect();
+    // Row B also lists approved devices asking to make changes (H2); each keeps its normal row.
+    let asking: Vec<&DevicePublic> =
+        sorted.iter().filter(|d| device_display_state(d) == DeviceDisplayState::Approved && d.changes_requested).collect();
     let approved: Vec<&DevicePublic> = sorted.iter().filter(|d| device_display_state(d) == DeviceDisplayState::Approved).collect();
 
     let mut rows = vec![writes_row(s, t)];
@@ -331,7 +344,7 @@ pub(crate) fn devices(s: &State, t: &'static Tokens, phone: bool, layer: &mut Ve
         });
         after.push(col().key("device-trust-error").w_full().child(toned_notice_with(t, "device-trust-error-notice", Tone::Danger, message, retry)));
     } else {
-        rows.extend(pending.iter().map(|d| request_row(s, t, d)));
+        rows.extend(pending.iter().chain(asking.iter()).map(|d| request_row(s, t, d)));
         rows.extend(approved.iter().map(|d| device_row(s, t, d, layer, phone)));
         if pending.is_empty() && approved.is_empty() {
             rows.push(
@@ -349,8 +362,6 @@ pub(crate) fn devices(s: &State, t: &'static Tokens, phone: bool, layer: &mut Ve
         }
     }
     let mut content = vec![card(t, "remote-access-devices-card", rows)];
-    // Devices asking to make changes (H2, React `DeviceChangeRequests`).
-    content.extend(crate::device_trust_changes_view::change_requests_card(s, t));
     content.extend(after);
     let count = approved.len() + pending.len();
     let meta = if count > 0 { count.to_string() } else { String::new() };
