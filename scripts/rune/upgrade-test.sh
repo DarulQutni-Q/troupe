@@ -431,7 +431,7 @@ if log_has "runs after"; then fail "a Rune start was logged after the switch bac
 stop_all
 
 # ==========================================================================================
-step 6 "a Rune that exits 1: two failed starts, classic with the toast, .failed marker; a new good archive runs again"
+step 6 "a Rune that exits 1: two failed starts, classic opens, .failed marker; a new good archive runs again"
 if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
   skip "no TAURI_SIGNING_PRIVATE_KEY to sign the fake archive"
 else
