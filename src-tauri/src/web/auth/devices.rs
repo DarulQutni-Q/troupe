@@ -444,6 +444,17 @@ pub(crate) fn device_wake_close(
     }
 }
 
+/// Whether the request to make changes of `seen` (a row read before its
+/// socket registered for wakes) differs from the live registry: opened,
+/// closed or given another code since. A socket registered after such a
+/// change missed its wake, so the caller wakes it itself.
+pub(crate) fn change_request_moved(auth: &RemoteAuth, seen: &Device) -> bool {
+    auth.device(&seen.id).is_some_and(|live| {
+        live.changes_requested() != seen.changes_requested()
+            || (live.changes_requested() && live.approval_code_hash != seen.approval_code_hash)
+    })
+}
+
 /// What [`reject_device`] did, decided under the registry lock.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum RejectOutcome {
@@ -490,6 +501,9 @@ pub(crate) fn reject_device(
             .map(public_device)
             .ok_or(error(DEVICE_NOT_FOUND_CODE, DEVICE_NOT_FOUND_MESSAGE))?;
         drop(registry);
+        // A view-only requester gets no device-list events, so wake its
+        // sockets: they reconnect (1012) and learn the request is closed.
+        auth.cancel_device_sockets_except(device_id, None);
         log::info!("Remote device request to make changes declined; it stays view-only");
         return Ok(RejectOutcome::ChangesDeclined(public));
     }

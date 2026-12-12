@@ -13,6 +13,7 @@ import {
   validDeviceChallenge
 } from '../device-auth'
 import { recordDeviceEnrollment, recordDeviceRefusal } from '../device-auth-persist'
+import { noteDeviceAuthenticated } from '../device-changes-request'
 import { type DeviceChallenge, deviceSecurityState } from '../device-credential'
 import {
   hasStoredDeviceCredential,
@@ -60,6 +61,7 @@ import type {
   DevicePublic,
   DevicesListReply,
   DevicesRejectReply,
+  DevicesRequestChangesReply,
   DevicesRevokeReply,
   PairingCreateReply,
   PushConfigReply,
@@ -2308,6 +2310,10 @@ export class WsAcpTransport implements AcpTransport {
     return this.request<DevicePublic>('devices.set_access', { deviceId, access })
   }
 
+  async requestDeviceChanges(): Promise<DevicesRequestChangesReply> {
+    return this.request<DevicesRequestChangesReply>('devices.request_changes', {})
+  }
+
   getAuthenticatedDeviceId(): string | null {
     return this.authenticatedDeviceId ?? this.deviceAuth.deviceId
   }
@@ -2731,12 +2737,24 @@ export class WsAcpTransport implements AcpTransport {
   /** Hand an already-authenticated probe socket to the ordinary transport machinery. */
   private adoptAuthenticatedSocket(winner: RouteRaceWinner<WebSocket>): void {
     this.wireAdoptedSocket(winner.connection)
-    const replyDevice = (winner.rawAuthReply as { device?: { id?: unknown; access?: unknown } })
-      ?.device
+    const reply = (winner.rawAuthReply ?? {}) as {
+      device?: { id?: unknown; access?: unknown }
+      host?: { displayName?: unknown }
+      changesRequested?: unknown
+      canRequestChanges?: unknown
+      approvalCode?: unknown
+    }
+    const replyDevice = reply.device
+    const displayName = reply.host?.displayName
     this.finishAuthenticatedHandshake(
       {
+        // The winner's verified host identity wins over the reply's.
         hostId: winner.hostId,
+        ...(typeof displayName === 'string' ? { host: { id: winner.hostId, displayName } } : {}),
         ...(replyDevice && typeof replyDevice === 'object' ? { device: replyDevice } : {}),
+        changesRequested: reply.changesRequested,
+        canRequestChanges: reply.canRequestChanges,
+        approvalCode: reply.approvalCode,
         historyMode: winner.historyMode,
         runtimePolicy: winner.runtimePolicy
       },
@@ -4098,11 +4116,14 @@ export class WsAcpTransport implements AcpTransport {
   private finishAuthenticatedHandshake(
     auth: {
       hostId?: string
-      host?: { id?: unknown }
+      host?: { id?: unknown; displayName?: unknown }
       device?: { id?: unknown; access?: unknown }
       capabilities?: { write?: unknown }
       historyMode?: HistoryMode
       runtimePolicy?: AcpRuntimePolicy
+      changesRequested?: unknown
+      canRequestChanges?: unknown
+      approvalCode?: unknown
     },
     adopted = false,
     authenticatedWithCredential = adopted
@@ -4138,6 +4159,10 @@ export class WsAcpTransport implements AcpTransport {
     this.noteAuthenticatedHost(auth)
     if (this.deviceAuth.hasCredential) {
       flagDeviceAuthenticated()
+      // A Troupe Connect device opens view-only; show its request to make
+      // changes (asking for the code only when this device holds none for
+      // this host) or offer Make changes.
+      void noteDeviceAuthenticated(auth, () => this.requestDeviceChanges())
     }
     if (authenticatedWithCredential && this.deviceAuth.hasCredential) {
       const activeId = getActiveHostId()
