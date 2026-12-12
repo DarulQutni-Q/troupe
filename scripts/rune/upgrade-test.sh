@@ -319,6 +319,11 @@ else
   exit 1
 fi
 kill -TERM "$seed_pid" 2>/dev/null
+# `wait` has no timeout of its own: poll, then kill.
+if ! wait_until 20 not kill -0 "$seed_pid" 2>/dev/null; then
+  log "  the older troupe-server ignored TERM; killing it"
+  kill -KILL "$seed_pid" 2>/dev/null
+fi
 wait "$seed_pid" 2>/dev/null
 mapfile -t seed_projects < <(jq -r '.projects[]' "$out/seed.json")
 seed_chat=$(jq -r '.chat.title' "$out/seed.json")
