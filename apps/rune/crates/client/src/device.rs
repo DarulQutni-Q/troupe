@@ -404,6 +404,16 @@ impl DeviceAuth {
         self.record(host_id).is_some_and(|record| record.credential.is_some())
     }
 
+    /// The host key this device enrolled against for `host_id`, once it holds a
+    /// credential there. The terminal relay channel pins its E2EE handshake to it.
+    #[must_use]
+    pub fn enrolled_host_key(&self, host_id: &str) -> Option<String> {
+        if !self.restore(host_id) {
+            return None;
+        }
+        self.record(host_id).and_then(|record| record.host_public_spki)
+    }
+
     /// True while a one-time pairing secret from the landing URL has not been
     /// redeemed or cleared yet.
     #[must_use]
@@ -482,15 +492,15 @@ impl DeviceAuth {
                 return Err(DeviceAuthError::HostKeyChanged);
             }
         }
-        // #2844 review: the relay pairing code rides only the relay route's factory.
-        // Elsewhere it is withheld: a signed-in owner's Connect grant still enrolls,
-        // anything else is refused.
+        // #2844 review: the relay pairing code rides only the relay route's factory,
+        // and until it is spent it is the only way to enroll: off the relay route
+        // only an enrolled credential answers. A Connect grant enrolling a direct
+        // route could otherwise replace the credential the relay code mints.
         let relay_code_here = relay_route && self.has_relay_pairing_for(&challenge.host_id);
         let relay_code_elsewhere = self.inner.relay_pairing.load(std::sync::atomic::Ordering::Relaxed)
             && pairing.is_some()
             && !relay_route;
         if relay_code_elsewhere
-            && connect_grant.is_none()
             && self
                 .record(&challenge.host_id)
                 .is_none_or(|record| record.credential.is_none())
@@ -498,6 +508,7 @@ impl DeviceAuth {
             return Err(DeviceAuthError::CredentialRequired);
         }
         let pairing = if relay_code_elsewhere { None } else { pairing };
+        let connect_grant = if relay_code_elsewhere || relay_code_here { None } else { connect_grant };
         let mut record = match self.record(&challenge.host_id) {
             Some(record) => record,
             None => {

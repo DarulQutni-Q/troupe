@@ -119,6 +119,37 @@ pub struct TerminalClient {
     inflight: BTreeMap<String, Purpose>,
     terminals: BTreeMap<String, Terminal>,
     ledger: Ledger<WebTerminalRequestType>,
+    /// Host id of a Troupe Connect relay endpoint (`…/v1/relay/{hostId}`):
+    /// the socket then runs the E2EE handshake and signed device auth.
+    relay_host: Option<String>,
+    relay: Option<RelayChannel>,
+    /// The relay socket whose `authenticate` waits for the host's challenge.
+    awaiting_challenge: Option<Attempt>,
+    /// A relay authenticate payload waiting for its WebCrypto signature.
+    signing: Option<(Attempt, Value)>,
+}
+
+/// E2EE state of the relay socket (#2844 review): the host refuses plaintext
+/// on a relay channel, so `/terminal/ws` over the relay is sealed exactly like
+/// the `/ws` relay route (`route_probe`).
+enum RelayChannel {
+    AwaitHello(Attempt),
+    Open(Attempt, crate::e2ee::E2eeSessionHandle),
+}
+
+impl RelayChannel {
+    fn socket(&self) -> Attempt {
+        match self {
+            Self::AwaitHello(socket) | Self::Open(socket, _) => *socket,
+        }
+    }
+}
+
+/// The host id of a Troupe Connect relay endpoint base URL, if it is one.
+fn relay_host_id(base_url: &str) -> Option<String> {
+    let rest = base_url.split_once("/v1/relay/")?.1;
+    let id = rest.split(['/', '?', '#']).next()?;
+    (!id.is_empty()).then(|| id.to_owned())
 }
 
 impl Machine for TerminalClient {
@@ -127,6 +158,15 @@ impl Machine for TerminalClient {
     const PATH: &'static str = "/terminal/ws";
 
     fn step(&mut self, event: Event<Command>, now: f64) -> Fx {
+        if self.relay_host.is_some() {
+            return self.relay_step(event, now);
+        }
+        self.step_plain(event, now)
+    }
+}
+
+impl TerminalClient {
+    fn step_plain(&mut self, event: Event<Command>, now: f64) -> Fx {
         let mut fx = Effects::none();
         match event {
             Event::Start => self.link_step(LinkEvent::Start, now, &mut fx),
@@ -152,23 +192,222 @@ impl Machine for TerminalClient {
                     self.frame(&text, now, &mut fx);
                 }
             }
-            Event::Socket(SocketEvent::Signed { .. }) => {}
+            Event::Socket(SocketEvent::Signed { socket, signature }) => {
+                self.relay_signed(socket, signature, now, &mut fx);
+            }
             Event::Command(command) => self.command(command, now, &mut fx),
         }
         fx
+    }
+
+    /// [`Machine::step`] for a relay endpoint: run the E2EE handshake before the
+    /// link sees the socket open, open every inbound frame and seal every
+    /// outbound one. Nothing leaves a relay socket in plaintext but the
+    /// handshake reply.
+    fn relay_step(&mut self, event: Event<Command>, now: f64) -> Fx {
+        let mut out = Effects::none();
+        let event = match event {
+            Event::Socket(SocketEvent::Opened(socket)) => {
+                self.relay = Some(RelayChannel::AwaitHello(socket));
+                self.awaiting_challenge = None;
+                self.signing = None;
+                return out;
+            }
+            Event::Socket(SocketEvent::Text(socket, text)) => {
+                let (handshake, opened) = match &self.relay {
+                    Some(RelayChannel::AwaitHello(current)) if *current == socket => (true, None),
+                    Some(RelayChannel::Open(current, session)) if *current == socket => {
+                        (false, Some(session.open_text(&text)))
+                    }
+                    _ => return out,
+                };
+                if handshake {
+                    match self.accept_relay_hello(&text) {
+                        Ok((session, reply)) => {
+                            out.push(Effect::Send { socket, text: reply });
+                            self.relay = Some(RelayChannel::Open(socket, session));
+                            Event::Socket(SocketEvent::Opened(socket))
+                        }
+                        Err(message) => {
+                            log::warn!("[client] /terminal/ws relay handshake refused: {message}");
+                            return self.relay_fail(socket, now);
+                        }
+                    }
+                } else {
+                    match opened.unwrap_or_else(|| Err("no relay session".to_owned())) {
+                        Ok(plain) => Event::Socket(SocketEvent::Text(socket, plain)),
+                        Err(e) => {
+                            log::warn!("[client] /terminal/ws relay frame could not be opened: {e}");
+                            return self.relay_fail(socket, now);
+                        }
+                    }
+                }
+            }
+            Event::Socket(SocketEvent::Closed { socket, code }) => {
+                if self.relay.as_ref().is_some_and(|r| r.socket() == socket) {
+                    self.relay = None;
+                }
+                if self.awaiting_challenge == Some(socket) {
+                    self.awaiting_challenge = None;
+                }
+                Event::Socket(SocketEvent::Closed { socket, code })
+            }
+            other => other,
+        };
+        let fx = self.step_plain(event, now);
+        self.seal_into(fx, &mut out);
+        out
+    }
+
+    fn seal_into(&self, fx: Fx, out: &mut Fx) {
+        for effect in fx {
+            match effect {
+                Effect::Send { socket, text } => match &self.relay {
+                    Some(RelayChannel::Open(current, session)) if *current == socket => {
+                        match session.seal_text(&text) {
+                            Ok(sealed) => out.push(Effect::Send { socket, text: sealed }),
+                            Err(e) => {
+                                log::warn!("[client] /terminal/ws relay frame could not be sealed: {e}");
+                                out.push(Effect::Close { socket });
+                            }
+                        }
+                    }
+                    _ => log::warn!("[client] /terminal/ws relay frame dropped: the channel is not encrypted"),
+                },
+                other => out.push(other),
+            }
+        }
+    }
+
+    /// Close a relay socket the client gave up on and let the link reconnect.
+    fn relay_fail(&mut self, socket: Attempt, now: f64) -> Fx {
+        self.relay = None;
+        self.awaiting_challenge = None;
+        self.signing = None;
+        let mut out = Effects::none();
+        out.push(Effect::Close { socket });
+        let fx = self.step_plain(Event::Socket(SocketEvent::Closed { socket, code: None }), now);
+        self.seal_into(fx, &mut out);
+        out
+    }
+
+    /// Verify the host's signed `e2ee_hello` against the key this device
+    /// enrolled with. The terminal never enrolls: the pairing code or grant is
+    /// redeemed once, on `/ws`; until then this socket is refused and retried.
+    fn accept_relay_hello(
+        &self,
+        text: &str,
+    ) -> Result<(crate::e2ee::E2eeSessionHandle, String), String> {
+        let host_id = self.relay_host.as_deref().unwrap_or_default();
+        let pinned = self
+            .config
+            .device
+            .as_ref()
+            .and_then(|device| device.enrolled_host_key(host_id))
+            .ok_or("this device has not enrolled with the host yet")?;
+        let hello = serde_json::from_str::<crate::e2ee::E2eeHelloFrame>(text)
+            .map_err(|_| "invalid relay E2EE hello frame".to_owned())?;
+        if hello.host_id != host_id {
+            return Err("relay E2EE hello did not match the pinned host id".into());
+        }
+        let (session, reply) = crate::e2ee::accept_e2ee_hello(&hello, &pinned)?;
+        let reply = serde_json::to_string(&reply).map_err(|e| e.to_string())?;
+        Ok((crate::e2ee::E2eeSessionHandle::new(session), reply))
+    }
+
+    /// Answer the host's challenge on a relay socket with this device's credential.
+    fn relay_authenticate(
+        &mut self,
+        challenge: &troupe_protocol::ws::AuthChallenge,
+        now: f64,
+        fx: &mut Fx,
+    ) {
+        let Some(socket) = self.awaiting_challenge.take() else {
+            return;
+        };
+        if self.link.socket() != Some(socket) {
+            return;
+        }
+        let host_id = self.relay_host.clone().unwrap_or_default();
+        let payload = match &self.config.device {
+            Some(device) if challenge.host_id == host_id && device.restore(&host_id) => device
+                .route_payload_factory(
+                    self.config.client_instance_id.clone(),
+                    self.config.device_id.clone(),
+                )(challenge),
+            _ => Err("no enrolled device credential for this host".to_owned()),
+        };
+        let payload = match payload {
+            Ok(payload) => payload,
+            Err(message) => {
+                log::warn!("[client] /terminal/ws relay authentication unavailable: {message}");
+                for effect in self.relay_fail(socket, now) {
+                    fx.push(effect);
+                }
+                return;
+            }
+        };
+        if payload.get("signature").and_then(Value::as_str)
+            == Some(crate::device::WEBCRYPTO_SIGNATURE_PENDING)
+        {
+            let secret = payload.get("credential").and_then(Value::as_str);
+            let public_spki = payload.get("publicSpki").and_then(Value::as_str);
+            let Some((secret, public_spki)) = secret.zip(public_spki) else {
+                for effect in self.relay_fail(socket, now) {
+                    fx.push(effect);
+                }
+                return;
+            };
+            fx.push(Effect::Sign {
+                socket,
+                public_spki: public_spki.to_owned(),
+                transcript: crate::device::transcript(challenge, secret, public_spki),
+                await_commit: false,
+            });
+            self.signing = Some((socket, payload));
+            return;
+        }
+        self.send(socket, Purpose::Authenticate, WebTerminalRequestType::Authenticate, payload, None, fx);
+    }
+
+    fn relay_signed(&mut self, socket: Attempt, signature: Option<String>, now: f64, fx: &mut Fx) {
+        let Some((current, mut payload)) = self.signing.take() else {
+            return;
+        };
+        if current != socket || self.link.socket() != Some(socket) {
+            return;
+        }
+        let Some(signature) = signature
+            .filter(|sig| !sig.is_empty() && sig != crate::device::WEBCRYPTO_SIGNATURE_PENDING)
+        else {
+            log::warn!("[client] /terminal/ws relay device signing failed");
+            for effect in self.relay_fail(socket, now) {
+                fx.push(effect);
+            }
+            return;
+        };
+        payload["signature"] = Value::String(signature);
+        self.send(socket, Purpose::Authenticate, WebTerminalRequestType::Authenticate, payload, None, fx);
     }
 }
 
 impl TerminalClient {
     #[must_use]
     pub fn new(config: Config) -> Self {
+        // #2844 review: a relay endpoint needs E2EE and signed device auth; a
+        // direct endpoint keeps the plain token path, unchanged.
+        let relay_host = relay_host_id(&config.base_url).filter(|_| config.device.is_some());
         Self {
+            relay_host,
             link: LinkMachine::new(config.seed ^ 0x7465_726d, Liveness::CloseOnly),
             ledger: Ledger::new(&config, Carrier::Terminal),
             config,
             next_request: 0,
             inflight: BTreeMap::new(),
             terminals: BTreeMap::new(),
+            relay: None,
+            awaiting_challenge: None,
+            signing: None,
         }
     }
 
@@ -186,6 +425,11 @@ impl TerminalClient {
                     url: self.config.socket_url(Self::PATH),
                 }),
                 LinkEffect::Close(socket) => fx.push(Effect::Close { socket }),
+                LinkEffect::Authenticate(socket) if self.relay_host.is_some() => {
+                    // The host's challenge follows the handshake; it is answered
+                    // with this device's credential (`relay_authenticate`).
+                    self.awaiting_challenge = Some(socket);
+                }
                 LinkEffect::Authenticate(socket) => {
                     let payload = AcpAuthenticatePayload {
                         token: self.config.token.clone(),
@@ -380,7 +624,11 @@ impl TerminalClient {
             }
         };
         match frame {
-            WebTerminalFrame::AuthChallenge(_) => {},
+            WebTerminalFrame::AuthChallenge(challenge) => {
+                if self.relay_host.is_some() {
+                    self.relay_authenticate(&challenge.payload, now, fx);
+                }
+            }
             WebTerminalFrame::Reply(reply) => self.reply(reply, now, fx),
             WebTerminalFrame::Replay(replay) => {
                 let Some(t) = self.terminals.get_mut(&replay.terminal_id) else {

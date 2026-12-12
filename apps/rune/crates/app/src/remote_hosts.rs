@@ -921,9 +921,9 @@ impl State {
         // #2840 H3: a device that only holds a relay pairing code races the relay
         // routes alone. Their E2EE handshake proves the pinned host key; a direct
         // route's self-asserted challenge cannot, so the code never goes there.
-        let relay_pairing_only = device.has_relay_pairing_for(&host.id)
-            && !device.restore(&host.id)
-            && !device.has_connect_grant(&host.id);
+        // #2844 review: also when signed in; the code is then the only way to
+        // enroll, so no Connect-grant enrollment races it on a direct route.
+        let relay_pairing_only = device.has_relay_pairing_for(&host.id) && !device.restore(&host.id);
         let routes: Vec<_> = if relay_pairing_only {
             host.routes
                 .iter()

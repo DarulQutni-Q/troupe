@@ -111,6 +111,9 @@ fn a_relay_pairing_code_races_only_the_relay_route() {
         .pairing;
     let device =
         DeviceAuth::with_relay_pairing(std::sync::Arc::new(MemoryDeviceStore::default()), pairing);
+    // #2844 review: a signed-in device holding a Connect grant still races the
+    // relay route alone; the code is its only enrollment method.
+    device.set_connect_grant("host-relay", Some("grant".to_owned()));
     let config = client::Config {
         base_url: "https://connect.usetroupe.dev/v1/relay/host-relay".to_owned(),
         token: None,
@@ -125,6 +128,17 @@ fn a_relay_pairing_code_races_only_the_relay_route() {
         .expect("a relay pairing code races its relay route");
     assert_eq!(race.routes.len(), 1, "{:?}", race.routes);
     assert_eq!(race.routes[0].kind, RouteKind::Relay);
+    let challenge = troupe_protocol::ws::AuthChallenge {
+        version: 2,
+        host_id: "host-relay".to_owned(),
+        public_spki: SPKI.to_owned(),
+        nonce: "nonce".to_owned(),
+        expires_at: u64::MAX,
+        carrier: "ws".to_owned(),
+    };
+    let payload = (race.authenticate_payload)(&challenge).unwrap();
+    assert_eq!(payload["pairingCode"], "relay-code");
+    assert!(payload.get("connectGrant").is_none());
 }
 
 fn saved_studio(s: &mut State, archived: bool) {

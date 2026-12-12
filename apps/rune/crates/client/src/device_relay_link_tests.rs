@@ -83,17 +83,19 @@ fn a_relay_pairing_code_is_never_sent_outside_the_relay_route_factory() {
     assert_eq!(payload["pairingCode"], "code");
 }
 
-/// #2844 review: holding a relay pairing code must not block a signed-in owner's
-/// Connect grant on a direct route; the code itself still stays off that route.
+/// #2844 review: while a relay pairing code is held it is the only enrollment
+/// method. A signed-in owner's Connect grant does not enroll a direct route in
+/// parallel (its credential could replace the one the relay code mints), and the
+/// relay route redeems the code, not the grant.
 #[test]
-fn a_held_relay_code_leaves_the_connect_grant_path_open() {
+fn a_held_relay_code_is_the_only_enrollment_method() {
     let device = relay_device();
     device.set_connect_grant("host-id", Some("grant".into()));
     let general = device.route_payload_factory("tab".into(), "install".into());
-    let payload = general(&relay_challenge()).expect("the Connect grant enrolls a direct route");
-    assert_eq!(payload["connectGrant"], "grant");
-    assert!(payload.get("pairingCode").is_none());
+    assert!(general(&relay_challenge()).is_err());
 
     let relay = device.relay_route_payload_factory("tab".into(), "install".into());
-    assert_eq!(relay(&relay_challenge()).unwrap()["pairingCode"], "code");
+    let payload = relay(&relay_challenge()).unwrap();
+    assert_eq!(payload["pairingCode"], "code");
+    assert!(payload.get("connectGrant").is_none());
 }
