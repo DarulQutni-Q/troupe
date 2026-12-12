@@ -89,12 +89,13 @@ fn is_loopback(url: &str) -> bool {
 }
 
 impl State {
-    /// The Connect origins a relay pairing link may name: the built-in Connect
-    /// server, the one configured in settings, and the signed-in session's issuer.
+    /// The Connect origins a relay pairing link may name: the one configured in
+    /// settings (the built-in server by default) and the signed-in session's
+    /// issuer. The built-in server is not trusted on its own once another
+    /// server is configured (#2844 review).
     pub(crate) fn trusted_relay_pairing_origins(&self) -> Vec<String> {
         let connect = &self.troupe_connect.model;
         [
-            Some(model::connect::DEFAULT_CONNECT_URL),
             Some(connect.connect_url.as_str()),
             connect.session.as_ref().map(|s| s.connect_url.as_str()),
         ]
@@ -142,40 +143,42 @@ impl State {
             .any(|route| route.kind == troupe_protocol::ws::RouteKind::Relay);
         if !has_relay_route {
             log::warn!("[relay-pairing] saved host {host_id} has no relay route; the link cannot pair it");
-            self.toast_error(NO_RELAY_ROUTE_TITLE, NO_RELAY_ROUTE_DETAIL);
         }
         #[cfg(test)]
         self.host_switcher.relay_pairing_hosts.push(host_id.clone());
 
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(wake) = self.waker.clone() else {
-                return;
-            };
-            let Some(base_url) = saved
+            let base_url = saved
                 .routes
                 .iter()
                 .find(|route| route.kind == troupe_protocol::ws::RouteKind::Relay)
-                .and_then(|route| model::remote::route_endpoint_base(route, &host_id))
-            else {
-                // An already saved host without a relay route (toast above): select it as it is.
-                self.switch_host(&host_id);
-                return;
-            };
-            let device = crate::remote_hosts::native_relay_device_auth(relay.pairing);
-            let config = client::Config {
-                base_url,
-                token: None,
-                device_id: self.device_id.clone(),
-                client_instance_id: format!("rune-{}", crate::ids::uuid()),
-                seed: crate::seed(),
-                host_local: None,
-                device,
-            };
-            crate::reload_for_host(self, wake, host_id, false, Some(config));
+                .and_then(|route| model::remote::route_endpoint_base(route, &host_id));
+            match (self.waker.clone(), base_url) {
+                (Some(wake), Some(base_url)) => {
+                    let device = crate::remote_hosts::native_relay_device_auth(relay.pairing);
+                    let config = client::Config {
+                        base_url,
+                        token: None,
+                        device_id: self.device_id.clone(),
+                        client_instance_id: format!("rune-{}", crate::ids::uuid()),
+                        seed: crate::seed(),
+                        host_local: None,
+                        device,
+                    };
+                    crate::reload_for_host(self, wake, host_id, false, Some(config));
+                }
+                // An already saved host without a relay route: select it as it
+                // is. `switch_host` replaces the state, so the toast comes after.
+                (Some(_), None) => self.switch_host(&host_id),
+                (None, _) => {}
+            }
         }
-        #[cfg(target_arch = "wasm32")]
-        let _ = saved;
+        // #2844 review: shown after the switch, which replaces the state (and
+        // its toasts) through `reload_for_host`.
+        if !has_relay_route {
+            self.toast_error(NO_RELAY_ROUTE_TITLE, NO_RELAY_ROUTE_DETAIL);
+        }
     }
 
     /// A host this device already saved: never add or change its routes or key

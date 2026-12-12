@@ -2839,11 +2839,13 @@ export class WsAcpTransport implements AcpTransport {
       // #2840 H3: a relay pairing link races its relay route with the code.
       // The code only rides the E2EE relay, whose handshake proves the pinned
       // host key; a direct route's self-asserted challenge cannot.
-      const relayPairingOnly =
-        !enrolledOrSignedIn && this.deviceAuth.hasRelayPairingFor(savedHost.id)
-      if (enrolledOrSignedIn || relayPairingOnly) {
+      // Until that code enrolls this device, it is the only enrollment
+      // method on every route, signed in or not (#2844 review): a direct
+      // route racing a Connect grant could replace the relay's credential.
+      const relayPairing = this.deviceAuth.hasRelayPairingFor(savedHost.id)
+      if (enrolledOrSignedIn || relayPairing) {
         this.authenticateRoutePayload = ({ route, challenge }) => {
-          if (relayPairingOnly && !this.deviceAuth.hasCredential && route.kind !== 'relay') {
+          if (relayPairing && !this.deviceAuth.hasCredential && route.kind !== 'relay') {
             throw new Error('A pairing code is only sent over the encrypted relay')
           }
           return this.deviceAuth.payload(

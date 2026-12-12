@@ -358,6 +358,35 @@ export class SavedHostsStore {
     })
   }
 
+  /**
+   * Save a host this device has not saved yet together with one manual route,
+   * in a single write, so a failed write never leaves a routeless host behind
+   * (#2844 review). A host already saved is returned unchanged with
+   * `created: false`: callers that must never alter an existing host rely on that.
+   */
+  async createHostWithManualRoute(
+    identity: AuthHost,
+    rawUrl: string,
+    kind: Route['kind'],
+    now = Date.now()
+  ): Promise<{ host: SavedHost; created: boolean } | null> {
+    const url = normalizeRouteUrl(rawUrl)
+    if (!url) return null
+    return this.mutate(async () => {
+      const existing = await this.readHost(identity.id, now)
+      if (existing) return { host: existing, created: false }
+      const host: SavedHost = {
+        id: identity.id,
+        displayName: identity.displayName,
+        publicSpki: identity.publicSpki,
+        routes: [{ url, kind, source: 'manual', firstSeenAt: now, lastSeenAt: now }],
+        archived: false
+      }
+      await this.saveHost(host)
+      return { host: clone(host), created: true }
+    })
+  }
+
   async setArchived(hostId: string, archived: boolean): Promise<SavedHost | null> {
     return this.mutate(async () => {
       const host = await this.readHost(hostId, Date.now())

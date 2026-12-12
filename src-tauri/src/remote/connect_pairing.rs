@@ -64,6 +64,49 @@ pub fn relay_pairing_route_for(
     })
 }
 
+/// Whether the host in `state_dir` is End-to-end encrypted only, so it pairs
+/// through the relay alone. Read apart from relay availability (#2844 review):
+/// a relay-only host whose relay is down has no pairing route at all.
+#[must_use]
+pub fn relay_only_pairing(state_dir: &Path) -> bool {
+    ConnectConfigFile::load(state_dir)
+        .ok()
+        .flatten()
+        .is_some_and(|cfg| relay_only_pairing_for(&cfg))
+}
+
+/// Pure form of [`relay_only_pairing`].
+#[must_use]
+pub fn relay_only_pairing_for(cfg: &ConnectConfigFile) -> bool {
+    cfg.linked && cfg.e2ee_only
+}
+
+/// The route a new pairing link uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PairingRoute {
+    /// A LAN listener or tunnel base URL.
+    Direct(String),
+    /// The hosted web app plus the Connect relay (#2840 H3).
+    Relay(RelayPairingRoute),
+}
+
+/// A relay-only host pairs through the relay, or not at all when its relay is
+/// unavailable; any other host prefers its LAN listener or tunnel and falls
+/// back to the relay when it has neither.
+#[must_use]
+pub fn pick_pairing_route(
+    relay_only: bool,
+    relay: Option<RelayPairingRoute>,
+    direct: Option<String>,
+) -> Option<PairingRoute> {
+    if relay_only {
+        return relay.map(PairingRoute::Relay);
+    }
+    direct
+        .map(PairingRoute::Direct)
+        .or_else(|| relay.map(PairingRoute::Relay))
+}
+
 /// The hosted app path a relay pairing link opens. No app route claims it (the
 /// chat route is `/c/:sessionId`), and the host id stays in the fragment.
 pub const RELAY_PAIRING_PATH: &str = "/pair";

@@ -243,22 +243,23 @@ export class DeviceAuth {
     )
       throw new Error('HostKeyChanged')
     const canMintConnectGrant = hasConnectSession()
-    // #2844 review: off a relay route a held relay pairing code is withheld; a
-    // signed-in owner still enrolls with a Connect grant, anyone else is refused.
+    // #2844 review: while a relay pairing code is held and not yet spent, the
+    // device enrolls with that code on relay routes only. A direct route
+    // neither sends the code (its challenge is self-asserted) nor enrolls with
+    // a Connect grant: two enrollment methods racing on different routes can
+    // each mint a credential and the loser's write replaces the winner's.
     const relayCodeOffRoute = !!this.pairing?.relay && !relayRoute
-    if (relayCodeOffRoute && !canMintConnectGrant) {
+    if (relayCodeOffRoute) {
       const existing = this.record ?? (await loadDeviceCredential(challenge.hostId))
       if (!existing?.credential) throw new Error('CredentialRequired')
     }
     const record = await this.ensureRecord(challenge, alternate, canMintConnectGrant, relayRoute)
-    const relayCodeWithheld = relayCodeOffRoute && !record.credential
-    if (relayCodeWithheld && !canMintConnectGrant) throw new Error('CredentialRequired')
-    const pairingCode = relayCodeWithheld ? null : (this.pairing?.code ?? null)
+    if (relayCodeOffRoute && !record.credential) throw new Error('CredentialRequired')
+    const pairingCode = relayCodeOffRoute ? null : (this.pairing?.code ?? null)
     let connectGrant: string | null = null
     if (!record.credential && !pairingCode && canMintConnectGrant) {
       connectGrant = await requestConnectEnrollmentGrant(record, challenge.hostId).catch(() => null)
     }
-    if (relayCodeWithheld && !connectGrant) throw new Error('CredentialRequired')
     const secret = record.credential ?? pairingCode ?? connectGrant ?? (alternate ? null : token)
     if (!secret) throw new Error('Device credential required')
     const signature = await signDeviceChallenge(record, challenge, secret)

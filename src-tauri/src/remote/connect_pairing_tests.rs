@@ -113,3 +113,51 @@ fn reads_the_saved_config_and_live_relay_state() {
     assert!(route.relay_only);
     rt.relay_connected.store(false, Ordering::Relaxed);
 }
+
+#[test]
+fn a_relay_only_host_without_its_relay_has_no_pairing_route() {
+    // #2844 review: the relay-only policy is read apart from relay availability.
+    let cfg = linked("https://connect.usetroupe.dev", true);
+    assert!(relay_only_pairing_for(&cfg));
+    let relay_down = relay_pairing_route_for(&cfg, false);
+    assert_eq!(relay_down, None);
+    assert_eq!(
+        pick_pairing_route(true, relay_down, Some("http://192.168.1.20:4123".to_string())),
+        None,
+        "a relay-only host must not fall back to a direct link"
+    );
+    let relay_up = relay_pairing_route_for(&cfg, true).unwrap();
+    assert_eq!(
+        pick_pairing_route(true, Some(relay_up.clone()), Some("http://lan".to_string())),
+        Some(PairingRoute::Relay(relay_up))
+    );
+}
+
+#[test]
+fn other_hosts_prefer_a_direct_route_and_fall_back_to_the_relay() {
+    let cfg = linked("https://connect.usetroupe.dev", false);
+    assert!(!relay_only_pairing_for(&cfg));
+    let mut unlinked = linked("https://connect.usetroupe.dev", true);
+    unlinked.linked = false;
+    assert!(!relay_only_pairing_for(&unlinked));
+    let relay = relay_pairing_route_for(&cfg, true).unwrap();
+    assert_eq!(
+        pick_pairing_route(false, Some(relay.clone()), Some("http://lan".to_string())),
+        Some(PairingRoute::Direct("http://lan".to_string()))
+    );
+    assert_eq!(
+        pick_pairing_route(false, Some(relay.clone()), None),
+        Some(PairingRoute::Relay(relay))
+    );
+    assert_eq!(pick_pairing_route(false, None, None), None);
+}
+
+#[test]
+fn reads_the_relay_only_policy_from_the_saved_config() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(!relay_only_pairing(dir.path()));
+    linked("https://connect.usetroupe.dev", true)
+        .save(dir.path())
+        .unwrap();
+    assert!(relay_only_pairing(dir.path()));
+}

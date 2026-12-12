@@ -71,6 +71,28 @@ function fillAnonymous(room: HostRelayRoom, nowMs: number): string[] {
 }
 
 describe('relay client admission (pairing over the relay)', () => {
+  test('a client that fails a send at backpressure is closed, reported to the host, and its later frames refused (#2844 review)', () => {
+    const { room, host } = onlineRoom()
+    const client = recordingSocket()
+    client.send = () => {
+      throw new Error('backpressure')
+    }
+    const channelId = room.attachClient(client, '/ws', 'spki-pair-host', 1_000, anon('203.0.113.7'))
+    expect(channelId).toBeTruthy()
+    expect(room.openClientChannels('anonymous')).toBe(1)
+    host.sent.length = 0
+
+    room.onHostMessage(JSON.stringify({ type: 'ws_frame', channelId, data: 'x', binary: false }))
+    expect(client.closed).toEqual([{ code: 1013, reason: 'client too slow' }])
+    expect(host.sent.map((f) => JSON.parse(f))).toEqual([{ type: 'ws_close', channelId }])
+    expect(room.openClientChannels('anonymous')).toBe(0)
+
+    // The ended channel no longer reaches the host, even without a slot.
+    room.onClientMessage(channelId!, '{"type":"e2ee_msg","seq":1,"ct":"opaque"}')
+    room.detachClient(channelId!)
+    expect(host.sent).toHaveLength(1)
+  })
+
   test('an anonymous client channel to an online host opens and carries only opaque frames', () => {
     const { room, host } = onlineRoom()
     const client = recordingSocket()

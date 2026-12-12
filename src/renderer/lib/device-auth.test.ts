@@ -233,19 +233,20 @@ it('refuses to send a relay pairing code off a relay route (#2844 review)', asyn
     vi.stubGlobal('location', undefined)
   }
 })
-it('a signed-in owner holding a relay code enrolls a direct route with a Connect grant (#2844 review)', async () => {
+it('a signed-in owner holding a relay code enrolls with that code on the relay only (#2844 review)', async () => {
   stubRelayPairingLink()
   vi.mocked(hasConnectSession).mockReturnValue(true)
+  vi.mocked(requestConnectEnrollmentGrant).mockClear()
   vi.mocked(requestConnectEnrollmentGrant).mockResolvedValue('connect-grant')
   try {
     const auth = new DeviceAuth()
-    const direct = await auth.payload(challenge, null, true, false)
-    expect(direct.pairingCode).toBeUndefined()
-    expect(direct.connectGrant).toBe('connect-grant')
-    vi.mocked(requestConnectEnrollmentGrant).mockResolvedValue(null)
+    // No Connect-grant enrollment races the relay pairing code on a direct route.
     await expect(auth.payload(challenge, null, true, false)).rejects.toThrow('CredentialRequired')
+    expect(requestConnectEnrollmentGrant).not.toHaveBeenCalled()
     const relay = await auth.payload(challenge, null, true, true)
     expect(relay.pairingCode).toBe('relay-code')
+    expect(relay.connectGrant).toBeUndefined()
+    expect(requestConnectEnrollmentGrant).not.toHaveBeenCalled()
   } finally {
     vi.mocked(hasConnectSession).mockReturnValue(false)
     vi.mocked(requestConnectEnrollmentGrant).mockResolvedValue(null)

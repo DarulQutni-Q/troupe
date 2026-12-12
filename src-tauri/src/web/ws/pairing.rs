@@ -3,7 +3,9 @@
 //! the Troupe Connect relay (`remote::connect_pairing`).
 
 use super::*;
-use crate::remote::connect_pairing::{relay_pairing_route, relay_pairing_url, RelayPairingRoute};
+use crate::remote::connect_pairing::{
+    pick_pairing_route, relay_only_pairing, relay_pairing_route, relay_pairing_url, PairingRoute,
+};
 use crate::web::auth::pairing::{can_create_pairing, pairing_url};
 use crate::web::auth::registry::Access;
 use troupe_protocol::ws::{PairingCreatePayload, PairingCreateReply};
@@ -57,23 +59,13 @@ pub(super) async fn handle_pairing_create(id: String, payload: &Value, env: &Han
     ok_with_payload(id, &PairingCreateReply { url, expires_at: grant.expires_at })
 }
 
-enum PairingRoute {
-    /// A LAN listener or tunnel base URL.
-    Direct(String),
-    /// The hosted web app plus the Connect relay (#2840 H3).
-    Relay(RelayPairingRoute),
-}
-
-/// The route a new pairing link uses. A relay-only (End-to-end encrypted only)
-/// host pairs through the relay; any other host prefers its LAN listener or
-/// tunnel and falls back to the relay when it has neither.
+/// The route a new pairing link uses (`pick_pairing_route`). The relay-only
+/// policy is read apart from relay availability (#2844 review): a relay-only
+/// host whose relay is down gets `PAIRING_UNAVAILABLE`, never a direct link.
 async fn resolve_route(env: &HandlerEnv) -> Option<PairingRoute> {
-    let relay = env.remote_auth_state_dir().as_deref().and_then(relay_pairing_route);
-    if let Some(relay) = relay.as_ref().filter(|r| r.relay_only) {
-        return Some(PairingRoute::Relay(relay.clone()));
-    }
-    if let Some(base) = env.relay.pairing_route().await {
-        return Some(PairingRoute::Direct(base));
-    }
-    relay.map(PairingRoute::Relay)
+    let state_dir = env.remote_auth_state_dir();
+    let relay_only = state_dir.as_deref().is_some_and(relay_only_pairing);
+    let relay = state_dir.as_deref().and_then(relay_pairing_route);
+    let direct = if relay_only { None } else { env.relay.pairing_route().await };
+    pick_pairing_route(relay_only, relay, direct)
 }

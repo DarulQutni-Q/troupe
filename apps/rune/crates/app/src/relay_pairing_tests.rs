@@ -241,3 +241,47 @@ fn a_relay_this_app_does_not_trust_is_refused() {
     s.troupe_connect.model.connect_url = "http://localhost:8787".to_owned();
     assert!(s.check_relay_pairing_origin(&dev).is_ok());
 }
+
+#[test]
+fn only_the_configured_server_and_session_issuer_are_trusted() {
+    // #2844 review: the built-in Connect server is not trusted on its own once
+    // another server is configured.
+    let mut s = State::default();
+    let builtin = relay_pairing_from_link(&relay_link(KEY, "https%3A%2F%2Fconnect.usetroupe.dev"))
+        .unwrap()
+        .unwrap();
+    assert!(s.check_relay_pairing_origin(&builtin).is_ok());
+    s.troupe_connect.model.connect_url = "https://connect.example.org".to_owned();
+    assert_eq!(
+        s.check_relay_pairing_origin(&builtin).unwrap_err(),
+        UNTRUSTED_RELAY_LINK
+    );
+    let configured =
+        relay_pairing_from_link(&relay_link(KEY, "https%3A%2F%2Fconnect.example.org"))
+            .unwrap()
+            .unwrap();
+    assert!(s.check_relay_pairing_origin(&configured).is_ok());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_no_relay_route_toast_survives_the_host_switch() {
+    // #2844 review: with a native waker `switch_host` replaces the state
+    // through `reload_for_host`, so the toast is shown after the switch.
+    let mut s = State::default();
+    s.waker = Some(std::sync::Arc::new(|| {}));
+    let now = crate::ids::now_ms() as u64;
+    let identity = troupe_protocol::ws::AuthHost {
+        id: "host-relay".to_owned(),
+        display_name: "Studio".to_owned(),
+        public_spki: SPKI.to_owned(),
+        generation: 1,
+    };
+    s.remote_hosts.upsert_host(&identity, &[], now).unwrap();
+    let relay = relay_pairing_from_link(&relay_link(KEY, "https%3A%2F%2Fconnect.usetroupe.dev"))
+        .unwrap()
+        .unwrap();
+    s.open_relay_pairing(relay);
+    let toasts: Vec<String> = s.toasts.visible().iter().map(|t| t.title.clone()).collect();
+    assert_eq!(toasts, vec![NO_RELAY_ROUTE_TITLE.to_owned()]);
+}

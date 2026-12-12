@@ -56,15 +56,24 @@ export function ensureRelayPairingHost(activeHostId: string): Promise<void> {
   }
   if (pendingSave?.hostId === target.hostId) return pendingSave.promise
   const pairing = getInitialDevicePairing()
-  const promise = saveRelayPairingHost(target, pairing?.fingerprint ?? '')
-  pendingSave = { hostId: target.hostId, promise }
-  return promise
+  const entry: { hostId: string; promise: Promise<void> } = {
+    hostId: target.hostId,
+    promise: Promise.resolve()
+  }
+  // A failed write is not cached as done: the next lookup retries it, while
+  // concurrent lookups still share the one in-flight attempt (#2844 review).
+  entry.promise = saveRelayPairingHost(target, pairing?.fingerprint ?? '').then((saved) => {
+    if (!saved && pendingSave === entry) pendingSave = null
+  })
+  pendingSave = entry
+  return entry.promise
 }
 
+/** Resolves `false` only when a storage failure should be retried later. */
 async function saveRelayPairingHost(
   target: RelayPairingTarget,
   fingerprint: string
-): Promise<void> {
+): Promise<boolean> {
   try {
     if ((await hostFingerprint(target.publicSpki)) !== fingerprint) {
       void logFrontendError({
@@ -72,48 +81,50 @@ async function saveRelayPairingHost(
         source: SOURCE,
         message: `Relay pairing link for host ${target.hostId} carries a key that does not match its fingerprint; not saving it`
       })
-      return
+      return true
     }
-    const store = savedHostsStore()
     // A link may only create a NEW saved host. It never adds or changes a
     // route (or key) on a host this browser already saved: a crafted link
     // could otherwise slip an attacker relay into the route race (#2844
-    // review). An existing host is only selected; its own routes carry the code.
-    const existing = await store.getHost(target.hostId)
-    if (existing) {
-      void logFrontendError({
-        level: 'info',
-        source: SOURCE,
-        message: `Opening relay pairing link for already saved host ${target.hostId}: selecting it, routes unchanged`
-      })
-      if (!existing.routes.some((route) => route.kind === 'relay')) {
-        void logFrontendError({
-          level: 'warn',
-          source: SOURCE,
-          message: `Saved host ${target.hostId} has no relay route; its pairing link cannot pair it`
-        })
-        toast.error(NO_RELAY_ROUTE_TITLE, {
-          id: `relay-pairing-no-route-${target.hostId}`,
-          description: NO_RELAY_ROUTE_DETAIL
-        })
-      }
-      return
-    }
-    await store.upsertHost(
+    // review). An existing host is only selected; its own routes carry the
+    // code. The new host and its relay route are written together, so a
+    // failed write never leaves a routeless host behind (#2844 review).
+    const result = await savedHostsStore().createHostWithManualRoute(
       {
         id: target.hostId,
         displayName: 'Troupe computer',
         publicSpki: target.publicSpki,
         generation: 1
       },
-      []
+      target.relayUrl,
+      'relay'
     )
-    await store.addManualRoute(target.hostId, target.relayUrl, 'relay')
+    if (!result) return true
+    if (result.created) {
+      void logFrontendError({
+        level: 'info',
+        source: SOURCE,
+        message: `Opening relay pairing link: saved new host ${target.hostId} with its Troupe Connect relay route`
+      })
+      return true
+    }
     void logFrontendError({
       level: 'info',
       source: SOURCE,
-      message: `Opening relay pairing link: saved new host ${target.hostId} with its Troupe Connect relay route`
+      message: `Opening relay pairing link for already saved host ${target.hostId}: selecting it, routes unchanged`
     })
+    if (!result.host.routes.some((route) => route.kind === 'relay')) {
+      void logFrontendError({
+        level: 'warn',
+        source: SOURCE,
+        message: `Saved host ${target.hostId} has no relay route; its pairing link cannot pair it`
+      })
+      toast.error(NO_RELAY_ROUTE_TITLE, {
+        id: `relay-pairing-no-route-${target.hostId}`,
+        description: NO_RELAY_ROUTE_DETAIL
+      })
+    }
+    return true
   } catch (error) {
     void logFrontendError({
       level: 'warn',
@@ -122,6 +133,7 @@ async function saveRelayPairingHost(
         error instanceof Error ? error.name : String(error)
       }`
     })
+    return false
   }
 }
 

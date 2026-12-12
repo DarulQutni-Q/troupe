@@ -167,7 +167,11 @@ export class HostRelayRoom {
           client.send(frame.data)
         }
       } catch {
-        this.dropChannel(frame.channelId)
+        // #2844 review: a client that cannot take the frame (Bun's send fails
+        // at its backpressure limit without closing) is ended, not just
+        // forgotten: the socket is closed, the host told, and later frames
+        // from it refused, before its admission slot is released.
+        this.endChannel(frame.channelId, client, 1013, 'client too slow')
       }
     } else if (frame.type === 'ws_close') {
       const client = this.channels.get(frame.channelId)
@@ -269,7 +273,26 @@ export class HostRelayRoom {
     return this.channels.delete(channelId)
   }
 
+  /** Close `client`, tell the host, and release the channel's admission. */
+  private endChannel(
+    channelId: string,
+    client: RelaySocketLike,
+    code: number,
+    reason: string
+  ): void {
+    if (!this.dropChannel(channelId)) return
+    try {
+      client.close(code, reason)
+    } catch {
+      // ignore
+    }
+    this.sendToHost({ type: 'ws_close', channelId })
+  }
+
   onClientMessage(channelId: string, raw: string | Uint8Array): void {
+    // A frame for a channel this room no longer holds (ended or never opened)
+    // never reaches the host (#2844 review).
+    if (!this.channels.has(channelId)) return
     if (typeof raw === 'string') {
       this.onWireTap?.(raw)
       this.sendToHost({ type: 'ws_frame', channelId, data: raw, binary: false })

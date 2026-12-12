@@ -313,3 +313,44 @@ async fn an_authenticated_relay_channel_outlives_the_deadline() {
 fn the_production_auth_deadline_is_twenty_seconds() {
     assert_eq!(crate::remote::connect_relay_auth::RELAY_AUTH_DEADLINE, Duration::from_secs(20));
 }
+
+#[tokio::test]
+async fn a_relay_channel_without_a_tag_is_closed_before_the_local_socket_opens() {
+    // #2844 review: an untagged local socket would spend the loopback and
+    // LAN/tunnel budgets, so the bridge closes the channel instead.
+    let (port, tags) = start_mock_local_ws(false).await;
+    let dir = TempDir::new().unwrap();
+    let host = HostIdentity::load_or_create(dir.path(), "Relay test").unwrap();
+    let (_inbox, ch_rx) = ChannelInbox::new(1 << 20);
+    let (outbox, mut out_rx) = RelayOutbox::new(1 << 20, Duration::from_secs(1));
+    // Not a valid channel id, so `relay_channel_tag::header_value` has no tag.
+    let untaggable = "chan with spaces".to_owned();
+    assert!(crate::remote::relay_channel_tag::header_value(&untaggable).is_none());
+    run_e2ee_ws_channel(untaggable, port, "/ws", host, ch_rx, outbox, Duration::from_secs(5)).await;
+    let first = tokio::time::timeout(Duration::from_secs(1), out_rx.recv()).await.unwrap().unwrap();
+    assert!(matches!(
+        serde_json::from_str::<ControlFrame>(&first.item),
+        Ok(ControlFrame::WsClose { .. })
+    ));
+    assert!(tags.lock().unwrap().is_empty(), "the bridge opened an untagged local socket");
+}
+
+#[tokio::test]
+async fn an_unauthenticated_send_cannot_outlast_the_auth_deadline() {
+    // #2844 review: a stalled send no longer keeps the channel past its deadline.
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(50);
+    let stalled = std::future::pending::<()>();
+    let started = std::time::Instant::now();
+    assert_eq!(until_authenticated(false, deadline, stalled).await, None);
+    assert!(started.elapsed() < Duration::from_secs(2));
+    // Before the deadline a send that completes is returned as it is.
+    let later = tokio::time::Instant::now() + Duration::from_secs(5);
+    assert_eq!(until_authenticated(false, later, async { 7 }).await, Some(7));
+    // An authenticated channel is not bounded by a deadline that has passed.
+    let passed = tokio::time::Instant::now();
+    let slow = async {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        true
+    };
+    assert_eq!(until_authenticated(true, passed, slow).await, Some(true));
+}

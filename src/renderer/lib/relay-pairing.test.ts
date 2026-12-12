@@ -17,7 +17,7 @@ import {
   NO_RELAY_ROUTE_DETAIL,
   NO_RELAY_ROUTE_TITLE
 } from './relay-pairing'
-import { __resetSavedHostsForTesting, savedHostsStore } from './saved-hosts'
+import { __resetSavedHostsForTesting, createSavedHostStore, savedHostsStore } from './saved-hosts'
 import { writeStoredConnectSession } from './troupe-connect/session-cache'
 
 const toastError = vi.hoisted(() => vi.fn())
@@ -142,6 +142,66 @@ describe('relay pairing links (#2840 H3)', () => {
         source: 'manual'
       })
     ])
+  })
+
+  it('retries a failed save on the next lookup instead of caching it (#2844 review)', async () => {
+    _setInitialDevicePairingForTesting(relayLink)
+    const store = savedHostsStore()
+    const create = vi
+      .spyOn(store, 'createHostWithManualRoute')
+      .mockRejectedValueOnce(new Error('QuotaExceededError'))
+    await ensureRelayPairingHost('host-relay')
+    expect(await store.getHost('host-relay')).toBeNull()
+
+    await ensureRelayPairingHost('host-relay')
+    expect(create).toHaveBeenCalledTimes(2)
+    expect((await store.getHost('host-relay'))?.routes).toHaveLength(1)
+
+    // A completed save stays deduplicated.
+    await ensureRelayPairingHost('host-relay')
+    expect(create).toHaveBeenCalledTimes(2)
+    create.mockRestore()
+  })
+
+  it('writes the new host and its relay route in one storage write (#2844 review)', async () => {
+    const puts: unknown[] = []
+    const backend = {
+      rows: new Map<string, unknown>(),
+      async getAll() {
+        return [...this.rows.values()]
+      },
+      async put(host: { id: string }) {
+        puts.push(structuredClone(host))
+        this.rows.set(host.id, host)
+      },
+      async delete(id: string) {
+        this.rows.delete(id)
+      },
+      async clear() {
+        this.rows.clear()
+      }
+    }
+    const store = createSavedHostStore(backend as never)
+    const created = await store.createHostWithManualRoute(
+      { id: 'host-relay', displayName: 'Troupe computer', publicSpki: SPKI, generation: 1 },
+      'https://connect.usetroupe.dev',
+      'relay'
+    )
+    expect(created?.created).toBe(true)
+    expect(puts).toHaveLength(1)
+    expect(puts[0]).toMatchObject({
+      routes: [expect.objectContaining({ kind: 'relay', source: 'manual' })]
+    })
+
+    // An existing host is returned untouched, with no write.
+    const again = await store.createHostWithManualRoute(
+      { id: 'host-relay', displayName: 'Other', publicSpki: SPKI, generation: 1 },
+      'https://evil.example',
+      'relay'
+    )
+    expect(again?.created).toBe(false)
+    expect(again?.host.displayName).toBe('Troupe computer')
+    expect(puts).toHaveLength(1)
   })
 
   it('does not save a key that fails the link fingerprint', async () => {
