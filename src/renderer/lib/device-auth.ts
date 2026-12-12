@@ -177,7 +177,8 @@ export class DeviceAuth {
   private async ensureRecord(
     challenge: DeviceChallenge,
     alternate: boolean,
-    canMintConnectGrant: boolean
+    canMintConnectGrant: boolean,
+    relayRoute = false
   ): Promise<DeviceCredential> {
     if (this.record) return this.record
     if (this.recordInit) return this.recordInit
@@ -187,7 +188,11 @@ export class DeviceAuth {
         this.record ??= loaded
         return this.record
       }
-      if (alternate && !canMintConnectGrant && !this.hasRelayPairingFor(challenge.hostId)) {
+      if (
+        alternate &&
+        !canMintConnectGrant &&
+        !(relayRoute && this.hasRelayPairingFor(challenge.hostId))
+      ) {
         throw new Error('Device credential required')
       }
       const generated = await generateDeviceKey()
@@ -209,10 +214,17 @@ export class DeviceAuth {
     }
   }
 
+  /**
+   * `relayRoute` is set only by the route factory answering a relay route's
+   * challenge, which arrives inside the E2EE channel pinned to the host key.
+   * A relay pairing code (#2840 H3) never leaves any other way: a direct
+   * socket's challenge is self-asserted, so a forged one could collect it.
+   */
   async payload(
     challenge: DeviceChallenge,
     token: string | null,
-    alternate = false
+    alternate = false,
+    relayRoute = false
   ): Promise<Record<string, unknown>> {
     this.lastPayloadUsedCredential = false
     if (deviceSecurityState() === 'secureContextRequired') {
@@ -231,13 +243,23 @@ export class DeviceAuth {
     )
       throw new Error('HostKeyChanged')
     const canMintConnectGrant = hasConnectSession()
-    const record = await this.ensureRecord(challenge, alternate, canMintConnectGrant)
+    // #2844 review: off a relay route a held relay pairing code is withheld; a
+    // signed-in owner still enrolls with a Connect grant, anyone else is refused.
+    const relayCodeOffRoute = !!this.pairing?.relay && !relayRoute
+    if (relayCodeOffRoute && !canMintConnectGrant) {
+      const existing = this.record ?? (await loadDeviceCredential(challenge.hostId))
+      if (!existing?.credential) throw new Error('CredentialRequired')
+    }
+    const record = await this.ensureRecord(challenge, alternate, canMintConnectGrant, relayRoute)
+    const relayCodeWithheld = relayCodeOffRoute && !record.credential
+    if (relayCodeWithheld && !canMintConnectGrant) throw new Error('CredentialRequired')
+    const pairingCode = relayCodeWithheld ? null : (this.pairing?.code ?? null)
     let connectGrant: string | null = null
-    if (!record.credential && !this.pairing?.code && canMintConnectGrant) {
+    if (!record.credential && !pairingCode && canMintConnectGrant) {
       connectGrant = await requestConnectEnrollmentGrant(record, challenge.hostId).catch(() => null)
     }
-    const secret =
-      record.credential ?? this.pairing?.code ?? connectGrant ?? (alternate ? null : token)
+    if (relayCodeWithheld && !connectGrant) throw new Error('CredentialRequired')
+    const secret = record.credential ?? pairingCode ?? connectGrant ?? (alternate ? null : token)
     if (!secret) throw new Error('Device credential required')
     const signature = await signDeviceChallenge(record, challenge, secret)
     this.lastPayloadUsedCredential = Boolean(record.credential)
@@ -248,7 +270,7 @@ export class DeviceAuth {
       signature,
       ...(record.credential
         ? { credential: secret }
-        : this.pairing
+        : pairingCode
           ? { pairingCode: secret }
           : connectGrant
             ? { connectGrant: secret }

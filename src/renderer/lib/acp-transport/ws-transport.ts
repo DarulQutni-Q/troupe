@@ -2846,7 +2846,12 @@ export class WsAcpTransport implements AcpTransport {
           if (relayPairingOnly && !this.deviceAuth.hasCredential && route.kind !== 'relay') {
             throw new Error('A pairing code is only sent over the encrypted relay')
           }
-          return this.deviceAuth.payload(challenge as DeviceChallenge, null, true)
+          return this.deviceAuth.payload(
+            challenge as DeviceChallenge,
+            null,
+            true,
+            route.kind === 'relay'
+          )
         }
       }
     }

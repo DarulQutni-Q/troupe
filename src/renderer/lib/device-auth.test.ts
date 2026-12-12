@@ -6,11 +6,16 @@ import {
   loadDeviceCredential,
   saveDeviceCredential
 } from './device-credential-store'
+import { hasConnectSession, requestConnectEnrollmentGrant } from './troupe-connect/client'
 
 vi.mock('./device-credential-store', () => ({
   loadDeviceCredential: vi.fn(),
   saveDeviceCredential: vi.fn(),
   clearDeviceCredential: vi.fn()
+}))
+vi.mock('./troupe-connect/client', () => ({
+  hasConnectSession: vi.fn(() => false),
+  requestConnectEnrollmentGrant: vi.fn(async () => null)
 }))
 const challenge = {
   version: 2,
@@ -190,7 +195,7 @@ it('authenticates the raced relay route with a relay pairing code (#2840 H3)', a
   const auth = new DeviceAuth()
   expect(auth.hasRelayPairingFor('host-a')).toBe(true)
   expect(auth.hasRelayPairingFor('host-b')).toBe(false)
-  const payload = await auth.payload(challenge, null, true)
+  const payload = await auth.payload(challenge, null, true, true)
   expect(payload.pairingCode).toBe('relay-code')
   expect(payload.token).toBeUndefined()
   vi.stubGlobal('location', undefined)
@@ -206,4 +211,44 @@ it('keeps a direct pairing link off alternate routes', async () => {
   expect(auth.hasRelayPairingFor('host-a')).toBe(false)
   await expect(auth.payload(challenge, null, true)).rejects.toThrow('Device credential required')
   vi.stubGlobal('location', undefined)
+})
+
+function stubRelayPairingLink(): void {
+  vi.stubGlobal('location', {
+    hash: '#pair=relay-code&host=host-a&key=R0CuY0ewFywBJU_1W65a_w&spki=aG9zdA&relay=https%3A%2F%2Fconnect.example',
+    pathname: '/pair',
+    search: ''
+  })
+  vi.stubGlobal('history', { replaceState: vi.fn() })
+}
+it('refuses to send a relay pairing code off a relay route (#2844 review)', async () => {
+  stubRelayPairingLink()
+  try {
+    const auth = new DeviceAuth()
+    await expect(auth.payload(challenge, null, true, false)).rejects.toThrow('CredentialRequired')
+    // The page-origin socket (not alternate) must not send it either.
+    await expect(auth.payload(challenge, 'legacy-secret')).rejects.toThrow('CredentialRequired')
+    expect(saveDeviceCredential).not.toHaveBeenCalled()
+  } finally {
+    vi.stubGlobal('location', undefined)
+  }
+})
+it('a signed-in owner holding a relay code enrolls a direct route with a Connect grant (#2844 review)', async () => {
+  stubRelayPairingLink()
+  vi.mocked(hasConnectSession).mockReturnValue(true)
+  vi.mocked(requestConnectEnrollmentGrant).mockResolvedValue('connect-grant')
+  try {
+    const auth = new DeviceAuth()
+    const direct = await auth.payload(challenge, null, true, false)
+    expect(direct.pairingCode).toBeUndefined()
+    expect(direct.connectGrant).toBe('connect-grant')
+    vi.mocked(requestConnectEnrollmentGrant).mockResolvedValue(null)
+    await expect(auth.payload(challenge, null, true, false)).rejects.toThrow('CredentialRequired')
+    const relay = await auth.payload(challenge, null, true, true)
+    expect(relay.pairingCode).toBe('relay-code')
+  } finally {
+    vi.mocked(hasConnectSession).mockReturnValue(false)
+    vi.mocked(requestConnectEnrollmentGrant).mockResolvedValue(null)
+    vi.stubGlobal('location', undefined)
+  }
 })
