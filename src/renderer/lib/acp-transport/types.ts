@@ -810,7 +810,8 @@ export interface AcpTransport {
   setDeviceAccess?(deviceId: string, access: DeviceAccess): Promise<DevicePublic>
   /**
    * `devices.request_changes`: THIS approved view-only Troupe Connect device
-   * asks to make changes and gets a fresh six-digit code to show.
+   * asks to make changes and gets the six-digit code to show (the open
+   * request's own code when it asks again).
    */
   requestDeviceChanges?(): Promise<DevicesRequestChangesReply>
   /** Server-assigned id of this client's paired device when authenticated as one. */

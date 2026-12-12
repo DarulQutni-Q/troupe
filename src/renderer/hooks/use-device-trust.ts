@@ -30,6 +30,7 @@ export {
   formatChangesCodeLabel,
   formatChangesRequestCheck,
   formatChangesRequestTitle,
+  formatChangesStatusLine,
   formatDeviceAccess,
   formatDeviceLastSeen,
   formatDeviceState,

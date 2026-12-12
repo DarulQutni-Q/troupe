@@ -1,4 +1,5 @@
 import type { DeviceAccess, DevicePublic } from '@shared/types/generated/protocol'
+import type { ChangesRefusal } from '@/lib/device-changes-request'
 
 /**
  * Shared copy for device-trust UI (pairing QR, paired devices list, and the
@@ -42,8 +43,41 @@ export const DEVICE_TRUST_COPY = {
   changesApprove: 'Approve',
   changesDeny: 'Deny',
   changesCodePlaceholder: '6-digit code',
-  viewOnlyForNow: 'View only for now · show this code to make changes'
+  viewOnlyForNow: 'View only for now · show this code to make changes',
+  makeChanges: 'Make changes',
+  changesTooSoon: 'Wait a minute, then try again.',
+  changesFailed: "Couldn't ask. Try again.",
+  thisComputer: 'this computer'
 } as const
+
+/**
+ * THIS device's status line while it is view only on a computer it opened
+ * through Troupe Connect (everything but the open request, which shows
+ * `viewOnlyForNow` and its code). Matches Rune's `changes_status_line`.
+ */
+export function formatChangesStatusLine(
+  status: 'available' | 'asking' | 'refused',
+  refusal: ChangesRefusal | null,
+  hostName: string | null
+): string {
+  const host = hostName ?? DEVICE_TRUST_COPY.thisComputer
+  if (status === 'available') return `View only on ${host}`
+  if (status === 'asking') return `Asking ${host}…`
+  switch (refusal) {
+    case 'denied':
+      return `${host} said no for now. Try again in a few minutes.`
+    case 'too-soon':
+      return DEVICE_TRUST_COPY.changesTooSoon
+    case 'host-view-only':
+      return `${host} lets devices view only. Change it on ${host} in Settings > Remote access.`
+    case 'admin-view-only':
+      return DEVICE_TRUST_COPY.adminViewOnly
+    case 'busy':
+      return `Too many devices are waiting for ${host}. Try again later.`
+    default:
+      return DEVICE_TRUST_COPY.changesFailed
+  }
+}
 
 /** Device list Row B title for a device asking to make changes. Matches Rune's `changes_request_title`. */
 export function formatChangesRequestTitle(name: string): string {
