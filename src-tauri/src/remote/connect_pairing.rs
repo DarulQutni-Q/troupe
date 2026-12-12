@@ -67,12 +67,19 @@ pub fn relay_pairing_route_for(
 /// Whether the host in `state_dir` is End-to-end encrypted only, so it pairs
 /// through the relay alone. Read apart from relay availability (#2844 review):
 /// a relay-only host whose relay is down has no pairing route at all.
-#[must_use]
-pub fn relay_only_pairing(state_dir: &Path) -> bool {
-    ConnectConfigFile::load(state_dir)
-        .ok()
-        .flatten()
-        .is_some_and(|cfg| relay_only_pairing_for(&cfg))
+///
+/// `Ok(false)` when the host has no Connect configuration (direct pairing is
+/// fine); `Err` when `connect.json` exists but cannot be read, so the caller
+/// fails closed instead of handing out a direct link (#2844 review).
+///
+/// # Errors
+/// The configuration load error.
+pub fn relay_only_pairing(state_dir: &Path) -> Result<bool, String> {
+    match ConnectConfigFile::load(state_dir) {
+        Ok(None) => Ok(false),
+        Ok(Some(cfg)) => Ok(relay_only_pairing_for(&cfg)),
+        Err(err) => Err(format!("{err:?}")),
+    }
 }
 
 /// Pure form of [`relay_only_pairing`].

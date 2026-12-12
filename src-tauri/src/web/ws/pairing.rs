@@ -64,7 +64,15 @@ pub(super) async fn handle_pairing_create(id: String, payload: &Value, env: &Han
 /// host whose relay is down gets `PAIRING_UNAVAILABLE`, never a direct link.
 async fn resolve_route(env: &HandlerEnv) -> Option<PairingRoute> {
     let state_dir = env.remote_auth_state_dir();
-    let relay_only = state_dir.as_deref().is_some_and(relay_only_pairing);
+    let relay_only = match state_dir.as_deref().map(relay_only_pairing) {
+        None | Some(Ok(false)) => false,
+        Some(Ok(true)) => true,
+        Some(Err(err)) => {
+            // Fail closed: an unreadable config may be a relay-only host's.
+            log::warn!("pairing.create: Troupe Connect configuration unreadable ({err}); not minting a link");
+            return None;
+        }
+    };
     let relay = state_dir.as_deref().and_then(relay_pairing_route);
     let direct = if relay_only { None } else { env.relay.pairing_route().await };
     pick_pairing_route(relay_only, relay, direct)

@@ -155,9 +155,23 @@ fn other_hosts_prefer_a_direct_route_and_fall_back_to_the_relay() {
 #[test]
 fn reads_the_relay_only_policy_from_the_saved_config() {
     let dir = tempfile::tempdir().unwrap();
-    assert!(!relay_only_pairing(dir.path()));
+    assert_eq!(relay_only_pairing(dir.path()), Ok(false), "no Connect config: direct pairing");
     linked("https://connect.usetroupe.dev", true)
         .save(dir.path())
         .unwrap();
-    assert!(relay_only_pairing(dir.path()));
+    assert_eq!(relay_only_pairing(dir.path()), Ok(true));
+}
+
+#[test]
+fn an_unreadable_connect_config_fails_closed() {
+    // #2844 review: a malformed connect.json is not permission to pair directly.
+    let dir = tempfile::tempdir().unwrap();
+    linked("https://connect.usetroupe.dev", true)
+        .save(dir.path())
+        .unwrap();
+    let path = crate::web::auth::persistence::remote(dir.path())
+        .unwrap()
+        .join("connect.json");
+    std::fs::write(&path, b"{ not json").unwrap();
+    assert!(relay_only_pairing(dir.path()).is_err());
 }

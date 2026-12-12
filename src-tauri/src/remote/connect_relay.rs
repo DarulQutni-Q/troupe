@@ -694,7 +694,9 @@ async fn run_e2ee_ws_channel(
                 };
                 let Ok(sealed) = cipher.seal_text(&text) else { break };
                 let send = send_ws_data(&to_relay_tx, &channel_id, sealed);
-                if until_authenticated(authenticated, deadline, send).await != Some(true) {
+                // #2844 review: read after `observe_host`, so the reply that
+                // authenticates the channel is not held to the pre-auth deadline.
+                if until_authenticated(auth.authenticated(), deadline, send).await != Some(true) {
                     break;
                 }
             }
