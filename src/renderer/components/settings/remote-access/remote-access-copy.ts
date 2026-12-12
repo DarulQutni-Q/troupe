@@ -150,8 +150,12 @@ export const REMOTE_ACCESS_COPY = {
   'addDevice.github.line': 'Sign in as @{login}, then pick {name}.',
   'addDevice.github.link': 'app.usetroupe.dev/c/{hostId}',
   'addDevice.github.signedOut': 'Sign in with GitHub on this computer first.',
+  'addDevice.github.notReachable': 'Turn on Reachable through Troupe Connect first.',
+  'addDevice.github.hint': 'Works on any network. No code to type.',
   'addDevice.pair': 'Pair without GitHub',
+  'addDevice.pair.description': 'Scan a single-use code. You approve the device on {name}.',
   'addDevice.copy': 'Copy',
+  'addDevice.done': 'Done',
 
   // Section 5: Your computers
   'computers.title': 'Your computers',
@@ -180,6 +184,8 @@ export const REMOTE_ACCESS_COPY = {
   'connection.webAddress.quick': 'Quick address (changes on restart)',
   'connection.webAddress.named': 'Cloudflare named tunnel',
   'connection.webAddress.custom': 'My own HTTPS address',
+  'connection.webAddress.save': 'Save',
+  'connection.webAddress.copy': 'Copy',
   'connection.webAddress.restartCaption': 'Saving restarts the address. Open devices reconnect.',
   'connection.lan': 'Same Wi-Fi',
   'connection.lan.description': 'Devices on this network can connect at {lanUrl}.',

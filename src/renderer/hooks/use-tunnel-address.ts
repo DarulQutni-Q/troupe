@@ -60,6 +60,8 @@ function hostLocalCredential(): string | undefined {
 export function useTunnelAddress(enabled = true, hostLocalProof = hostLocalCredential()) {
   const [saved, setSaved] = useState<TunnelMode>({ mode: 'quick' })
   const [shareUrl, setShareUrl] = useState<string | null>(null)
+  // The bare address the host reports (never a `#token=` fragment).
+  const [publicUrl, setPublicUrl] = useState<string | null>(null)
   const [connectTunnel, setConnectTunnel] = useState<ConnectTunnelChoice | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -112,6 +114,7 @@ export function useTunnelAddress(enabled = true, hostLocalProof = hostLocalCrede
             JSON.stringify(previous) === JSON.stringify(mode) ? previous : mode
           )
           setShareUrl((previous) => shareUrlFromStatus(status, previous))
+          setPublicUrl((status.tunnel ?? status.tunnelUrl ?? null)?.split('#')[0] || null)
           const connect = status.connectTunnel ?? null
           setConnectTunnel((previous) =>
             JSON.stringify(previous) === JSON.stringify(connect) ? previous : connect
@@ -169,6 +172,7 @@ export function useTunnelAddress(enabled = true, hostLocalProof = hostLocalCrede
   return {
     saved,
     shareUrl,
+    publicUrl,
     connectTunnel,
     loading,
     error,

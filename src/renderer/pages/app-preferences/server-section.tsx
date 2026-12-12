@@ -12,7 +12,6 @@ import {
   SelectTrigger,
   SelectValue
 } from '@/components/ui/select'
-import { useTunnelAddress } from '@/hooks/use-tunnel-address'
 /**
  * Web-only "Server" preferences page (gh-1105): reconfigure the
  * `termul-server` the browser is connected to — address, port, updates —
@@ -29,27 +28,32 @@ import { useTunnelAddress } from '@/hooks/use-tunnel-address'
  * desktop shared-live host the `/server/config` routes aren't registered
  * (404) — the fetch failure surfaces as the error state with Try again.
  *
- * Standalone `troupe-server` also shows a "Connect another device" QR card.
- * The card is absent on desktop because this whole section is.
+ * Who can connect, the tunnel address and pairing live in Settings > Remote
+ * access (#2840); this page links there instead.
  */
 
 import type { ServerSetupAnswers } from '@shared/types/server-setup.types'
 import { useEffect, useRef, useState } from 'react'
-import { ServerQrPanel } from '@/components/ServerQrPanel'
+import {
+  REMOTE_ACCESS_COPY,
+  REMOTE_ACCESS_PAGE_ID
+} from '@/components/settings/remote-access/remote-access-copy'
 import { rowId } from '@/components/settings/row-id'
-import { SETTINGS_CARD_CLASS, SettingsGroup } from '@/components/settings/SettingsGroup'
-import { useSettingsSectionVisible } from '@/components/settings/SettingsLayout'
+import {
+  SETTINGS_CARD_CLASS,
+  SettingsCard,
+  SettingsGroup
+} from '@/components/settings/SettingsGroup'
 import { SettingsNotice } from '@/components/settings/SettingsNotice'
+import { SettingsRow } from '@/components/settings/SettingsRow'
 import { ServerSetupWizard } from '@/components/setup/ServerSetupWizard'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
-import { useServerAdmitsRemoteWrites } from '@/hooks/use-server-admits-remote-writes'
-import { remotePolicyAdminText, useServerRemotePolicy } from '@/hooks/use-server-remote-policy'
 import { logFrontendError } from '@/lib/log-api'
-import { shareLinkAllowsWrites } from '@/lib/server-qr-url'
 import { isTauriContext, retryServerRemotePolicy } from '@/lib/tauri-runtime'
 import { cn } from '@/lib/utils'
 import { webSetupApi } from '@/lib/web-setup-api'
+import { useSettingsModalStore } from '@/stores/settings-modal-store'
 
 /** The web-only Server section of About. Renders nothing on the desktop. */
 export function ServerSection(): React.JSX.Element | null {
@@ -59,20 +63,10 @@ export function ServerSection(): React.JSX.Element | null {
 }
 
 function ServerSectionInner(): React.JSX.Element {
-  const sectionVisible = useSettingsSectionVisible()
   const [config, setConfig] = useState<ServerSetupAnswers | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
-  const tunnel = useTunnelAddress()
-  const admitsWrites = useServerAdmitsRemoteWrites()
-  const remotePolicy = useServerRemotePolicy()
-  const allowWrites = shareLinkAllowsWrites({
-    origin: typeof window !== 'undefined' ? window.location.origin : '',
-    hostname: typeof window !== 'undefined' ? window.location.hostname : '',
-    admitsWrites,
-    allowRemoteWrites: config?.allowRemoteWrites ?? false
-  })
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: attempt intentionally re-runs the load (Try again button)
   useEffect(() => {
@@ -113,36 +107,6 @@ function ServerSectionInner(): React.JSX.Element {
 
   return (
     <>
-      {config && (
-        <SettingsGroup title="Tunnel address">
-          <div
-            id={rowId('tunnel-address')}
-            className={cn('scroll-mt-4 px-4 py-3', SETTINGS_CARD_CLASS)}
-          >
-            <TunnelAddressSettings
-              {...tunnel}
-              disabled={remotePolicy !== 'unrestricted'}
-              adminText={remotePolicyAdminText(remotePolicy)}
-              onSave={tunnel.save}
-              onRetry={tunnel.retry}
-            />
-          </div>
-        </SettingsGroup>
-      )}
-      {config && (
-        <SettingsGroup title="Connect another device">
-          <p className="text-xs text-muted-foreground">
-            Scan the QR code to open this Troupe server on a phone or tablet.
-          </p>
-          <div id={rowId('server-qr')} className={cn('scroll-mt-4 px-4 py-3', SETTINGS_CARD_CLASS)}>
-            <ServerQrPanel
-              enabled={sectionVisible}
-              allowWrites={allowWrites}
-              remotePolicy={remotePolicy}
-            />
-          </div>
-        </SettingsGroup>
-      )}
       <SettingsGroup title="Server">
         <SettingsNotice tone="warning">
           Saving these settings restarts the server. You're taken to the new address automatically —
@@ -171,9 +135,26 @@ function ServerSectionInner(): React.JSX.Element {
               </Button>
             </div>
           ) : config ? (
-            <ServerSetupWizard mode="reconfigure" initial={config} />
+            <ServerSetupWizard mode="reconfigure" initial={config} hideRemoteWrites />
           ) : null}
         </div>
+        <SettingsCard>
+          <SettingsRow
+            id={rowId('who-can-connect')}
+            label={REMOTE_ACCESS_COPY['about.whoCanConnect']}
+            description={REMOTE_ACCESS_COPY['about.whoCanConnect.description']}
+            layout="inline"
+          >
+            <Button
+              type="button"
+              size="xs"
+              variant="secondary"
+              onClick={() => useSettingsModalStore.getState().setAppPage(REMOTE_ACCESS_PAGE_ID)}
+            >
+              {REMOTE_ACCESS_COPY['page.title']}
+            </Button>
+          </SettingsRow>
+        </SettingsCard>
       </SettingsGroup>
     </>
   )

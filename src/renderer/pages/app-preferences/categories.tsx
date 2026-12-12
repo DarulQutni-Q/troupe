@@ -12,8 +12,13 @@ import {
   Sliders,
   Sparkles,
   Terminal,
+  Wifi,
   Zap
 } from '@/components/icons'
+import {
+  REMOTE_ACCESS_COPY,
+  REMOTE_ACCESS_PAGE_ID
+} from '@/components/settings/remote-access/remote-access-copy'
 import type { SettingsCategory } from '@/components/settings/SettingsLayout'
 import { isTauriContext } from '@/lib/tauri-runtime'
 
@@ -101,12 +106,11 @@ const APP_PREF_CATEGORIES: SettingsCategory[] = [
     icon: <Monitor size={RAIL_ICON_SIZE} />
   },
   {
-    id: 'troupe-connect',
+    id: REMOTE_ACCESS_PAGE_ID,
     group: 'App',
-    label: 'Troupe Connect',
-    description:
-      'Sign in with GitHub once to reach your connected computers and repositories from any browser or phone.',
-    icon: <Globe size={RAIL_ICON_SIZE} />
+    label: REMOTE_ACCESS_COPY['page.title'],
+    description: REMOTE_ACCESS_COPY['page.description'],
+    icon: <Wifi size={RAIL_ICON_SIZE} />
   },
   {
     id: 'troupe-mcp',

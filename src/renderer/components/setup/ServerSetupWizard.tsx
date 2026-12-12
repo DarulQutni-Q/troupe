@@ -64,6 +64,11 @@ export interface ServerSetupWizardProps {
   mode: 'setup' | 'reconfigure'
   /** Pre-filled answers; when given, no fetch is made (test/section seam). */
   initial?: ServerSetupAnswers
+  /**
+   * Reconfigure only: hide "Let other devices make changes". Settings shows
+   * it in Remote access, where it applies live (#2840).
+   */
+  hideRemoteWrites?: boolean
 }
 
 /** The only hosts the server accepts (`BindMode::parse` → `display_host`). */
@@ -127,7 +132,8 @@ const CHANNEL_HINTS: Record<'none' | ServerUpdateChannel, string> = {
 
 export function ServerSetupWizard({
   mode,
-  initial
+  initial,
+  hideRemoteWrites = false
 }: ServerSetupWizardProps): React.JSX.Element | null {
   const remotePolicy = useServerRemotePolicy()
   const remotePolicyUnresolved = remotePolicy === 'unresolved'
@@ -690,7 +696,7 @@ export function ServerSetupWizard({
             aria-invalid={fieldErrors.port ? true : undefined}
           />
         </SettingsRow>
-        {answers.host === '0.0.0.0' ? (
+        {answers.host === '0.0.0.0' && !hideRemoteWrites ? (
           <SettingsRow
             layout="inline"
             label="Let other devices make changes"
