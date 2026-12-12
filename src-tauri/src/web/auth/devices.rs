@@ -444,6 +444,17 @@ pub(crate) fn device_wake_close(
     }
 }
 
+/// Whether the request to make changes of `seen` (a row read before its
+/// socket registered for wakes) differs from the live registry: opened,
+/// closed or given another code since. A socket registered after such a
+/// change missed its wake, so the caller wakes it itself.
+pub(crate) fn change_request_moved(auth: &RemoteAuth, seen: &Device) -> bool {
+    auth.device(&seen.id).is_some_and(|live| {
+        live.changes_requested() != seen.changes_requested()
+            || (live.changes_requested() && live.approval_code_hash != seen.approval_code_hash)
+    })
+}
+
 /// What [`reject_device`] did, decided under the registry lock.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum RejectOutcome {

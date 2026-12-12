@@ -69,6 +69,27 @@ let stateKey: string | null = null
 let requester: RequestDeviceChanges | null = null
 const listeners = new Set<() => void>()
 
+/**
+ * Tabs of the same browser share one device credential, so a code one tab
+ * renews replaces the host's stored hash for all of them. View-only devices
+ * get no device events, so tabs tell each other here.
+ */
+const codeChannel: BroadcastChannel | null =
+  typeof BroadcastChannel === 'function' ? new BroadcastChannel('troupe-device-changes-code') : null
+
+function adoptSharedCode(key: unknown, code: unknown): void {
+  if (typeof key !== 'string' || key !== stateKey) return
+  const shared = text(code)
+  if (!shared || state.status !== 'requested' || state.code === shared) return
+  state = { ...state, code: shared }
+  for (const listener of listeners) listener()
+}
+
+codeChannel?.addEventListener('message', (event: MessageEvent) => {
+  const data = event.data as { key?: unknown; code?: unknown } | null
+  adoptSharedCode(data?.key, data?.code)
+})
+
 function setState(next: DeviceChangesRequestState): void {
   if (
     next.status === state.status &&
@@ -78,8 +99,27 @@ function setState(next: DeviceChangesRequestState): void {
   ) {
     return
   }
+  const newCode = next.status === 'requested' && next.code !== null && next.code !== state.code
   state = next
   for (const listener of listeners) listener()
+  if (newCode && stateKey) codeChannel?.postMessage({ key: stateKey, code: next.code })
+}
+
+/**
+ * Ask the host for the open request's code again without leaving the
+ * requested state: within the reuse window the host returns the same code,
+ * after it the code another tab (or the expiry) renewed.
+ */
+async function refreshCode(key: string | null): Promise<void> {
+  const request = requester
+  if (!request) return
+  try {
+    const reply = await request()
+    if (stateKey !== key || state.status !== 'requested') return
+    setState({ ...state, code: reply.approvalCode })
+  } catch {
+    // Keep showing the code; the next reconnect or the owner's answer settles it.
+  }
 }
 
 function subscribe(listener: () => void): () => void {
@@ -171,8 +211,9 @@ async function ask(key: string | null, hostName: string | null): Promise<void> {
 /**
  * Update the request from a signed `authenticate` reply. A reply that says the
  * request is open but carries no code (a later sign-in with the stored
- * credential) reuses the code this device already holds for the same host and
- * device, and asks the host through `requestChanges` only when it holds none.
+ * credential) keeps showing the code this device holds for the same host and
+ * device while it asks the host again, so a code renewed by another tab or
+ * by expiry replaces it.
  */
 export async function noteDeviceAuthenticated(
   reply: ChangesAuthReply,
@@ -233,9 +274,11 @@ export async function noteDeviceAuthenticated(
     setState({ status: 'requested', code: replyCode, hostName, refusal: null })
     return
   }
-  // The open request's code this device already shows for the same host.
+  // The open request's code this device already shows for the same host,
+  // checked again with the host in case it was renewed meanwhile.
   if (sameDevice && previous.status === 'requested' && previous.code) {
     setState({ ...previous, hostName: hostName ?? previous.hostName })
+    await refreshCode(key)
     return
   }
   if (!requestChanges) {
