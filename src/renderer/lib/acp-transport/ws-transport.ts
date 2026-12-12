@@ -1,9 +1,14 @@
+import { toast } from 'sonner'
 import { setActiveRemoteRoute } from '../active-remote-route'
 import {
   DEVICE_CHALLENGE_WAIT_MS,
   DeviceApprovalRefusal,
   DeviceAuth,
   deviceRefusalKind,
+  isPairingCodeRefusal,
+  isRouteRaceRefusal,
+  PAIRING_LINK_SPENT_DETAIL,
+  PAIRING_LINK_SPENT_TITLE,
   pollDeviceApproval,
   validDeviceChallenge
 } from '../device-auth'
@@ -2833,13 +2838,29 @@ export class WsAcpTransport implements AcpTransport {
     // endpoint's self-asserted challenge cannot prove control of the pinned
     // host key. Until the credential unit injects signing, stay on the
     // configured origin socket rather than entering a race that cannot win.
-    if (
-      savedHost &&
-      !this.authenticateRoutePayload &&
-      ((await this.deviceAuth.restore(savedHost.id)) || hasConnectSession())
-    ) {
-      this.authenticateRoutePayload = ({ challenge }) =>
-        this.deviceAuth.payload(challenge as DeviceChallenge, null, true)
+    if (savedHost && !this.authenticateRoutePayload) {
+      const enrolledOrSignedIn =
+        (await this.deviceAuth.restore(savedHost.id)) || hasConnectSession()
+      // #2840 H3: a relay pairing link races its relay route with the code.
+      // The code only rides the E2EE relay, whose handshake proves the pinned
+      // host key; a direct route's self-asserted challenge cannot.
+      // Until that code enrolls this device, it is the only enrollment
+      // method on every route, signed in or not (#2844 review): a direct
+      // route racing a Connect grant could replace the relay's credential.
+      const relayPairing = this.deviceAuth.hasRelayPairingFor(savedHost.id)
+      if (enrolledOrSignedIn || relayPairing) {
+        this.authenticateRoutePayload = ({ route, challenge }) => {
+          if (relayPairing && !this.deviceAuth.hasCredential && route.kind !== 'relay') {
+            throw new Error('A pairing code is only sent over the encrypted relay')
+          }
+          return this.deviceAuth.payload(
+            challenge as DeviceChallenge,
+            null,
+            true,
+            route.kind === 'relay'
+          )
+        }
+      }
     }
     this.deviceChallenge = null
     this.deviceChallengeFailure = null
@@ -2854,20 +2875,7 @@ export class WsAcpTransport implements AcpTransport {
       } catch (error) {
         const refusal = (error instanceof RouteRaceError ? error.failures : [error]).find(
           (failure): failure is AcpTransportError =>
-            failure instanceof AcpTransportError &&
-            [
-              'DEVICE_REVOKED',
-              'DEVICE_REJECTED',
-              'DEVICE_PENDING',
-              'AUTH_REVOKED',
-              'AUTH_NOT_APPROVED',
-              'AUTH_WRONG_KEY',
-              'AUTH_UNKNOWN_CREDENTIAL',
-              'AUTH_INVALID_SECRET',
-              WS_ERROR_CODES.UNAUTHORIZED,
-              WS_ERROR_CODES.PROTOCOL_VERSION_MISMATCH,
-              WS_ERROR_CODES.INVALID_CLIENT_IDENTITY
-            ].includes(failure.code)
+            failure instanceof AcpTransportError && isRouteRaceRefusal(failure.code)
         )
         if (refusal) {
           await recordDeviceRefusal(
@@ -2875,6 +2883,12 @@ export class WsAcpTransport implements AcpTransport {
             refusal.code,
             'WsAcpTransport.wireAdoptedSocket'
           )
+          if (isPairingCodeRefusal(refusal.code)) {
+            toast.error(PAIRING_LINK_SPENT_TITLE, {
+              id: 'pairing-link-spent',
+              description: PAIRING_LINK_SPENT_DETAIL
+            })
+          }
           const refusalKind = deviceRefusalKind(refusal.code)
           if (
             refusalKind === 'revoked' ||
