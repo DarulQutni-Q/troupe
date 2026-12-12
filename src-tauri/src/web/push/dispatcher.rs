@@ -301,7 +301,7 @@ fn device_is_eligible(
     if registry.host_id != expected_host_id || registry.identity_generation != expected_generation {
         return false;
     }
-    if kind == Kind::DevicePaired && excluded_device == Some(device_id) {
+    if kind.is_device_notice() && excluded_device == Some(device_id) {
         return false;
     }
     registry.devices.iter().any(|device| {
@@ -309,7 +309,7 @@ fn device_is_eligible(
             && !device.revoked
             && device.approval == Approval::Approved
             && device.origin != DeviceOrigin::Compat
-            && (kind != Kind::DevicePaired || device.access == Access::FullControl)
+            && (!kind.is_device_notice() || device.access == Access::FullControl)
     })
 }
 

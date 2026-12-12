@@ -349,8 +349,8 @@ export type DeviceAuthenticateReply = {
   /**
    * This device is approved view-only and its request to make changes is
    * waiting for the owner. The reply that created or renewed the request
-   * carries its code in `approval_code`; a later sign-in gets a fresh code
-   * from `devices.request_changes`.
+   * carries its code in `approval_code`; a later sign-in without a code
+   * gets the open request's code from `devices.request_changes`.
    */
   changesRequested?: boolean
   /**
@@ -448,8 +448,9 @@ export type DevicesRequestChangesPayload = Record<string, never>
 
 /**
  * `devices.request_changes` reply payload. `approval_code` is the six-digit
- * human comparison code the device shows; it replaces any earlier code for
- * the same request and is not an authentication secret.
+ * human comparison code the device shows. Asking again while the request is
+ * open returns the same code (for up to ten minutes); it is not an
+ * authentication secret.
  */
 export type DevicesRequestChangesReply = {
   approvalCode: string

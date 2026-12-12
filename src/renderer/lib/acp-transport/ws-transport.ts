@@ -4091,7 +4091,7 @@ export class WsAcpTransport implements AcpTransport {
     auth: {
       hostId?: string
       host?: { id?: unknown; displayName?: unknown }
-      device?: { id?: unknown; access?: unknown }
+      device?: { id?: unknown; access?: unknown; origin?: unknown }
       capabilities?: { write?: unknown }
       historyMode?: HistoryMode
       runtimePolicy?: AcpRuntimePolicy
@@ -4133,7 +4133,8 @@ export class WsAcpTransport implements AcpTransport {
     if (this.deviceAuth.hasCredential) {
       flagDeviceAuthenticated()
       // A Troupe Connect device opens view-only; show its request to make
-      // changes (and fetch a fresh code when this sign-in carried none).
+      // changes (asking for the code only when this device holds none for
+      // this host) or offer Make changes.
       void noteDeviceAuthenticated(auth, () => this.requestDeviceChanges())
     }
     if (authenticatedWithCredential && this.deviceAuth.hasCredential) {

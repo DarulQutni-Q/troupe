@@ -656,14 +656,47 @@ fn owner_device_opens_view_only_at_once_with_a_request_to_make_changes() {
     assert_eq!(retry.credential, first.credential);
     assert_eq!(retry.approval_code.as_deref(), Some(code.as_str()));
 
-    // A later sign-in renews the code; the stored hash follows it.
+    assert!(first.fresh_code);
+    assert!(!retry.fresh_code, "a retry replays the code; nobody hears about it again");
+
+    // A later sign-in while the owner may still be comparing keeps the code
+    // and its stored hash, and tells nobody again.
     let later = auth
         .enroll_connect_device(&spki, Some("Pixel 8"), Some("android"), Access::FullControl, t0 + 35_000, RemotePolicy::Unrestricted)
         .unwrap();
-    let renewed = later.approval_code.clone().expect("renewed code");
+    assert_eq!(later.approval_code.as_deref(), Some(code.as_str()));
+    assert!(!later.fresh_code);
+    let stored = auth.device(&first.device.id).unwrap();
+    assert_eq!(stored.approval_code_hash.as_deref(), Some(approval_code_hash(&code).as_str()));
+    assert_eq!(stored.access, Access::ViewOnly);
+    // `devices.request_changes` from the same device hands back that code too.
+    let asked = crate::web::auth::devices::request_device_changes(
+        &auth,
+        &first.device.id,
+        RemotePolicy::Unrestricted,
+        Access::FullControl,
+        t0 + 40_000,
+    )
+    .unwrap();
+    assert_eq!(asked.approval_code, code);
+    assert!(!asked.fresh);
+
+    // Past the reuse window a sign-in renews the code; the stored hash follows it.
+    let renewal = auth
+        .enroll_connect_device(
+            &spki,
+            Some("Pixel 8"),
+            Some("android"),
+            Access::FullControl,
+            t0 + crate::web::auth::change_requests::CHANGE_CODE_REUSE_MS + 1_000,
+            RemotePolicy::Unrestricted,
+        )
+        .unwrap();
+    assert!(renewal.fresh_code);
+    let renewed = renewal.approval_code.clone().expect("renewed code");
+    assert_ne!(renewed, code);
     let stored = auth.device(&first.device.id).unwrap();
     assert_eq!(stored.approval_code_hash.as_deref(), Some(approval_code_hash(&renewed).as_str()));
-    assert_eq!(stored.access, Access::ViewOnly);
 
     let approved = approve_device(&auth, &first.device.id, &renewed, Access::FullControl).unwrap();
     assert_eq!(approved.access, troupe_protocol::ws::DeviceAccess::FullControl);
@@ -671,7 +704,7 @@ fn owner_device_opens_view_only_at_once_with_a_request_to_make_changes() {
 
     // Once it can make changes, a new sign-in carries no code.
     let after = auth
-        .enroll_connect_device(&spki, None, None, Access::FullControl, t0 + 80_000, RemotePolicy::Unrestricted)
+        .enroll_connect_device(&spki, None, None, Access::FullControl, t0 + 20 * 60_000, RemotePolicy::Unrestricted)
         .unwrap();
     assert!(after.approval_code.is_none());
     assert_eq!(after.device.access, Access::FullControl);

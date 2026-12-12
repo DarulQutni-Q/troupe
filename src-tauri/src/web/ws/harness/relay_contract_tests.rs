@@ -1740,6 +1740,13 @@ async fn a_view_only_connect_device_asks_to_make_changes_and_the_owner_approves_
     assert_eq!(event["payload"]["device"]["id"], "changes-phone");
     assert_eq!(event["payload"]["device"]["changesRequested"], true);
     assert_eq!(event["payload"]["approvalCode"], code.as_str());
+    // Asking again (a reconnect or a reload) hands back the same code and
+    // tells this computer nothing new.
+    let again = request(&mut phone, "phone-ask-again", "devices.request_changes", json!({})).await;
+    assert_eq!(again["payload"]["approvalCode"], code.as_str(), "{again}");
+    admin.read_for(Duration::from_millis(200)).await;
+    let notices = admin.events_of("device.paired").into_iter().filter(|e| e["payload"]["device"]["id"] == "changes-phone").count();
+    assert_eq!(notices, 1, "a renewal must not re-announce the request");
     let listed = request(&mut admin, "list", "devices.list", json!({})).await;
     let row = listed["payload"].as_array().unwrap().iter().find(|d| d["id"] == "changes-phone").unwrap().clone();
     assert_eq!(row["changesRequested"], true, "{row}");

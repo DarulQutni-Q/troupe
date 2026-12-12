@@ -17,6 +17,18 @@ pub enum Kind {
     PermissionNeeded,
     QuestionWaiting,
     DevicePaired,
+    /// An approved view-only device asks to make changes. The device's name
+    /// rides in [`Event::chat_title`] (sanitized like a chat title).
+    DeviceChangesRequested,
+}
+
+impl Kind {
+    /// A device-trust notice: host-only (no chat), for full-control managers
+    /// other than the device it is about.
+    #[must_use]
+    pub fn is_device_notice(self) -> bool {
+        matches!(self, Kind::DevicePaired | Kind::DeviceChangesRequested)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

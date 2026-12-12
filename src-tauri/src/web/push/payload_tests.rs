@@ -167,3 +167,21 @@ fn payload_builder_enforces_120_char_title_bound_as_defense_and_preserves_exact_
     assert_eq!(built_over.title.chars().count(), 120);
     assert_eq!(built_over.title, format!("{}…", "y".repeat(119)));
 }
+
+#[test]
+fn a_change_request_notification_names_the_device_unless_content_is_hidden() {
+    let event = sample_event(Kind::DeviceChangesRequested, Some("ignored"), Some("Pixel  8"));
+    let visible = build("host-1", &event, false);
+    assert_eq!(visible.title, "Troupe");
+    assert_eq!(visible.body, "Pixel 8 wants to make changes");
+    assert_eq!(visible.chat_id, None);
+    assert_eq!(visible.url, "/");
+    let hidden = build("host-1", &event, true);
+    assert_eq!(hidden.body, "A device wants to make changes");
+    assert_eq!(
+        serde_json::to_value(&hidden).unwrap()["kind"],
+        "device-changes-requested"
+    );
+    let unnamed = build("host-1", &sample_event(Kind::DeviceChangesRequested, None, None), false);
+    assert_eq!(unnamed.body, "A device wants to make changes");
+}
