@@ -120,6 +120,20 @@ describe('device changes request (this device)', () => {
     })
   })
 
+  it('does not report an approval when switching to a host where the device has full control', async () => {
+    await noteDeviceAuthenticated({
+      device: PHONE,
+      host: HOME,
+      changesRequested: true,
+      approvalCode: '482913'
+    })
+    await noteDeviceAuthenticated({
+      device: { id: 'dev-1', access: 'full-control' },
+      host: { id: 'host-2', displayName: 'WORK' }
+    })
+    expect(getDeviceChangesRequest().status).toBe('none')
+  })
+
   it('takes a code another tab renewed for the same host and device', async () => {
     await noteDeviceAuthenticated({
       device: PHONE,

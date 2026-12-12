@@ -189,7 +189,9 @@ impl ThisDeviceChanges {
         let was_open = matches!(previous, ChangesStatus::Requested { .. } | ChangesStatus::Asking);
         self.key = auth.key;
         if auth.access == Some(DeviceAccess::FullControl) {
-            return if was_open {
+            // Only the device and host the request was open on was approved;
+            // switching to a host where it already has full control is not.
+            return if same_device && was_open {
                 ChangesOutcome::Approved(
                     auth.host_name
                         .or(previous_host)

@@ -156,6 +156,18 @@ fn approval_is_reported_once_with_the_host_name() {
 }
 
 #[test]
+fn switching_to_a_host_with_full_control_is_not_an_approval() {
+    let mut s = ThisDeviceChanges::default();
+    s.note_authenticated(auth(DeviceAccess::ViewOnly, true, Some("482913")));
+    let other = ChangesAuth {
+        key: Some("host-2:dev-1".into()),
+        host_name: Some("WORK".into()),
+        ..auth(DeviceAccess::FullControl, false, None)
+    };
+    assert_eq!(s.note_authenticated(other), ChangesOutcome::Nothing);
+}
+
+#[test]
 fn a_closed_request_offers_make_changes_again() {
     let mut s = ThisDeviceChanges::default();
     s.note_authenticated(auth(DeviceAccess::ViewOnly, true, Some("482913")));
