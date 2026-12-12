@@ -370,13 +370,27 @@ impl TerminalClient {
         self.send(socket, Purpose::Authenticate, WebTerminalRequestType::Authenticate, payload, None, fx);
     }
 
+    #[cfg(test)]
+    pub(crate) fn pending_signature_for_test(&self) -> Option<Attempt> {
+        self.signing.as_ref().map(|(socket, _)| *socket)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_pending_signature_for_test(&mut self, socket: Attempt, payload: Value) {
+        self.signing = Some((socket, payload));
+    }
+
     fn relay_signed(&mut self, socket: Attempt, signature: Option<String>, now: f64, fx: &mut Fx) {
-        let Some((current, mut payload)) = self.signing.take() else {
-            return;
-        };
-        if current != socket || self.link.socket() != Some(socket) {
+        // #2844 review: a stale result (an earlier attempt's late signature)
+        // leaves the current attempt's pending payload in place.
+        if self.signing.as_ref().map(|(pending, _)| *pending) != Some(socket)
+            || self.link.socket() != Some(socket)
+        {
             return;
         }
+        let Some((_, mut payload)) = self.signing.take() else {
+            return;
+        };
         let Some(signature) = signature
             .filter(|sig| !sig.is_empty() && sig != crate::device::WEBCRYPTO_SIGNATURE_PENDING)
         else {

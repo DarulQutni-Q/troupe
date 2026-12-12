@@ -918,28 +918,14 @@ impl State {
         {
             return None;
         }
-        // #2840 H3: a device that only holds a relay pairing code races the relay
-        // routes alone. Their E2EE handshake proves the pinned host key; a direct
-        // route's self-asserted challenge cannot, so the code never goes there.
-        // #2844 review: also when signed in; the code is then the only way to
-        // enroll, so no Connect-grant enrollment races it on a direct route.
-        let relay_pairing_only = device.has_relay_pairing_for(&host.id) && !device.restore(&host.id);
-        let routes: Vec<_> = if relay_pairing_only {
-            host.routes
-                .iter()
-                .filter(|r| r.kind == troupe_protocol::ws::RouteKind::Relay)
-                .cloned()
-                .collect()
-        } else {
-            host.routes.clone()
-        };
-        // #2844 review: only a relay-routes-only race may send the relay pairing code.
-        let (instance_id, install_id) = (config.client_instance_id.clone(), config.device_id.clone());
-        let authenticate_payload: client::route_probe::AuthenticatePayload = if relay_pairing_only {
-            std::sync::Arc::new(device.relay_route_payload_factory(instance_id, install_id))
-        } else {
-            std::sync::Arc::new(device.route_payload_factory(instance_id, install_id))
-        };
+        // #2840 H3 / #2844 review: every saved route goes to the client, which
+        // narrows each race to relay routes (and the relay factory, the only one
+        // that may send the code) while a relay pairing code is unspent, and races
+        // them all again once enrolled (`RacingWsClient::current_race_config`).
+        let routes = host.routes.clone();
+        let authenticate_payload: client::route_probe::AuthenticatePayload = std::sync::Arc::new(
+            device.route_payload_factory(config.client_instance_id.clone(), config.device_id.clone()),
+        );
         Some(client::raced_ws::RouteRaceConfig {
             host_id: host.id.clone(),
             public_spki: host.public_spki.clone(),

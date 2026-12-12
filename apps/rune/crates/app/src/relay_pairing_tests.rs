@@ -123,11 +123,17 @@ fn a_relay_pairing_code_races_only_the_relay_route() {
         host_local: None,
         device: Some(device),
     };
+    let device = config.device.clone().unwrap();
     let race = s
         .route_race_config(&config)
         .expect("a relay pairing code races its relay route");
-    assert_eq!(race.routes.len(), 1, "{:?}", race.routes);
-    assert_eq!(race.routes[0].kind, RouteKind::Relay);
+    // The client keeps every saved route (#2844 review) ...
+    assert_eq!(race.routes.len(), 2, "{:?}", race.routes);
+    let racer = client::raced_ws::RacingWsClient::new(client::ws::WsClient::new(config), Some(race));
+    // ... and races only the relay route while the code is unspent.
+    let pending = racer.current_race_config().unwrap();
+    assert_eq!(pending.routes.len(), 1, "{:?}", pending.routes);
+    assert_eq!(pending.routes[0].kind, RouteKind::Relay);
     let challenge = troupe_protocol::ws::AuthChallenge {
         version: 2,
         host_id: "host-relay".to_owned(),
@@ -136,9 +142,15 @@ fn a_relay_pairing_code_races_only_the_relay_route() {
         expires_at: u64::MAX,
         carrier: "ws".to_owned(),
     };
-    let payload = (race.authenticate_payload)(&challenge).unwrap();
+    let payload = (pending.authenticate_payload)(&challenge).unwrap();
     assert_eq!(payload["pairingCode"], "relay-code");
     assert!(payload.get("connectGrant").is_none());
+
+    // Once enrolled, the next race tries the direct route again.
+    device.enrolled("host-relay", &serde_json::json!({ "credential": "issued" }));
+    let enrolled = racer.current_race_config().unwrap();
+    assert_eq!(enrolled.routes.len(), 2, "{:?}", enrolled.routes);
+    assert_eq!((enrolled.authenticate_payload)(&challenge).unwrap()["credential"], "issued");
 }
 
 fn saved_studio(s: &mut State, archived: bool) {
@@ -298,4 +310,31 @@ fn the_no_relay_route_toast_survives_the_host_switch() {
     s.open_relay_pairing(relay);
     let toasts: Vec<String> = s.toasts.visible().iter().map(|t| t.title.clone()).collect();
     assert_eq!(toasts, vec![NO_RELAY_ROUTE_TITLE.to_owned()]);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_host_that_cannot_be_saved_is_not_switched_to() {
+    // #2844 review: a failed write keeps the state as it was and says so.
+    let dir = std::env::temp_dir().join(format!("troupe-relay-save-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let blocker = dir.join("not-a-dir");
+    std::fs::write(&blocker, b"file").unwrap();
+    crate::remote_hosts::store::override_file(Some(blocker.join("remote").join("client.json")));
+    let mut s = State::default();
+    let relay = relay_pairing_from_link(&relay_link(KEY, "https%3A%2F%2Fconnect.usetroupe.dev"))
+        .unwrap()
+        .unwrap();
+    s.open_relay_pairing(relay.clone());
+    crate::remote_hosts::store::override_file(None);
+    let now = crate::ids::now_ms() as u64;
+    assert!(s.remote_hosts.get("host-relay", now).is_none());
+    assert!(s.host_switcher.relay_pairing_hosts.is_empty());
+    let toasts: Vec<String> = s.toasts.visible().iter().map(|t| t.title.clone()).collect();
+    assert_eq!(toasts, vec![SAVE_FAILED_TITLE.to_owned()]);
+
+    // Retrying once storage works saves the host.
+    s.open_relay_pairing(relay);
+    assert!(s.remote_hosts.get("host-relay", now).is_some());
+    let _ = std::fs::remove_dir_all(&dir);
 }

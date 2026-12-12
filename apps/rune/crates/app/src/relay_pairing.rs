@@ -34,6 +34,10 @@ pub(crate) const UNTRUSTED_RELAY_LINK: &str =
 pub(crate) const NO_RELAY_ROUTE_TITLE: &str = "This computer has no Troupe Connect route";
 pub(crate) const NO_RELAY_ROUTE_DETAIL: &str = "Remove it and open the link again.";
 
+/// Toast shown when the new host from a relay link could not be saved.
+pub(crate) const SAVE_FAILED_TITLE: &str = "Couldn't save this computer";
+pub(crate) const SAVE_FAILED_DETAIL: &str = "Check that Troupe can write its settings, then open the link again.";
+
 /// A parsed relay pairing link.
 #[derive(Clone, Debug)]
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -230,12 +234,27 @@ impl State {
             );
             return None;
         }
-        let saved = self.remote_hosts.add_manual_route(
+        let Some(saved) = self.remote_hosts.add_manual_route(
             &host_id,
             &relay.relay_url,
             troupe_protocol::ws::RouteKind::Relay,
             now,
-        )?;
+        ) else {
+            self.remote_hosts.remove_host(&host_id);
+            return None;
+        };
+        // #2844 review: the switch reloads saved hosts from disk, so a host that
+        // was not written would vanish with its relay route. Only a persisted
+        // host is switched to; otherwise nothing changes and the link can be
+        // opened again.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Err(err) = crate::remote_hosts::try_save(&self.remote_hosts) {
+            log::warn!("[relay-pairing] could not save host {host_id}: {err}");
+            self.remote_hosts.remove_host(&host_id);
+            self.toast_error(SAVE_FAILED_TITLE, SAVE_FAILED_DETAIL);
+            return None;
+        }
+        #[cfg(target_arch = "wasm32")]
         crate::remote_hosts::save_host(&self.remote_hosts, &saved);
         log::info!("[relay-pairing] saved new host {host_id} with its Troupe Connect relay route");
         Some(saved)

@@ -369,4 +369,19 @@ mod relay {
         assert!(fx.iter().any(|e| matches!(e, Effect::Close { .. })));
         assert!(!fx.iter().any(|e| matches!(e, Effect::Send { .. })), "{fx:?}");
     }
+
+    /// #2844 review: a late signature for an earlier attempt must not consume
+    /// the current attempt's pending payload; the matching one consumes it once.
+    #[test]
+    fn a_stale_signature_leaves_the_current_attempts_payload() {
+        let host = RelayHost::new();
+        let mut client = TerminalClient::new(relay_config(enrolled_device(&host.spki)));
+        let socket = open(&mut client);
+        client.seed_pending_signature_for_test(socket, json!({ "signature": "pending" }));
+        let stale = Attempt(socket.0.wrapping_add(1000));
+        effects(&mut client, Event::Socket(SocketEvent::Signed { socket: stale, signature: Some("sig".into()) }));
+        assert_eq!(client.pending_signature_for_test(), Some(socket));
+        effects(&mut client, Event::Socket(SocketEvent::Signed { socket, signature: Some("sig".into()) }));
+        assert_eq!(client.pending_signature_for_test(), None);
+    }
 }
