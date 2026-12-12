@@ -4,8 +4,9 @@
 # the switch back, the crash fallback, the kill switch and the web client's `/` routing on
 # ubuntu-22.04 under Xvfb. The candidate comes from a workflow run's artifacts
 # (nightly.yml: nightly-linux-x64 and rune-nightly-linux-x64) or from a release tag
-# (`nightly`, or `vX.Y.0` with rune-stable.json). Step 6 signs a fake archive with the updater
-# key; the fake is never uploaded.
+# (`nightly`, or `vX.Y.0` with rune-stable.json). Step 6's fake archive is signed with the
+# updater key in its own step, before anything from the candidate runs; the test step never
+# gets the key, and the fake is never uploaded.
 name: Rune upgrade test
 
 on:
@@ -74,12 +75,16 @@ jobs:
           cand="$RUNNER_TEMP/candidate"
           mkdir -p "$cand"
           if [[ -n "$RUN_ID" ]]; then
-            # Only this repo's nightly or release runs: their artifacts come from dev or a tag.
-            path=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq .path)
+            # Only this repo's successful nightly or release runs, on dev or a release tag.
+            [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::candidate_run_id must be a run number"; exit 1; }
+            read -r path conclusion branch < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" \
+              --jq '[.path, .conclusion, .head_branch] | map(. // "-") | join(" ")')
             case "$path" in
               .github/workflows/nightly.yml | .github/workflows/release.yml) ;;
               *) echo "::error::run $RUN_ID is not a nightly.yml or release.yml run"; exit 1 ;;
             esac
+            [[ "$conclusion" == success ]] || { echo "::error::run $RUN_ID concluded $conclusion, not success"; exit 1; }
+            [[ "$branch" == dev || "$branch" =~ ^v[0-9] ]] || { echo "::error::run $RUN_ID ran on $branch, not dev or a release tag"; exit 1; }
             gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n nightly-linux-x64 -D "$cand/app"
             gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n rune-nightly-linux-x64 -D "$cand/rune"
             archive=$(find "$cand/rune" -name 'troupe-rune-*-linux-x64.tar.gz' | head -1)
@@ -104,10 +109,17 @@ jobs:
           echo "Candidate: $appimage, $archive"
           { echo "appimage=$appimage"; echo "archive=$archive"; } >> "$GITHUB_ENV"
 
-      - name: Run the upgrade test
+      # Before anything from the candidate runs; only its server binary is copied into the fake.
+      - name: Build and sign the fake archive
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          bash scripts/rune/upgrade-fake-archive.sh "$archive" "$RUNNER_TEMP/fake"
+          echo "fake=$(ls "$RUNNER_TEMP"/fake/troupe-rune-*-linux-x64.tar.gz)" >> "$GITHUB_ENV"
+
+      - name: Run the upgrade test
+        env:
           BASELINE_TAG: ${{ inputs.baseline_tag || 'v0.7.0' }}
         run: |
           dbus-run-session -- xvfb-run -a -s '-screen 0 1280x800x24' \
@@ -116,6 +128,7 @@ jobs:
               --baseline-server "$RUNNER_TEMP/baseline/troupe-server" \
               --candidate-appimage "$appimage" \
               --candidate-archive "$archive" \
+              --fake-archive "$fake" \
               --out upgrade-out
 
       - name: Upload logs and screenshots

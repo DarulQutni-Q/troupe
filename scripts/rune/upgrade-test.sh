@@ -7,10 +7,10 @@
 #   scripts/rune/upgrade-test.sh --baseline-appimage <old Troupe.AppImage>
 #     --baseline-server <old troupe-server> --candidate-appimage <Troupe.AppImage>
 #     --candidate-archive <troupe-rune-<v>-linux-x64.tar.gz, its .sig beside it> --out <dir>
+#     [--fake-archive <signed fake from upgrade-fake-archive.sh, its .sig beside it>]
 #
-# Step 6 builds a fake archive and signs it with the updater key, so it needs
-# TAURI_SIGNING_PRIVATE_KEY (and _PASSWORD) and `TAURI_SIGNER` (the command that runs
-# `tauri signer`, default `npx --yes @tauri-apps/cli@2.12.2`); without the key it is skipped.
+# Step 6 needs the fake archive, built and signed beforehand by upgrade-fake-archive.sh so this
+# script never holds the updater key. Without it step 6 is skipped, or fails when CI=true.
 # AppImages run through FUSE when the machine has it, else with APPIMAGE_EXTRACT_AND_RUN=1
 # (UPGRADE_APPIMAGE_MODE=fuse|extract forces one). Every step logs PASS, FAIL or SKIP lines;
 # <out>/summary.md holds the table and <out> the logs, driver trees and screenshots.
@@ -19,7 +19,7 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 
-baseline_appimage="" baseline_server="" candidate_appimage="" candidate_archive="" out=""
+baseline_appimage="" baseline_server="" candidate_appimage="" candidate_archive="" out="" fake_archive=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --baseline-appimage) baseline_appimage=$2; shift 2 ;;
@@ -27,6 +27,7 @@ while [[ $# -gt 0 ]]; do
     --candidate-appimage) candidate_appimage=$2; shift 2 ;;
     --candidate-archive) candidate_archive=$2; shift 2 ;;
     --out) out=$2; shift 2 ;;
+    --fake-archive) fake_archive=$2; shift 2 ;;
     *) sed -n '2,18p' "$0" >&2; exit 2 ;;
   esac
 done
@@ -36,44 +37,16 @@ done
 for f in "$baseline_appimage" "$baseline_server" "$candidate_appimage" "$candidate_archive" "$candidate_archive.sig"; do
   [[ -s "$f" ]] || { echo "missing file: $f" >&2; exit 2; }
 done
+if [[ -n "$fake_archive" ]]; then
+  [[ -s "$fake_archive" && -s "$fake_archive.sig" ]] || { echo "missing fake archive or its .sig: $fake_archive" >&2; exit 2; }
+fi
 [[ -n "${DISPLAY:-}" ]] || { echo "no DISPLAY: run under xvfb-run" >&2; exit 2; }
+# The updater key never belongs here; drop it if the caller passed it along.
+unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 mkdir -p "$out/logs" "$out/shots" "$out/trees"
-work=$(mktemp -d)
-bin="$work/bin"
-mkdir -p "$bin"
-cp "$baseline_appimage" "$bin/troupe-base.AppImage"
-cp "$candidate_appimage" "$bin/troupe-cand.AppImage"
-cp "$baseline_server" "$bin/troupe-server-base"
-chmod +x "$bin"/*
-
-# One throwaway user: the data dir is Tauri's app_data_dir under XDG_DATA_HOME.
-export HOME="$work/home"
-export XDG_DATA_HOME="$HOME/.local/share" XDG_CONFIG_HOME="$HOME/.config"
-export XDG_CACHE_HOME="$HOME/.cache" XDG_STATE_HOME="$HOME/.local/state"
-export XDG_RUNTIME_DIR="$work/run"
-mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$XDG_RUNTIME_DIR"
-chmod 700 "$XDG_RUNTIME_DIR"
-data="$XDG_DATA_HOME/com.termul-manager.app"
-runes="$data/rune"
-hlog="$runes/handoff.log"
-choice="$data/ui-choice.json"
-sock="$work/drive.sock"
-export RUNE_DRIVE_SOCK="$sock"
-export RUNE_CPU_FIRST=off WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1
-if [[ -z "${VK_ICD_FILENAMES:-}" ]]; then
-  icd=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -1 || true)
-  [[ -n "$icd" ]] && export VK_ICD_FILENAMES="$icd"
-fi
-
-mode=${UPGRADE_APPIMAGE_MODE:-}
-if [[ -z "$mode" ]]; then
-  if [[ -e /dev/fuse ]] && command -v fusermount >/dev/null 2>&1; then mode=fuse; else mode=extract; fi
-fi
-# Inherited by every start, including the one Rune's switch back makes from the .AppImage file.
-[[ "$mode" == extract ]] && export APPIMAGE_EXTRACT_AND_RUN=1
 
 # --- reporting ---------------------------------------------------------------------------
 STEP="" FAILED=0
@@ -99,6 +72,11 @@ skip() {
   RESULT[$STEP]=SKIP
   echo "- step $STEP skipped: $*" >> "$out/skips.txt"
 }
+# A pass that left part of the step unchecked.
+partial() {
+  log "  PARTIAL [$STEP] $*"
+  [[ "${RESULT[$STEP]}" == PASS ]] && RESULT[$STEP]="PASS (partial: $*)"
+}
 
 shot() { import -display "$DISPLAY" -window root "$out/shots/$1.png" 2>/dev/null || true; }
 
@@ -111,6 +89,7 @@ collect() {
 }
 
 finish() {
+  [[ -n "$work" ]] || return 0
   stop_all
   [[ -n "${http_pid:-}" ]] && kill "$http_pid" 2>/dev/null
   collect
@@ -122,14 +101,27 @@ finish() {
     done
     [[ -s "$out/failures.txt" ]] && { echo; echo "Failures:"; cat "$out/failures.txt"; }
     [[ -s "$out/skips.txt" ]] && { echo; echo "Skipped:"; cat "$out/skips.txt"; }
+    echo
+    echo "Not asserted: the classic \"Rune failed to start\" toast after step 6's fallback (the"
+    echo "webview's text is not readable here). It is mounted on desktop by #2854; step 6's frame"
+    echo "is in shots/6-failure-toast.png."
   } > "$out/summary.md"
   cat "$out/summary.md"
   [[ -n "${GITHUB_STEP_SUMMARY:-}" ]] && cat "$out/summary.md" >> "$GITHUB_STEP_SUMMARY"
-  rm -rf "$work"
+  [[ -n "$work" ]] && rm -rf "$work"
 }
 
 # --- processes ---------------------------------------------------------------------------
-running() { pgrep -x "$1" >/dev/null 2>&1; }
+# Every app start runs in its own session (setsid; the session id is the started pid). Rune,
+# its troupe-server (own process group) and a classic started by Switch back stay in that
+# session, so the test sees and stops only what it started, never other processes by name.
+SESSIONS=()
+ours() { # pid comm of each process in our sessions
+  ((${#SESSIONS[@]})) || return 0
+  ps -eo pid=,sid=,comm= | awk -v s=" ${SESSIONS[*]} " 'index(s, " " $2 " ") { print $1, $3 }'
+}
+pids_of() { ours | awk -v n="$1" '$2 == n { print $1 }'; }
+running() { [[ -n "$(pids_of "$1")" ]]; }
 # Polls `cmd...` once a second for up to `secs`.
 wait_until() {
   local secs=$1
@@ -143,20 +135,23 @@ wait_until() {
 not() { ! "$@"; }
 all_gone() { not running troupe-rune && not running troupe && not running troupe-server; }
 
-# Quits everything this test started: Rune first (its server stops with it), then classic.
+# Quits everything this test started: Rune first (its server stops with it), then classic,
+# then whatever is left in our sessions.
 stop_all() {
-  local name
-  for name in troupe-rune troupe troupe-server; do pkill -TERM -x "$name" 2>/dev/null; done
+  local name pid
+  for name in troupe-rune troupe troupe-server; do
+    for pid in $(pids_of "$name"); do kill -TERM "$pid" 2>/dev/null; done
+  done
   if ! wait_until 30 all_gone; then
-    for name in troupe-rune troupe troupe-server; do pkill -KILL -x "$name" 2>/dev/null; done
+    for name in troupe-rune troupe troupe-server; do
+      for pid in $(pids_of "$name"); do kill -KILL "$pid" 2>/dev/null; done
+    done
     wait_until 10 all_gone
   fi
-  local pgid
-  for pgid in "${GROUPS_STARTED[@]}"; do kill -KILL -- "-$pgid" 2>/dev/null; done
-  GROUPS_STARTED=()
+  for pid in $(ours | awk '{ print $1 }'); do kill -KILL "$pid" 2>/dev/null; done
+  SESSIONS=()
   sleep 2
 }
-GROUPS_STARTED=()
 
 mark=0
 launch() {
@@ -165,7 +160,7 @@ launch() {
   mark=$(wc -l < "$hlog" 2>/dev/null || echo 0)
   log "  start $label ($mode)"
   setsid "$image" >> "$out/logs/$label.out" 2>&1 < /dev/null &
-  GROUPS_STARTED+=($!)
+  SESSIONS+=($!)
 }
 new_log() { tail -n "+$((mark + 1))" "$hlog" 2>/dev/null; }
 log_has() { new_log | grep -Eq -- "$1"; }
@@ -187,7 +182,7 @@ expect_classic() {
     pass "$what: the classic app runs, Rune does not"
     return 0
   fi
-  fail "$what: classic is not the running client (troupe: $(pgrep -x troupe | xargs), troupe-rune: $(pgrep -x troupe-rune | xargs))"
+  fail "$what: classic is not the running client (troupe: $(pids_of troupe | xargs), troupe-rune: $(pids_of troupe-rune | xargs))"
   return 1
 }
 expect_rune() {
@@ -233,6 +228,44 @@ click_text() {
 }
 rune_snap() { drive "{\"cmd\":\"snap\",\"path\":\"$out/shots/$1.png\"}" > /dev/null 2>&1 || shot "$1"; }
 
+# --- the throwaway user and app environment ----------------------------------------------
+# Set before $work exists, so an early exit still stops what started and removes $work.
+work="" data="" runes="" hlog="" choice="" http_pid=""
+trap 'finish' EXIT
+work=$(mktemp -d)
+bin="$work/bin"
+mkdir -p "$bin"
+cp "$baseline_appimage" "$bin/troupe-base.AppImage"
+cp "$candidate_appimage" "$bin/troupe-cand.AppImage"
+cp "$baseline_server" "$bin/troupe-server-base"
+chmod +x "$bin"/*
+
+# One throwaway user: the data dir is Tauri's app_data_dir under XDG_DATA_HOME.
+export HOME="$work/home"
+export XDG_DATA_HOME="$HOME/.local/share" XDG_CONFIG_HOME="$HOME/.config"
+export XDG_CACHE_HOME="$HOME/.cache" XDG_STATE_HOME="$HOME/.local/state"
+export XDG_RUNTIME_DIR="$work/run"
+mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$XDG_RUNTIME_DIR"
+chmod 700 "$XDG_RUNTIME_DIR"
+data="$XDG_DATA_HOME/com.termul-manager.app"
+runes="$data/rune"
+hlog="$runes/handoff.log"
+choice="$data/ui-choice.json"
+sock="$work/drive.sock"
+export RUNE_DRIVE_SOCK="$sock"
+export RUNE_CPU_FIRST=off WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1
+if [[ -z "${VK_ICD_FILENAMES:-}" ]]; then
+  icd=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -1 || true)
+  [[ -n "$icd" ]] && export VK_ICD_FILENAMES="$icd"
+fi
+
+mode=${UPGRADE_APPIMAGE_MODE:-}
+if [[ -z "$mode" ]]; then
+  if [[ -e /dev/fuse ]] && command -v fusermount >/dev/null 2>&1; then mode=fuse; else mode=extract; fi
+fi
+# Inherited by every start, including the one Rune's switch back makes from the .AppImage file.
+[[ "$mode" == extract ]] && export APPIMAGE_EXTRACT_AND_RUN=1
+
 # --- archives and the local manifest server ----------------------------------------------
 serve="$work/serve"
 mkdir -p "$serve"
@@ -254,12 +287,6 @@ manifest() {
   log "  manifest: version $version${default:+, defaultClient $default}"
 }
 
-# Signs `file` with the updater key into `file.sig`.
-sign() {
-  # shellcheck disable=SC2086 # TAURI_SIGNER is a command line
-  ${TAURI_SIGNER:-npx --yes @tauri-apps/cli@2.12.2} signer sign "$1" > "$out/logs/sign.out" 2>&1 && [[ -s "$1.sig" ]]
-}
-
 is_nightly() {
   local core=${1%%+*} pre=""
   [[ "$core" == *-* ]] && pre=${core#*-} core=${core%%-*}
@@ -267,8 +294,6 @@ is_nightly() {
   local patch=${core##*.}
   [[ "$patch" =~ ^[0-9]+$ && "$patch" != 0 ]]
 }
-
-trap 'finish' EXIT
 
 # ==========================================================================================
 step 1 "older release writes seeded data, then quits"
@@ -280,13 +305,13 @@ TROUPE_WEB_AUTH_TOKEN="$token" "$bin/troupe-server-base" --desktop --host 127.0.
   --state-dir "$data" --sessions-dir "$data/acp-sessions" --projects-file "$data/projects.json" \
   --store-file "$data/store.json" > "$out/logs/seed-server.log" 2>&1 &
 seed_pid=$!
-if wait_until 60 curl -fsS -o /dev/null "http://127.0.0.1:$seed_port/health"; then
+if wait_until 60 curl -fsS --max-time 5 -o /dev/null "http://127.0.0.1:$seed_port/health"; then
   pass "older troupe-server ($("$bin/troupe-server-base" --version 2>/dev/null)) answers /health"
 else
   fail "older troupe-server never answered /health"
   exit 1
 fi
-if bun "$here/upgrade-seed.ts" --base-url "http://127.0.0.1:$seed_port" --token "$token" \
+if timeout 300 bun "$here/upgrade-seed.ts" --base-url "http://127.0.0.1:$seed_port" --token "$token" \
   --root "$work/projects" > "$out/seed.json" 2> "$out/logs/seed.err"; then
   pass "seeded: $(cat "$out/seed.json")"
 else
@@ -330,7 +355,7 @@ python3 -m http.server "$http_port" --bind 127.0.0.1 --directory "$serve" > "$ou
 http_pid=$!
 manifest "$version" "$archive_file"
 export TROUPE_RUNE_MANIFEST_URL="$manifest_url"
-if wait_until 20 curl -fsS -o /dev/null "$manifest_url"; then
+if wait_until 20 curl -fsS --max-time 5 -o /dev/null "$manifest_url"; then
   pass "local manifest server answers"
 else
   fail "the local manifest server never answered"
@@ -390,17 +415,17 @@ if [[ -z "$port" ]]; then
   fail "no <data dir>/troupe-rune/last-port: Rune's server is not up"
 else
   base="http://127.0.0.1:$port"
-  status() { curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$@"; }
+  status() { curl -s --max-time 15 -o /dev/null -w '%{http_code} %{redirect_url}' "$@"; }
   r=$(status "$base/")
   [[ "$r" =~ ^30[0-9]\ .*/rune/ ]] && pass "/ -> $r" || fail "/ answered '$r', expected a redirect to /rune/"
   jar="$work/react.jar"
-  curl -s -o /dev/null -c "$jar" "$base/?ui=react"
+  curl -s --max-time 15 -o /dev/null -c "$jar" "$base/?ui=react"
   grep -q 'troupe_ui' "$jar" && pass "?ui=react sets troupe_ui" || fail "?ui=react set no troupe_ui cookie"
   # -j drops session cookies, as a new browser session would.
   r=$(status -j -b "$jar" "$base/")
   [[ "$r" =~ ^200 ]] && pass "?ui=react sticks across sessions (/ -> $r)" || fail "?ui=react did not stick: / -> '$r'"
   jar="$work/fallback.jar"
-  curl -s -o /dev/null -c "$jar" "$base/?ui=react&fallback=1"
+  curl -s --max-time 15 -o /dev/null -c "$jar" "$base/?ui=react&fallback=1"
   r=$(status -b "$jar" "$base/")
   [[ "$r" =~ ^200 ]] && pass "fallback=1 holds React for this session (/ -> $r)" || fail "fallback=1 did not hold React in its session: / -> '$r'"
   r=$(status -j -b "$jar" "$base/")
@@ -432,70 +457,64 @@ stop_all
 
 # ==========================================================================================
 step 6 "a Rune that exits 1: two failed starts, classic opens, .failed marker; a new good archive runs again"
-if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
-  skip "no TAURI_SIGNING_PRIVATE_KEY to sign the fake archive"
-else
-  # Nightly runs the newest install, so the fake is older than the candidate and the
-  # candidate's own archive is the "new good" one; stable runs only its own version.
-  if [[ $nightly == 1 ]]; then fake_version=0.0.1; else fake_version=$version; fi
-  stage="$work/fake"
-  mkdir -p "$stage" "$work/fake-out"
-  printf '#!/bin/sh\nexit 1\n' > "$stage/troupe-rune"
-  tar -xzf "$candidate_archive" -C "$stage" troupe-server
-  printf '%s\n' "$fake_version" > "$stage/VERSION"
-  chmod 0755 "$stage/troupe-rune" "$stage/troupe-server"
-  fake_file="troupe-rune-$fake_version-linux-x64.tar.gz"
-  tar --owner=0 --group=0 --numeric-owner -czf "$work/fake-out/$fake_file" -C "$stage" troupe-rune troupe-server VERSION
-  if ! sign "$work/fake-out/$fake_file"; then
-    fail "cannot sign the fake archive (see logs/sign.out)"
+if [[ -z "$fake_archive" ]]; then
+  if [[ "${CI:-}" == true ]]; then
+    fail "no --fake-archive: CI must build and sign one (upgrade-fake-archive.sh)"
   else
-    # A subfolder, so a stable fake never shadows the candidate's archive of the same name.
-    mkdir -p "$serve/fake"
-    cp "$work/fake-out/$fake_file" "$work/fake-out/$fake_file.sig" "$serve/fake/"
-    # A default user with no install, as after an upgrade.
-    find "$runes" -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} +
-    write_choice '{"failedStarts":0}'
-    manifest "$fake_version" "fake/$fake_file"
-    launch fake-fetch "$bin/troupe-cand.AppImage"
-    expect_log "update: Rune $fake_version installed for the next start" 240 "the fake archive installed"
+    skip "no --fake-archive (build one with upgrade-fake-archive.sh)"
+  fi
+else
+  fake_version=$(tar -xzOf "$fake_archive" VERSION | tr -d '[:space:]')
+  fake_file=$(basename "$fake_archive")
+  # A subfolder, so a stable fake never shadows the candidate's archive of the same name.
+  mkdir -p "$serve/fake"
+  cp "$fake_archive" "$fake_archive.sig" "$serve/fake/"
+  # A default user with no install, as after an upgrade.
+  find "$runes" -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} +
+  write_choice '{"failedStarts":0}'
+  manifest "$fake_version" "fake/$fake_file"
+  launch fake-fetch "$bin/troupe-cand.AppImage"
+  expect_log "update: Rune $fake_version installed for the next start" 240 "the fake archive installed"
+  stop_all
+  launch fake-start "$bin/troupe-cand.AppImage"
+  expect_log "Rune $fake_version failed at start \\(2 in a row\\)" 90 "two failed starts"
+  expect_log "Rune $fake_version marked failed" 30 "the install is marked failed"
+  expect_log "opening the classic app: ClassicAfterFailure" 30 "classic opens after the failure"
+  expect_classic "after two failed starts" && shot "6-failure-toast"
+  log "  the 'Rune failed to start' toast is not asserted (see the summary note)"
+  if [[ -f "$runes/$fake_version/.failed" ]]; then pass "<data dir>/rune/$fake_version/.failed exists"; else fail "no .failed marker in rune/$fake_version"; fi
+  c=$(choice_field client)
+  [[ "$c" == "<absent>" ]] && pass "the failure wrote no client" || fail "the failure wrote client=$c"
+  stop_all
+  if [[ $nightly == 1 ]]; then
+    manifest "$version" "$archive_file"
+    launch good-fetch "$bin/troupe-cand.AppImage"
+    expect_log "update: Rune $version installed for the next start" 240 "the new good archive installed"
     stop_all
-    launch fake-start "$bin/troupe-cand.AppImage"
-    expect_log "Rune $fake_version failed at start \\(2 in a row\\)" 90 "two failed starts"
-    expect_log "Rune $fake_version marked failed" 30 "the install is marked failed"
-    expect_log "opening the classic app: ClassicAfterFailure" 30 "classic opens after the failure"
-    expect_classic "after two failed starts" && shot "6-failure-toast"
-    # The classic webview's text is not readable from here: the toast is checked on the frame.
-    log "  the 'Rune failed to start' toast is not asserted; see shots/6-failure-toast.png"
-    if [[ -f "$runes/$fake_version/.failed" ]]; then pass "<data dir>/rune/$fake_version/.failed exists"; else fail "no .failed marker in rune/$fake_version"; fi
-    c=$(choice_field client)
-    [[ "$c" == "<absent>" ]] && pass "the failure wrote no client" || fail "the failure wrote client=$c"
+    launch good-start "$bin/troupe-cand.AppImage"
+    expect_log "Rune $version runs after" 90 "Rune runs again on the new version"
+    expect_rune "after a new good archive"
     stop_all
-    if [[ $nightly == 1 ]]; then
-      manifest "$version" "$archive_file"
-      launch good-fetch "$bin/troupe-cand.AppImage"
-      expect_log "update: Rune $version installed for the next start" 240 "the new good archive installed"
-      stop_all
-      launch good-start "$bin/troupe-cand.AppImage"
-      expect_log "Rune $version runs after" 90 "Rune runs again on the new version"
-      expect_rune "after a new good archive"
-      stop_all
-    else
-      log "  the good-archive half needs a newer shell on stable (exact version lock); not run"
-      echo "- step 6: stable candidate, so the 'new good archive' half needs a shell update and was not run" >> "$out/skips.txt"
-    fi
+  else
+    partial "newer-archive half skipped on stable"
+    echo "- step 6: stable candidate, so the 'new good archive' half needs a shell update and was not run" >> "$out/skips.txt"
   fi
 fi
 
 # ==========================================================================================
 step 7 "kill switch: defaultClient react gives classic to a default user, Rune to an explicit one"
+# Start from the real candidate archive: on stable, step 6's fake shares its version and
+# folder, and an install is only its marker files, so whatever is there goes.
 manifest "$version" "$archive_file"
-find "$runes" -name .failed -delete 2>/dev/null
+find "$runes" -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} +
 write_choice '{"failedStarts":0}'
-if [[ ! -f "$runes/$version/.installed" ]]; then
-  find "$runes" -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} +
-  launch kill-prep "$bin/troupe-cand.AppImage"
-  expect_log "update: Rune $version installed for the next start" 240 "the candidate archive installed again"
-  stop_all
+launch kill-prep "$bin/troupe-cand.AppImage"
+expect_log "update: Rune $version installed for the next start" 240 "the real candidate archive installed again"
+stop_all
+if cmp -s <(tar -xzOf "$candidate_archive" troupe-rune) "$runes/$version/troupe-rune"; then
+  pass "rune/$version/troupe-rune is the candidate's"
+else
+  fail "rune/$version/troupe-rune is not the candidate's binary"
 fi
 manifest "$version" "$archive_file" react
 launch kill-cache "$bin/troupe-cand.AppImage"
