@@ -1,16 +1,19 @@
 //! Views for requests to make changes: Paired devices Row B on the host
 //! ("{device} wants to make changes", Approve / Deny) and THIS device's
-//! "View only for now · show this code to make changes" line. Copy is 1:1
+//! status line ("View only on {computer}" with Make changes, the code to show,
+//! or why the computer said no for now). Copy is 1:1
 //! with React (`device-change-requests.tsx`, `DeviceChangesBanner.tsx`).
 
-use model::device_changes::{changes_code_label, changes_request_title, copy, format_approval_code};
-use ui::overlay::FieldMenu as _;
+use model::device_changes::{
+    ChangesStatus, changes_code_label, changes_request_title, changes_status_line, copy, format_approval_code,
+};
 use rune::{El, col, icon, row, text, text_input};
 use theme::Tokens;
 use troupe_protocol::ws::DevicePublic;
+use ui::overlay::FieldMenu as _;
 use ui::settings::card;
 use ui::type_::{mono, sans};
-use ui::{Button, ButtonSize, ButtonVariant};
+use ui::{Button, ButtonSize, ButtonVariant, Spinner};
 
 use crate::State;
 
@@ -156,13 +159,14 @@ pub(crate) fn change_requests_card(s: &State, t: &'static Tokens) -> Option<El> 
     (!rows.is_empty()).then(|| card(t, "device-trust-change-requests", rows))
 }
 
-/// THIS device: view only for now, with the code to show on the computer.
-/// `None` unless this device has an open request.
+/// THIS device, view only on a computer it opened through Troupe Connect: a
+/// status line with **Make changes** while it has no open request, "Asking…",
+/// "View only for now" with the code to show on the computer, or why the
+/// computer said no for now. `None` for other devices. 1:1 with React
+/// `DeviceChangesBanner.tsx`.
 pub(crate) fn this_device_changes_banner(s: &State, t: &'static Tokens) -> Option<El> {
-    if !matches!(
-        s.device_trust.this_changes,
-        model::device_changes::ThisDeviceChanges::Requested { .. }
-    ) {
+    let changes = &s.device_trust.this_changes;
+    if changes.status == ChangesStatus::None {
         return None;
     }
     let c = &t.colors;
@@ -175,20 +179,38 @@ pub(crate) fn this_device_changes_banner(s: &State, t: &'static Tokens) -> Optio
         .radius(8.0)
         .fill(c.popover)
         .border(1.0, c.border)
-        .items_center()
-        .child(
-            text(copy::VIEW_ONLY_FOR_NOW)
-                .font(sans(12.0, 400.0, 16.0))
-                .color(c.muted_foreground)
-                .single_line()
-                .truncate(),
-        );
-    if let Some(code) = s.device_trust.this_changes.code() {
+        .items_center();
+    if changes.status == ChangesStatus::Asking {
+        line = line.child(Spinner::new().size(12.0).build(c.muted_foreground, false));
+    }
+    let message = if matches!(changes.status, ChangesStatus::Requested { .. }) {
+        copy::VIEW_ONLY_FOR_NOW.to_owned()
+    } else {
+        changes_status_line(&changes.status, changes.host_name.as_deref())
+    };
+    line = line.child(
+        text(message)
+            .font(sans(12.0, 400.0, 16.0))
+            .color(c.muted_foreground)
+            .single_line()
+            .truncate(),
+    );
+    if let Some(code) = changes.code() {
         line = line.child(
             text(format_approval_code(code))
                 .key("device-changes-banner-code")
                 .font(mono(14.0, 600.0, 18.0))
                 .color(c.foreground),
+        );
+    }
+    if changes.offers_ask() {
+        line = line.child(
+            Button::new(copy::MAKE_CHANGES)
+                .variant(ButtonVariant::Secondary)
+                .size(ButtonSize::Xs)
+                .build(t)
+                .key("device-changes-ask")
+                .on_press(|s: &mut State| s.ask_to_make_changes()),
         );
     }
     Some(

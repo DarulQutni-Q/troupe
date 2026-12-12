@@ -100,8 +100,18 @@ fn device_reply(access: DeviceAccess, changes_requested: bool, code: Option<&str
         device: Some(AuthDevice { id: "dev-connect".into(), approval: DeviceApproval::Approved, access }),
         changes_requested,
         changes_code: code.map(str::to_owned),
+        // An approved view-only Troupe Connect device with no open request.
+        can_request_changes: access == DeviceAccess::ViewOnly && !changes_requested,
         ..Default::default()
     }
+}
+
+fn authenticate(rt: &mut rune::Runtime<State>, reply: AuthenticatedReply) {
+    rt.update_if(|s, _| {
+        s.apply(Output::Authenticated(reply));
+        true
+    });
+    settle(rt);
 }
 
 #[test]
@@ -145,27 +155,73 @@ fn device_fetches_a_fresh_code_after_a_sign_in_that_carried_none() {
 }
 
 #[test]
-fn a_failed_fetch_keeps_the_view_only_line_without_a_code() {
+fn a_reconnect_keeps_the_code_this_device_already_shows() {
     let mut rt = runtime_with(loaded(), (1280.0, 900.0));
-    rt.update_if(|s, _| {
-        s.apply(Output::Authenticated(device_reply(DeviceAccess::ViewOnly, true, None)));
-        true
-    });
-    settle(&mut rt);
+    authenticate(&mut rt, device_reply(DeviceAccess::ViewOnly, true, Some("482913")));
+    // Every reconnect replies `changesRequested` without a code.
+    authenticate(&mut rt, device_reply(DeviceAccess::ViewOnly, true, None));
+    authenticate(&mut rt, device_reply(DeviceAccess::ViewOnly, true, None));
+    assert!(calls_of(&rt, WsRequestType::DevicesRequestChanges).is_empty(), "it holds a code");
+    assert!(shows(&rt, "482 913"));
+}
+
+#[test]
+fn a_refused_fetch_shows_why_and_offers_make_changes_again() {
+    let mut rt = runtime_with(loaded(), (1280.0, 900.0));
+    authenticate(&mut rt, device_reply(DeviceAccess::ViewOnly, true, None));
     let (call, _) = last_call_of(&rt, WsRequestType::DevicesRequestChanges).unwrap();
     reply_err(&mut rt, call, "PAIRING_PENDING_LIMIT", "too many devices are waiting for approval");
     assert!(present(&rt, "device-changes-banner"));
     assert!(!present(&rt, "device-changes-banner-code"));
+    assert!(shows(&rt, "Too many devices are waiting for HOME. Try again later."));
+    assert!(present(&rt, "device-changes-ask"));
 }
 
 #[test]
-fn a_view_only_device_that_is_not_asking_shows_nothing() {
+fn a_view_only_connect_device_offers_make_changes_and_shows_the_code() {
     let mut rt = runtime_with(loaded(), (1280.0, 900.0));
-    rt.update_if(|s, _| {
-        s.apply(Output::Authenticated(device_reply(DeviceAccess::ViewOnly, false, None)));
-        true
-    });
-    settle(&mut rt);
+    authenticate(&mut rt, device_reply(DeviceAccess::ViewOnly, false, None));
+    assert!(present(&rt, "device-changes-banner"));
+    assert!(shows(&rt, "View only on HOME"));
+    assert!(calls_of(&rt, WsRequestType::DevicesRequestChanges).is_empty(), "it asks only on demand");
+
+    tap(&mut rt, "device-changes-ask");
+    let (call, payload) = last_call_of(&rt, WsRequestType::DevicesRequestChanges).expect("devices.request_changes sent");
+    assert_eq!(payload, json!({}));
+    assert!(shows(&rt, "Asking HOME…"));
+    assert!(!present(&rt, "device-changes-ask"));
+    reply_ok(&mut rt, call, json!({ "deviceId": "dev-connect", "approvalCode": "482913" }));
+    assert!(shows(&rt, "View only for now · show this code to make changes"));
+    assert!(shows(&rt, "482 913"));
+}
+
+#[test]
+fn a_view_only_computer_is_explained_without_make_changes() {
+    let mut rt = runtime_with(loaded(), (1280.0, 900.0));
+    authenticate(&mut rt, device_reply(DeviceAccess::ViewOnly, false, None));
+    tap(&mut rt, "device-changes-ask");
+    let (call, _) = last_call_of(&rt, WsRequestType::DevicesRequestChanges).unwrap();
+    reply_err(&mut rt, call, "DEVICE_CHANGES_HOST_VIEW_ONLY", "this computer lets devices view only");
+    assert!(shows(&rt, "HOME lets devices view only. Change it on HOME in Settings > Remote access."));
+    assert!(!present(&rt, "device-changes-ask"));
+}
+
+#[test]
+fn a_denial_offers_make_changes_to_try_again_later() {
+    let mut rt = runtime_with(loaded(), (1280.0, 900.0));
+    authenticate(&mut rt, device_reply(DeviceAccess::ViewOnly, false, None));
+    tap(&mut rt, "device-changes-ask");
+    let (call, _) = last_call_of(&rt, WsRequestType::DevicesRequestChanges).unwrap();
+    reply_err(&mut rt, call, "DEVICE_CHANGES_DENIED", "declined");
+    assert!(shows(&rt, "HOME said no for now. Try again in a few minutes."));
+    assert!(present(&rt, "device-changes-ask"));
+}
+
+#[test]
+fn a_paired_view_only_device_shows_nothing() {
+    let mut rt = runtime_with(loaded(), (1280.0, 900.0));
+    let paired = AuthenticatedReply { can_request_changes: false, ..device_reply(DeviceAccess::ViewOnly, false, None) };
+    authenticate(&mut rt, paired);
     assert!(!present(&rt, "device-changes-banner"));
     assert!(calls_of(&rt, WsRequestType::DevicesRequestChanges).is_empty());
 }
