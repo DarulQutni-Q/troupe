@@ -10,12 +10,21 @@ fn react_entries(file: &str, marker: &str) -> Vec<(String, String, String, Vec<S
     let list = text.split(marker).nth(1).expect("the index");
     let list = list.split("\n]").next().expect("its end");
     let quoted = |s: &str| -> Vec<String> { s.split('\'').skip(1).step_by(2).map(str::to_owned).collect() };
+    // A value is a quoted string (on its line or the next), `C['key']` from
+    // `remote-access-copy.ts` (mirrored as `remote_access::copy`), or `REMOTE_ACCESS_PAGE_ID`.
     let field = |block: &str, name: &str| -> String {
-        block
-            .lines()
-            .find_map(|l| l.trim().strip_prefix(name))
-            .map(|rest| quoted(rest).into_iter().next().unwrap_or_default())
-            .unwrap_or_default()
+        let Some(at) = block.find(name) else { return String::new() };
+        let rest = block[at + name.len()..].trim_start();
+        if let Some(key) = rest.strip_prefix("C['") {
+            return crate::remote_access::copy(key.split('\'').next().unwrap_or_default()).to_owned();
+        }
+        if rest.starts_with("REMOTE_ACCESS_PAGE_ID") {
+            return "remote-access".to_owned();
+        }
+        if !rest.starts_with('\'') {
+            return String::new();
+        }
+        quoted(rest).into_iter().next().unwrap_or_default()
     };
     list.split("categoryId:")
         .skip(1)
@@ -38,9 +47,28 @@ fn ours(index: &[Entry]) -> Vec<(String, String, String, Vec<String>)> {
         .collect()
 }
 
+/// Rows the React Remote access page (#2852) adds to or removes from the index.
+fn remote_access_row(entry: &(String, String, String, Vec<String>)) -> bool {
+    let (page, label, ..) = entry;
+    page == "remote-access"
+        || page == "troupe-connect"
+        || (page == "about"
+            && ["Paired devices", "Connect another device", "Tunnel address", "Who can connect"].contains(&label.as_str()))
+}
+
 #[test]
 fn the_app_index_is_reacts() {
-    assert_eq!(ours(&APP), react_entries("app-preferences/search-index.ts", "APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = ["));
+    let react = react_entries("app-preferences/search-index.ts", "APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = [");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src/renderer/pages/app-preferences/search-index.ts");
+    let landed = std::fs::read_to_string(path).is_ok_and(|text| text.contains("REMOTE_ACCESS_PAGE_ID"));
+    if landed {
+        assert_eq!(ours(&APP), react);
+    } else {
+        // Until the React Remote access page lands, compare every other row; the Remote access
+        // rows are checked in full once React's index carries them.
+        let others = |v: Vec<_>| v.into_iter().filter(|e| !remote_access_row(e)).collect::<Vec<_>>();
+        assert_eq!(others(ours(&APP)), others(react));
+    }
 }
 
 #[test]
@@ -56,7 +84,7 @@ fn each_runtime_lists_only_the_rows_it_draws() {
     for only_desktop in ["Check for updates", "Release channel", "Open links in", "Check for updates automatically"] {
         assert!(desktop.contains(&only_desktop) && !web.contains(&only_desktop), "{only_desktop}");
     }
-    for only_web in ["Server", "Server version"] {
+    for only_web in ["Server", "Who can connect", "Server version"] {
         assert!(web.contains(&only_web) && !desktop.contains(&only_web), "{only_web}");
     }
     // The terminal renderer is not drawn. The translucent sidebar is macOS desktop only.
@@ -64,6 +92,7 @@ fn each_runtime_lists_only_the_rows_it_draws() {
     // Remote access draws every row on both clients (`settings_remote_access_view.rs`, #2840):
     // Tunnel address, Connect another device and Paired devices left About.
     for here in [
+        "Remote access status",
         "Troupe Connect account",
         "Computer name",
         "Reachable through Troupe Connect",
@@ -74,6 +103,7 @@ fn each_runtime_lists_only_the_rows_it_draws() {
         "End-to-end encrypted only",
         "Web address",
         "Troupe Connect server",
+        "Sign in with a GitHub token",
         "Downloaded repositories folder",
     ] {
         assert!(desktop.contains(&here) && web.contains(&here), "{here}");

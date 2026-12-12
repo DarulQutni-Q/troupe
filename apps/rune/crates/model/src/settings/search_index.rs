@@ -26,78 +26,96 @@ const fn inside(entry: Entry, id: &'static str) -> Entry {
     Entry { reveal: Some(id), ..entry }
 }
 
-pub const APP: [Entry; 69] = [
-    // Remote access (#2840: the old Troupe Connect page, plus Tunnel address, pairing and
-    // devices from About). Old `troupe-connect` searches still land here.
+pub const APP: [Entry; 73] = [
+    // Remote access (#2840). Old Troupe Connect, tunnel and pairing search terms stay as
+    // keywords, so they land on this page. Same Wi-Fi restarts the desktop host through Tauri
+    // only, so Rune lists it as not drawn.
+    e(
+        "remote-access",
+        "Remote access status",
+        "Open this computer from your phone or another computer, and choose what those devices can do.",
+        &["remote access", "remote", "status", "online", "set up", "phone", "troupe connect"],
+        Some("remote-access-status"),
+    ),
     e(
         "remote-access",
         "Troupe Connect account",
-        "Sign in with GitHub to open this computer from your phone or another computer.",
-        &["remote access", "troupe connect", "connect", "remote", "relay", "github", "sign in", "cloud", "computers", "fleet"],
+        "Troupe Connect uses your GitHub account to find your computers. Nothing else is shared.",
+        &["troupe connect", "connect", "github", "sign in", "account", "plan", "cloud"],
         Some("remote-access-account"),
     ),
     e(
         "remote-access",
         "Computer name",
         "Shown on your other devices and in the computer picker.",
-        &["remote access", "name", "rename", "hostname", "computer", "host"],
+        &["name", "rename", "computer name", "host name", "hostname", "this computer"],
         Some("remote-access-name"),
     ),
     e(
         "remote-access",
         "Reachable through Troupe Connect",
-        "Let your signed-in devices open this computer while Troupe is running.",
-        &["remote access", "troupe connect", "link computer", "include this computer", "zero qr", "host"],
+        "Let your signed-in devices open this computer.",
+        &["troupe connect", "include this computer", "link computer", "remote access", "zero qr", "host", "relay"],
         Some("remote-access-reachable"),
     ),
     e(
         "remote-access",
         "Let my devices make changes",
         "Prompt agents, run commands and edit files. When off, devices can only watch.",
-        &["remote access", "allow full control", "full control", "remote writes", "view only", "make changes", "write"],
+        &["allow full control", "full control", "remote writes", "view only", "make changes", "let other devices make changes", "permissions"],
         Some("remote-access-device-writes"),
     ),
     e(
         "remote-access",
         "Devices",
-        "Who can open this computer, what each can do, and approvals.",
-        &["remote access", "paired devices", "devices", "approve", "reject", "revoke", "remove", "trust", "phone"],
+        "Approve, remove, or change what each device can do.",
+        &["devices", "paired devices", "approve", "reject", "revoke", "remove", "trust", "phone", "access"],
         Some("remote-access-devices"),
     ),
     e(
         "remote-access",
         "Add a device",
-        "Sign in with GitHub on the device, or pair with a QR code.",
-        &["remote access", "pair a device", "connect another device", "qr", "qrcode", "scan", "phone", "tablet", "link"],
-        Some("remote-access-add-device"),
+        "Sign in with GitHub on the device, or pair it with a code.",
+        &["pair a device", "connect another device", "qr", "qrcode", "scan", "pair", "phone", "tablet", "mobile"],
+        Some("remote-access-devices"),
     ),
     e(
         "remote-access",
         "Your computers",
         "Every computer on your Troupe Connect account.",
-        &["remote access", "troupe connect", "computers", "fleet", "hosts", "disconnect", "server"],
+        &["computers", "fleet", "troupe connect", "disconnect", "server", "join"],
         Some("remote-access-computers"),
     ),
     e(
         "remote-access",
         "End-to-end encrypted only",
         "Every connection goes through Troupe Connect's encrypted relay. Web addresses are turned off.",
-        &["remote access", "e2ee", "encrypted", "relay", "privacy", "security"],
+        &["end-to-end encrypted relay only", "e2ee", "encrypted", "relay", "privacy", "security", "troupe connect"],
         Some("remote-access-e2ee-only"),
     ),
     e(
         "remote-access",
         "Web address",
-        "A link that opens this computer in any browser: Troupe Connect, quick, Cloudflare named tunnel or your own HTTPS address.",
-        &["remote access", "tunnel address", "tunnel", "cloudflare", "url", "hostname", "stable", "https"],
+        "Quick address, Cloudflare named tunnel, your own HTTPS address, or the Troupe Connect address.",
+        &["tunnel address", "tunnel", "cloudflare", "url", "stable", "hostname", "https"],
         Some("remote-access-web-address"),
+    ),
+    on(
+        e(
+            "remote-access",
+            "Same Wi-Fi",
+            "Let devices on this network connect directly.",
+            &["lan", "wifi", "wi-fi", "local network", "same network"],
+            Some("remote-access-lan"),
+        ),
+        Runtime::Unported,
     ),
     inside(
         e(
             "remote-access",
             "Troupe Connect server",
             "Use the hosted service, or your own Troupe Connect server.",
-            &["remote access", "self-host", "self host", "server url", "connect url"],
+            &["self-host", "self hosted", "server url", "troupe connect server"],
             Some("remote-access-server-url"),
         ),
         "remote-access-advanced",
@@ -105,9 +123,19 @@ pub const APP: [Entry; 69] = [
     inside(
         e(
             "remote-access",
+            "Sign in with a GitHub token",
+            "For your own server without a browser sign-in.",
+            &["token", "pat", "personal access token", "github token"],
+            Some("remote-access-token-sign-in"),
+        ),
+        "remote-access-advanced",
+    ),
+    inside(
+        e(
+            "remote-access",
             "Downloaded repositories folder",
-            "Where Troupe downloads a GitHub repository a chat starts on.",
-            &["remote access", "workspace", "folder", "download", "clone", "repositories"],
+            "Where Troupe downloads GitHub repositories that are not on this computer yet.",
+            &["workspace", "folder", "clone", "repositories", "downloads"],
             Some("remote-access-workspace-folder"),
         ),
         "remote-access-advanced",
@@ -345,12 +373,6 @@ pub const APP: [Entry; 69] = [
         ),
         Runtime::Desktop,
     ),
-        Runtime::Unported,
-    ),
-        Runtime::Web,
-    ),
-        Runtime::Web,
-    ),
     on(
         e(
             "about",
@@ -358,6 +380,16 @@ pub const APP: [Entry; 69] = [
             "Address, port and update channel for this Troupe server.",
             &["server", "address", "port", "host", "bind", "remote", "restart"],
             Some("server"),
+        ),
+        Runtime::Web,
+    ),
+    on(
+        e(
+            "about",
+            "Who can connect",
+            "Devices and access are in Remote access.",
+            &["remote writes", "let other devices make changes", "devices", "access"],
+            Some("server-who-can-connect"),
         ),
         Runtime::Web,
     ),
