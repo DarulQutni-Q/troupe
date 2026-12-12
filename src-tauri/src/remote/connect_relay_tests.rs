@@ -7,7 +7,7 @@ use axum::{
 };
 use tempfile::TempDir;
 
-use super::budget::{ChannelInbox, RelayOutbox};
+use super::budget::{prune_ended_channels, ChannelInbox, RelayOutbox};
 use super::*;
 use crate::remote::connect_service::notify_config_changed;
 
@@ -48,6 +48,22 @@ fn inbox_refuses_frames_past_its_budget_without_waiting() {
     assert!(inbox.try_push("abcde".into()));
     drop(rx);
     assert!(!inbox.try_push("a".into()), "a closed channel reports failure");
+}
+
+#[test]
+fn ended_channels_are_pruned_from_the_open_channel_map() {
+    // #2844 review: a channel the host closed itself gets no ws_close back from
+    // the edge, so its entry must go once its task drops the receiver.
+    let mut channels = HashMap::new();
+    let (live, _live_rx) = ChannelInbox::new(10);
+    let (ended, ended_rx) = ChannelInbox::new(10);
+    channels.insert("live".to_string(), live);
+    channels.insert("ended".to_string(), ended);
+    assert_eq!(prune_ended_channels(&mut channels), 0);
+    drop(ended_rx);
+    assert_eq!(prune_ended_channels(&mut channels), 1);
+    assert!(channels.contains_key("live"));
+    assert!(!channels.contains_key("ended"));
 }
 
 struct MockRelay {

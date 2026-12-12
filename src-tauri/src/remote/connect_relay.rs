@@ -42,8 +42,8 @@ mod ws;
 use ws::connect_ws;
 
 use budget::{
-    BudgetedRx, ChannelInbox, RelayOutbox, CHANNEL_IN_BUDGET_BYTES, OUT_ENQUEUE_TIMEOUT,
-    RELAY_OUT_BUDGET_BYTES,
+    prune_ended_channels, BudgetedRx, ChannelInbox, RelayOutbox, CHANNEL_IN_BUDGET_BYTES,
+    OUT_ENQUEUE_TIMEOUT, RELAY_OUT_BUDGET_BYTES,
 };
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
@@ -472,6 +472,7 @@ async fn run_relay_session(
                 }
             }
             _ = cli_poll.tick() => {
+                prune_ended_channels(&mut channels);
                 let latest = ConnectConfigFile::load_or_default(state_dir);
                 *rt.linked_app_origins.lock() = allowed_app_origins_for_config(&latest);
                 if LinkFingerprint::from_cfg(&latest) != initial_fp {
@@ -499,6 +500,10 @@ async fn run_relay_session(
                                     "/terminal/ws" | "terminal_ws" => "/terminal/ws",
                                     _ => "/ws",
                                 };
+                                let pruned = prune_ended_channels(&mut channels);
+                                if pruned > 0 {
+                                    log::debug!("Troupe Connect relay dropped {pruned} ended channel(s)");
+                                }
                                 let (inbox, ch_rx) = ChannelInbox::new(CHANNEL_IN_BUDGET_BYTES);
                                 channels.insert(channel_id.clone(), inbox);
                                 let (host_c, out_c) = (host.clone(), outbox.clone());
