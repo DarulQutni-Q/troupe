@@ -69,7 +69,7 @@ describe('device changes request (this device)', () => {
   })
 
   it('keeps the code it holds across reconnects to the same host and device', async () => {
-    const requestChanges = vi.fn(async () => ({ deviceId: 'dev-1', approvalCode: '999999' }))
+    const requestChanges = vi.fn(async () => ({ deviceId: 'dev-1', approvalCode: '482913' }))
     await noteDeviceAuthenticated(
       { device: PHONE, host: HOME, changesRequested: true, approvalCode: '482913' },
       requestChanges
@@ -83,16 +83,73 @@ describe('device changes request (this device)', () => {
       { device: PHONE, host: HOME, changesRequested: true },
       requestChanges
     )
-    expect(requestChanges).not.toHaveBeenCalled()
+    // Each reconnect checks the code with the host, which returns the same one.
+    expect(requestChanges).toHaveBeenCalledTimes(2)
     expect(getDeviceChangesRequest().code).toBe('482913')
 
     // Another host (or device) does not reuse it.
+    requestChanges.mockResolvedValueOnce({ deviceId: 'dev-1', approvalCode: '999999' })
     await noteDeviceAuthenticated(
       { device: PHONE, host: { id: 'host-2', displayName: 'WORK' }, changesRequested: true },
       requestChanges
     )
-    expect(requestChanges).toHaveBeenCalledTimes(1)
+    expect(requestChanges).toHaveBeenCalledTimes(3)
     expect(getDeviceChangesRequest().code).toBe('999999')
+  })
+
+  it('shows the code the host renewed meanwhile after a reconnect, without flashing', async () => {
+    const requestChanges = vi.fn(async () => ({ deviceId: 'dev-1', approvalCode: '730118' }))
+    await noteDeviceAuthenticated(
+      { device: PHONE, host: HOME, changesRequested: true, approvalCode: '482913' },
+      requestChanges
+    )
+    const seen: Array<string | null> = []
+    const pending = noteDeviceAuthenticated(
+      { device: PHONE, host: HOME, changesRequested: true },
+      requestChanges
+    )
+    seen.push(getDeviceChangesRequest().status, getDeviceChangesRequest().code)
+    await pending
+    // The old code stays on screen (no asking state) until the host answers.
+    expect(seen).toEqual(['requested', '482913'])
+    expect(getDeviceChangesRequest()).toEqual({
+      status: 'requested',
+      code: '730118',
+      hostName: 'HOME',
+      refusal: null
+    })
+  })
+
+  it('takes a code another tab renewed for the same host and device', async () => {
+    await noteDeviceAuthenticated({
+      device: PHONE,
+      host: HOME,
+      changesRequested: true,
+      approvalCode: '482913'
+    })
+    const otherTab = new BroadcastChannel('troupe-device-changes-code')
+    try {
+      otherTab.postMessage({ key: 'host-2:dev-1', code: '111111' })
+      otherTab.postMessage({ key: `${HOME.id}:${PHONE.id}`, code: '730118' })
+      await vi.waitFor(() => expect(getDeviceChangesRequest().code).toBe('730118'))
+    } finally {
+      otherTab.close()
+    }
+  })
+
+  it('keeps the shown code when checking it again fails', async () => {
+    const requestChanges = vi.fn(async () => {
+      throw Object.assign(new Error('busy'), { code: 'PAIRING_PENDING_LIMIT' })
+    })
+    await noteDeviceAuthenticated(
+      { device: PHONE, host: HOME, changesRequested: true, approvalCode: '482913' },
+      requestChanges
+    )
+    await noteDeviceAuthenticated(
+      { device: PHONE, host: HOME, changesRequested: true },
+      requestChanges
+    )
+    expect(getDeviceChangesRequest()).toMatchObject({ status: 'requested', code: '482913' })
   })
 
   it('offers Make changes to a view-only Connect device without a request and asks on demand', async () => {

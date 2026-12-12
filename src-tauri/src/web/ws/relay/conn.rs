@@ -606,6 +606,13 @@ fn pre_auth_reply(request: &WsRequest, conn: &mut ConnState, env: &HandlerEnv) -
                 device.id.clone(),
                 conn.device_cancellation.clone(),
             ));
+            // A decline (or renewal) of the request to make changes that
+            // committed between reading this device and registering the
+            // socket missed it; wake it so it reconnects (1012) and its reply
+            // carries the request state that is current now.
+            if crate::web::auth::devices::change_request_moved(&auth, device) {
+                conn.device_cancellation.cancel();
+            }
         }
     }
     if conn.access.write_follows_remote_writes() {

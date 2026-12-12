@@ -367,6 +367,17 @@ fn wake_close_reconnects_a_socket_that_already_holds_the_new_access() {
     );
 }
 
+#[test]
+fn a_socket_that_read_the_request_before_a_decline_sees_it_moved() {
+    let (_dir, auth) = auth_with(vec![connect_viewer("slate", Some("482913"))]);
+    let seen = auth.device("slate").unwrap();
+    assert!(!change_request_moved(&auth, &seen));
+    reject_device(&auth, "slate").unwrap();
+    assert!(change_request_moved(&auth, &seen));
+    // A row read after the decline matches and is left alone.
+    assert!(!change_request_moved(&auth, &auth.device("slate").unwrap()));
+}
+
 fn connect_viewer(id: &str, code: Option<&str>) -> Device {
     Device {
         origin: DeviceOrigin::Connect,
