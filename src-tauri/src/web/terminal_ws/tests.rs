@@ -29,6 +29,7 @@ fn context_authorize_and_detach_roundtrip() {
     let mut ctx = ConnectionContext {
         challenge: None,
         device_cancellation: None,
+        remote_writes_cancellation: None,
         authorized: Arc::new(RwLock::new(HashMap::new())),
         attaching: Default::default(),
         attachments: HashMap::new(),
@@ -186,6 +187,7 @@ pub(super) fn gate_test_ctx(authed: bool) -> ConnectionContext {
     ConnectionContext {
         challenge: None,
         device_cancellation: None,
+        remote_writes_cancellation: None,
         authorized: Arc::new(RwLock::new(HashMap::new())),
         attaching: Default::default(),
         attachments: HashMap::new(),
@@ -551,6 +553,7 @@ async fn connection_detach_aborts_attachment_and_clears_authorization() {
     let mut ctx = ConnectionContext {
         challenge: None,
         device_cancellation: None,
+        remote_writes_cancellation: None,
         authorized: Arc::new(RwLock::new(HashMap::new())),
         attaching: Default::default(),
         attachments: HashMap::new(),

@@ -155,6 +155,10 @@ mod controls;
 mod controls_tests;
 mod device_trust;
 mod device_trust_access;
+mod device_trust_changes;
+#[cfg(test)]
+mod device_trust_changes_tests;
+mod device_trust_changes_view;
 mod device_trust_gate_view;
 #[cfg(test)]
 mod device_trust_tests;
@@ -328,6 +332,7 @@ mod rail_project_drag;
 mod rail_read;
 mod rail_view;
 mod thread_window;
+mod relay_pairing;
 mod remote_hosts;
 mod remote_policy;
 #[cfg(test)]
@@ -463,7 +468,7 @@ pub use model::notify as notifications;
 pub use notify::{Notifier, set_notifier};
 pub use push::{DeepLink, ValidatedPush, build_deep_link, parse_deep_link, parse_push_payload};
 pub use settings_about::{LogActions, set_build_version, set_log_actions, set_switch_back};
-pub use updater::{UpdaterHooks, set_updater, updater_available};
+pub use updater::{ShellHooks, UpdaterHooks, set_updater, updater_available};
 pub use view::view;
 
 /// What the window shows.
@@ -865,16 +870,6 @@ impl State {
                 self.import_closed();
             }
         }
-    }
-
-    /// A toast that names a placeholder: the action ports in a later unit.
-    pub fn toast_later(&mut self, what: &str) {
-        self.toasts.push(
-            self.now,
-            ToastKind::Info,
-            what,
-            Some("Not in the Rune client yet"),
-        );
     }
 
     pub fn toast_error(&mut self, title: &str, detail: &str) {

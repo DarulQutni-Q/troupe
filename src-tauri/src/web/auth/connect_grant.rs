@@ -635,6 +635,9 @@ pub(crate) struct ConnectEnrollment {
     pub(crate) credential: String,
     pub(crate) approval_code: Option<String>,
     pub(crate) created: bool,
+    /// A new approval code was issued (this computer should hear about it).
+    /// `false` when a retry or an open request hands back its current code.
+    pub(crate) fresh_code: bool,
 }
 
 /// Save `next` and adopt it. On a reported write error, re-read the registry:
@@ -663,7 +666,7 @@ fn commit_registry(
     }
 }
 
-fn random_approval_code() -> Result<String, PairingError> {
+pub(crate) fn random_approval_code() -> Result<String, PairingError> {
     let mut bytes = [0u8; 4];
     getrandom::getrandom(&mut bytes).map_err(|_| PairingError::Unavailable)?;
     let num = u32::from_le_bytes(bytes) % 1_000_000;
@@ -772,16 +775,17 @@ impl RemoteAuth {
                     && now.saturating_sub(cached.issued_at_ms) <= CONNECT_RETRY_TTL_MS;
                 let cred_matches = cached.device_id == existing_row.id
                     && cached.credential_hash == existing_row.credential_hash;
-                let code_matches = match existing_row.approval {
-                    Approval::Pending => {
-                        cached.approval_code.is_some()
-                            && existing_row.approval_code_hash == cached.approval_code_hash
-                    }
-                    Approval::Approved => true,
-                    Approval::Rejected => false,
+                // A pending enrollment and an open request to make changes
+                // both carry a code the retry must replay unchanged.
+                let open_code = existing_row.awaits_owner();
+                let code_matches = if open_code {
+                    cached.approval_code.is_some()
+                        && existing_row.approval_code_hash == cached.approval_code_hash
+                } else {
+                    matches!(existing_row.approval, Approval::Approved)
                 };
                 if fresh && cred_matches && code_matches {
-                    let approval_code = if matches!(existing_row.approval, Approval::Pending) {
+                    let approval_code = if open_code {
                         cached.approval_code
                     } else {
                         None
@@ -791,6 +795,7 @@ impl RemoteAuth {
                         credential: cached.credential,
                         approval_code,
                         created: false,
+                        fresh_code: false,
                     });
                 }
             }
@@ -800,7 +805,22 @@ impl RemoteAuth {
             let existing = &mut next.devices[index];
             existing.last_seen = now;
             existing.credential_hash = cred_hash.clone();
-            let approval_code = if matches!(existing.approval, Approval::Pending) {
+            // An open request to make changes keeps the code the owner may be
+            // comparing (see `change_requests`); a pending enrollment, or a
+            // request whose code this host no longer holds, gets a new one.
+            let kept = if existing.changes_requested() {
+                self.change_requests.lock().reusable_code(
+                    &existing.id,
+                    existing.approval_code_hash.as_deref(),
+                    now,
+                )
+            } else {
+                None
+            };
+            let fresh_code = kept.is_none() && existing.awaits_owner();
+            let approval_code = if let Some(code) = kept {
+                Some(code)
+            } else if existing.awaits_owner() {
                 let code = random_approval_code()?;
                 existing.approval_code_hash = Some(approval_code_hash(&code));
                 Some(code)
@@ -809,6 +829,13 @@ impl RemoteAuth {
             };
             let updated = existing.clone();
             commit_registry(&self.storage_dir, &mut registry, next)?;
+            // Remember the code only once it is on disk, so a failed commit
+            // never leaves a memo for a hash the registry does not hold.
+            if let (true, true, Some(code)) =
+                (fresh_code, updated.changes_requested(), approval_code.as_deref())
+            {
+                self.change_requests.lock().record_issued(&updated.id, code, now);
+            }
             let cred_plain = credential.expose().to_string();
             cache.insert(
                 cache_key,
@@ -826,27 +853,35 @@ impl RemoteAuth {
                 credential: cred_plain,
                 approval_code,
                 created: false,
+                fresh_code,
             });
         }
 
-        if registry.require_approval
-            && registry
-                .devices
-                .iter()
-                .filter(|d| matches!(d.approval, Approval::Pending))
-                .count()
-                >= MAX_PENDING_DEVICES
-        {
+        let waiting = registry.devices.iter().filter(|d| d.awaits_owner()).count();
+        if registry.require_approval && waiting >= MAX_PENDING_DEVICES {
             return Err(PairingError::PendingLimit);
         }
         let credential = Credential::generate().map_err(|_| PairingError::Unavailable)?;
         let cred_hash = credential.hash();
-        let (approval, approval_code, code_hash) = if registry.require_approval {
+        // A host that requires approval keeps the pending flow. Otherwise the
+        // linked owner's device opens view-only at once; when the host lets
+        // devices make changes it also carries a request to make changes,
+        // approved on this computer with the code the device shows. With every
+        // approval slot taken the device still opens view-only and can ask
+        // later with `devices.request_changes`.
+        let (approval, access, approval_code, code_hash) = if registry.require_approval {
             let code = random_approval_code()?;
             let hash = approval_code_hash(&code);
-            (Approval::Pending, Some(code), Some(hash))
+            (Approval::Pending, access, Some(code), Some(hash))
+        } else if matches!(access, Access::FullControl) && waiting < MAX_PENDING_DEVICES {
+            let code = random_approval_code()?;
+            let hash = approval_code_hash(&code);
+            (Approval::Approved, Access::ViewOnly, Some(code), Some(hash))
         } else {
-            (Approval::Approved, None, None)
+            if matches!(access, Access::FullControl) {
+                log::warn!("Troupe Connect device opens view-only without a request: approval slots are full");
+            }
+            (Approval::Approved, Access::ViewOnly, None, None)
         };
         let device = Device {
             id: uuid::Uuid::new_v4().to_string(),
@@ -866,6 +901,9 @@ impl RemoteAuth {
         let mut next = registry.clone();
         next.devices.push(device.clone());
         commit_registry(&self.storage_dir, &mut registry, next)?;
+        if let (true, Some(code)) = (device.changes_requested(), approval_code.as_deref()) {
+            self.change_requests.lock().record_issued(&device.id, code, now);
+        }
         let cred_plain = credential.expose().to_string();
         cache.insert(
             cache_key,
@@ -878,12 +916,19 @@ impl RemoteAuth {
                 issued_at_ms: now,
             },
         );
-        log::info!("Troupe Connect account device enrolled");
+        log::info!(
+            "Troupe Connect account device enrolled (approval={:?}, access={:?}, changesRequested={})",
+            device.approval,
+            device.access,
+            device.changes_requested()
+        );
+        let fresh_code = approval_code.is_some();
         Ok(ConnectEnrollment {
             device,
             credential: cred_plain,
             approval_code,
             created: true,
+            fresh_code,
         })
     }
 }

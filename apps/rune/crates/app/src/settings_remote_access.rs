@@ -272,7 +272,7 @@ impl State {
             .as_ref()
             .map(|status| status.display_name.trim().to_owned())
             .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| "this computer".to_owned())
+            .unwrap_or_else(|| "This computer".to_owned())
     }
 
     /// The signed-in GitHub login, if any.

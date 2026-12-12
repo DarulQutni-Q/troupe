@@ -26,6 +26,8 @@ fn shows(rt: &Runtime<State>, words: &str) -> bool {
 fn page(setup: impl FnOnce(&mut State)) -> Runtime<State> {
     let mut s = loaded();
     s.first_run.remote_policy = Some("unrestricted".into());
+    // The active host is this desktop: it holds the host-local credential.
+    s.first_run.config = Some(crate::device_trust_tests::host_config());
     setup(&mut s);
     let mut rt = runtime_with(s, (1280.0, 2600.0));
     rt.update_if(|s, _| {
@@ -258,6 +260,22 @@ fn devices_switch_changes_the_host_live_and_shows_a_refusal() {
 }
 
 #[test]
+fn devices_switch_is_host_only_without_the_host_local_credential() {
+    // Another computer, or a Rune web tab without host proof (React `writesUnavailable`).
+    let mut rt = page(|s| {
+        s.troupe_connect.notice_host_writes = Some(false);
+        if let Some(config) = s.first_run.config.as_mut() {
+            config.host_local = None;
+        }
+    });
+    assert!(present(&rt, "remote-access-device-writes-host-only"));
+    assert!(shows(&rt, "Change this from Troupe on the host computer. Only Troupe running there can change it."));
+    let before = rt.state.troupe_connect.sent.len();
+    tap(&mut rt, "remote-access-device-writes-switch");
+    assert_eq!(rt.state.troupe_connect.sent.len(), before, "no /server/remote-writes from a non-host client");
+}
+
+#[test]
 fn devices_under_an_administrator_view_only_policy_lock_the_switch() {
     let mut rt = page(|s| {
         s.first_run.remote_policy = Some("view-only".into());
@@ -382,6 +400,24 @@ fn add_a_device_sign_in_with_github_shows_the_host_link() {
     let id = rt.state.troupe_connect.model.host_status.as_ref().unwrap().host_id.clone();
     assert!(shows(&rt, &format!("app.usetroupe.dev/c/{id}")));
     assert!(shows(&rt, "Sign in as @gnoviawan, then pick HOME."));
+    assert!(shows(&rt, "Works on any network. No code to type."));
+    assert!(shows(&rt, "Scan a single-use code. You approve the device on HOME."));
+    // Done closes the sheet (React `addDevice.done`).
+    tap(&mut rt, "remote-access-add-device-done");
+    assert!(!rt.state.remote_access.sheet_open);
+
+    // Signed in but not reachable: the GitHub way points at Reachable through Troupe Connect.
+    let mut rt = page(signed_in);
+    rt.update_if(|s, _| {
+        s.remote_access_open_sheet();
+        s.remote_access_choose(AddChoice::Github);
+        true
+    });
+    redraw(&mut rt);
+    assert!(shows(&rt, "Turn on Reachable through Troupe Connect first."));
+    tap(&mut rt, "remote-access-github-blocked-change");
+    assert!(!rt.state.remote_access.sheet_open);
+    assert!(rt.state.remote_access_pulsing(anchor::REACHABLE));
 
     let mut rt = page(|_| {});
     rt.update_if(|s, _| {
@@ -391,6 +427,7 @@ fn add_a_device_sign_in_with_github_shows_the_host_link() {
     });
     redraw(&mut rt);
     assert!(shows(&rt, "Sign in with GitHub on this computer first."));
+    assert!(shows(&rt, "Sign in with GitHub first."));
 }
 
 #[test]

@@ -86,6 +86,14 @@ pub struct AuthenticatedReply {
     pub host: Option<AuthHost>,
     pub device: Option<AuthDevice>,
     pub routes: Option<Vec<Route>>,
+    /// This approved view-only device asks to make changes and waits for the
+    /// owner (a Troupe Connect sign-in on a host that lets devices make changes).
+    pub changes_requested: bool,
+    /// The six-digit code for that request when this reply created or renewed it.
+    pub changes_code: Option<String>,
+    /// An approved view-only Troupe Connect device with no open request: it
+    /// may ask to make changes (`devices.request_changes`).
+    pub can_request_changes: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -154,13 +162,16 @@ const DEVICE_CHALLENGE_WAIT_S: f64 = 2.0;
 const DEVICE_APPROVAL_POLL_S: f64 = 1.0;
 #[derive(Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct AuthenticatedReplyWire {
+pub(crate) struct AuthenticatedReplyWire {
     history_mode: Option<HistoryMode>,
     runtime_policy: Option<AcpRuntimePolicy>,
     protocol_version: Option<u32>,
     host: Option<AuthHost>,
     device: Option<AuthDevice>,
     routes: Option<Vec<Route>>,
+    changes_requested: Option<bool>,
+    approval_code: Option<String>,
+    can_request_changes: Option<bool>,
 }
 
 impl From<AuthenticatedReplyWire> for AuthenticatedReply {
@@ -172,6 +183,11 @@ impl From<AuthenticatedReplyWire> for AuthenticatedReply {
             host: reply.host,
             device: reply.device,
             routes: reply.routes,
+            changes_requested: reply.changes_requested.unwrap_or(false),
+            changes_code: reply
+                .approval_code
+                .filter(|code| !code.is_empty() && reply.changes_requested == Some(true)),
+            can_request_changes: reply.can_request_changes.unwrap_or(false),
         }
     }
 }
@@ -310,6 +326,12 @@ impl Machine for WsClient {
 }
 
 impl WsClient {
+    /// The connection settings this client was built with.
+    #[must_use]
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
     #[must_use]
     pub fn new(config: Config) -> Self {
         Self {

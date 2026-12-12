@@ -580,7 +580,14 @@ pub fn page(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) -> 
 }
 
 /// The mono URL line with its Copy button (Web address, Add a device).
-pub(crate) fn url_line(t: &'static Tokens, key: &str, url: &str, on_copy: impl Fn(&mut State, &mut rune::Tx) + 'static) -> El {
+/// A URL with its Copy button; `label` is the button's words (React uses a key per place).
+pub(crate) fn url_line(
+    t: &'static Tokens,
+    key: &str,
+    url: &str,
+    label: &'static str,
+    on_copy: impl Fn(&mut State, &mut rune::Tx) + 'static,
+) -> El {
     let c = &t.colors;
     row()
         .key(key.to_owned())
@@ -589,7 +596,7 @@ pub(crate) fn url_line(t: &'static Tokens, key: &str, url: &str, on_copy: impl F
         .items_center()
         .child(text(url.to_owned()).font(mono(12.0, 400.0, 16.0)).color(c.foreground).wrap_anywhere().grow(1.0).min_w(0.0))
         .child(
-            Button::new(copy("addDevice.copy"))
+            Button::new(label)
                 .variant(ButtonVariant::Secondary)
                 .size(ButtonSize::Xs)
                 .icon(glyph("Copy"))

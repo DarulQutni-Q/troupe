@@ -736,3 +736,5 @@ mod ssh_tests;
 mod tests;
 #[cfg(test)]
 mod push_tests;
+#[cfg(test)]
+mod devices_request_changes_tests;

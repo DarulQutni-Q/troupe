@@ -1198,6 +1198,7 @@ pub(super) fn test_env(
         out_tx: out_tx.clone(),
         subscriptions: Arc::clone(subscriptions),
         connection_id: ClientId::new(),
+        connect_access_ceiling: crate::web::auth::registry::Access::FullControl,
     }
 }
 

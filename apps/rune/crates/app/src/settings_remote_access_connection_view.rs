@@ -89,10 +89,10 @@ fn web_address_row(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<E
     // Under the row: the running address, the chosen mode's fields, then Save.
     let mut below = col().key("remote-access-web-address-body").w_full().px(16.0).pb(12.0).gap(8.0);
     let mut has_below = false;
-    if let Some(url) = state.running.then(|| state.status.as_ref().and_then(|v| v["tunnel"].as_str())).flatten().filter(|_| !relay_only) {
+    if let Some(url) = state.running.then(|| state.status.as_ref().and_then(|v| v["tunnel"].as_str())).flatten().filter(|_| !relay_only && !state.dirty) {
         let url = url.to_owned();
         let copied = url.clone();
-        below = below.child(url_line(t, "remote-access-web-address-url", &url, move |_s: &mut State, tx: &mut rune::Tx| {
+        below = below.child(url_line(t, "remote-access-web-address-url", &url, copy("connection.webAddress.copy"), move |_s: &mut State, tx: &mut rune::Tx| {
             log::info!("[remote-access] copied the web address");
             tx.copy(copied.clone());
         }));
@@ -133,7 +133,7 @@ fn web_address_row(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<E
             below = below.child(muted(t, preview));
         }
         if state.dirty {
-            let save = Button::new(if state.busy { "Saving…" } else { copy("advanced.save") })
+            let save = Button::new(if state.busy { "Saving…" } else { copy("connection.webAddress.save") })
                 .variant(ButtonVariant::Secondary)
                 .size(ButtonSize::Xs)
                 .disabled(disabled)

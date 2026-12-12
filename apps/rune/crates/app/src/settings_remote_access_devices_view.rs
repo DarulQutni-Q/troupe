@@ -24,7 +24,7 @@ use crate::State;
 use crate::settings_remote_access::{ADD_DEVICE, AddChoice};
 use crate::settings_remote_access_view::{glyph, icon_tile, muted, row_with, tag, url_line};
 
-const QR_SIDE: f32 = 160.0;
+const QR_SIDE: f32 = 128.0;
 
 /// The icon for a device's platform.
 fn platform_glyph(platform: &str) -> &'static str {
@@ -50,24 +50,30 @@ fn writes_row(s: &State, t: &'static Tokens) -> El {
     let unrestricted = policy == RemotePolicy::Unrestricted;
     let writes = host_writes(s);
     let checked = unrestricted && writes == Some(true);
-    let disabled = !unrestricted || writes.is_none() || s.troupe_connect.full_control_saving;
+    // Only this desktop (or a Rune web tab with its host-local credential) may change it
+    // (React `writesUnavailable` = `HOST_REMOTE_WRITES_HOST_ONLY`).
+    let changeable = s.full_control_changeable();
+    let disabled = !changeable || !unrestricted || writes.is_none() || s.troupe_connect.full_control_saving;
     let mut lines = vec![muted(t, copy("devices.writes.description"))];
     let caption = if policy == RemotePolicy::ViewOnly {
         Some(copy("devices.writes.adminViewOnly"))
-    } else if !checked && writes.is_some() {
+    } else if writes == Some(false) {
         Some(copy("devices.writes.offCaption"))
     } else {
         None
     };
-    if let Some(caption) = caption {
+    let host_only = (!changeable && policy != RemotePolicy::ViewOnly)
+        .then_some(crate::settings_troupe_connect::FULL_CONTROL_HOST_ONLY);
+    for (key, reason) in [("remote-access-device-writes-caption", caption), ("remote-access-device-writes-host-only", host_only)] {
+        let Some(reason) = reason else { continue };
         lines.push(
             row()
-                .key("remote-access-device-writes-caption")
+                .key(key)
                 .pt(4.0)
                 .gap(6.0)
                 .items_center()
                 .child(icon(glyph("Info"), 12.0).color(c.muted_foreground).a11y_hidden())
-                .child(muted(t, caption)),
+                .child(muted(t, reason)),
         );
     }
     let toggle = ui::Switch::new(checked).label(copy("devices.writes")).disabled(disabled).build(t).key("remote-access-device-writes-switch");
@@ -343,6 +349,8 @@ pub(crate) fn devices(s: &State, t: &'static Tokens, phone: bool, layer: &mut Ve
         }
     }
     let mut content = vec![card(t, "remote-access-devices-card", rows)];
+    // Devices asking to make changes (H2, React `DeviceChangeRequests`).
+    content.extend(crate::device_trust_changes_view::change_requests_card(s, t));
     content.extend(after);
     let count = approved.len() + pending.len();
     let meta = if count > 0 { count.to_string() } else { String::new() };
@@ -389,24 +397,53 @@ pub(crate) fn add_device_sheet(s: &State, t: &'static Tokens, phone: bool, layer
         .items_center()
         .child(text(copy("addDevice.github")).font(sans(14.0, 500.0, 20.0)).color(c.foreground))
         .child(tag(t, "remote-access-add-recommended", copy("addDevice.github.recommended")));
-    let mut github_body = Vec::new();
+    // The line under the title is always there (React `addDevice.github.line` / `.signedOut`).
+    let login = s.remote_access_login();
+    let line = match &login {
+        Some(login) => fill("addDevice.github.line", &[("login", login), ("name", &name)]),
+        None => copy("addDevice.github.signedOut").to_owned(),
+    };
+    let mut github_body = vec![muted(t, line)];
     if choice == Some(AddChoice::Github) {
-        match (s.remote_access_host_link(), s.remote_access_login()) {
-            (Some(url), Some(login)) => {
+        match s.remote_access_host_link() {
+            Some(url) => {
+                let mut qr_row = row().w_full().gap(16.0).items_center();
                 if let Some((_, qr)) = s.remote_access.github_qr.as_ref().filter(|(built, _)| *built == url) {
-                    github_body.push(
-                        row().w_full().justify_center().child(
-                            row().padding(8.0).radius(8.0).fill(rune::Color::WHITE).child(
-                                el().key("remote-access-github-qr").role("img").label("Sign-in QR code").w(QR_SIDE).h(QR_SIDE).pixels(qr),
-                            ),
+                    qr_row = qr_row.child(
+                        row().padding(8.0).radius(8.0).fill(rune::Color::WHITE).child(
+                            el().key("remote-access-github-qr").role("img").label("Sign-in QR code").w(QR_SIDE).h(QR_SIDE).pixels(qr),
                         ),
                     );
                 }
+                github_body.push(qr_row.child(muted(t, copy("addDevice.github.hint")).grow(1.0).min_w(0.0)));
                 let shown = url.trim_start_matches("https://").to_owned();
-                github_body.push(url_line(t, "remote-access-github-link", &shown, |s: &mut State, tx: &mut rune::Tx| s.remote_access_copy_host_link(tx)));
-                github_body.push(muted(t, fill("addDevice.github.line", &[("login", &login), ("name", &name)])));
+                github_body.push(url_line(t, "remote-access-github-link", &shown, copy("addDevice.copy"), |s: &mut State, tx: &mut rune::Tx| {
+                    s.remote_access_copy_host_link(tx)
+                }));
             }
-            _ => github_body.push(muted(t, copy("addDevice.github.signedOut"))),
+            None => {
+                // React `githubBlock`: signed out points at Account, not linked at Reachable.
+                let (reason, cause) = if s.troupe_connect.model.session.is_none() {
+                    (copy("conflict.signedOut"), anchor::ACCOUNT)
+                } else {
+                    (copy("addDevice.github.notReachable"), anchor::REACHABLE)
+                };
+                github_body.push(
+                    row()
+                        .key("remote-access-github-blocked-conflict")
+                        .gap(6.0)
+                        .items_center()
+                        .flex_wrap()
+                        .child(muted(t, reason))
+                        .child(
+                            crate::settings_remote_access_view::link(t, copy("conflict.change"), "remote-access-github-blocked-change")
+                                .on_press(move |s: &mut State| {
+                                    s.remote_access_close_sheet();
+                                    s.remote_access_focus(cause);
+                                }),
+                        ),
+                );
+            }
         }
     }
     let github = choice_card(t, "remote-access-add-github", github_title, choice == Some(AddChoice::Github), false, github_body)
@@ -414,7 +451,7 @@ pub(crate) fn add_device_sheet(s: &State, t: &'static Tokens, phone: bool, layer
 
     let blocked = s.remote_access_pair_blocked();
     let pair_title = text(copy("addDevice.pair")).font(sans(14.0, 500.0, 20.0)).color(c.foreground);
-    let mut pair_body = Vec::new();
+    let mut pair_body = vec![muted(t, fill("addDevice.pair.description", &[("name", &name)]))];
     if let Some((reason, cause)) = blocked {
         let mut line = row().key("remote-access-pair-blocked-conflict").gap(6.0).items_center().flex_wrap().child(muted(t, reason));
         if let Some(cause) = cause {
@@ -436,6 +473,14 @@ pub(crate) fn add_device_sheet(s: &State, t: &'static Tokens, phone: bool, layer
 
     Dialog::new(ADD_DEVICE, copy("addDevice.title"))
         .child(col().key("remote-access-add-device-body").w_full().gap(10.0).child(github).child(pair))
+        .footer(
+            Button::new(copy("addDevice.done"))
+                .variant(ButtonVariant::Secondary)
+                .size(ButtonSize::Sm)
+                .build(t)
+                .key("remote-access-add-device-done")
+                .on_press(|s: &mut State| s.remote_access_close_sheet()),
+        )
         .open(s.overlays.is_open(ADD_DEVICE))
         .on_close(|s: &mut State| s.remote_access_close_sheet())
         .build(t, layer);
