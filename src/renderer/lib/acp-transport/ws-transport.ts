@@ -2732,12 +2732,26 @@ export class WsAcpTransport implements AcpTransport {
   /** Hand an already-authenticated probe socket to the ordinary transport machinery. */
   private adoptAuthenticatedSocket(winner: RouteRaceWinner<WebSocket>): void {
     this.wireAdoptedSocket(winner.connection)
-    const replyDevice = (winner.rawAuthReply as { device?: { id?: unknown; access?: unknown } })
-      ?.device
+    const reply = (winner.rawAuthReply ?? {}) as {
+      device?: { id?: unknown; access?: unknown }
+      host?: { displayName?: unknown }
+      changesRequested?: unknown
+      canRequestChanges?: unknown
+      approvalCode?: unknown
+    }
+    const replyDevice = reply.device
+    const displayName = reply.host?.displayName
     this.finishAuthenticatedHandshake(
       {
+        // The winner's verified host identity wins over the reply's.
         hostId: winner.hostId,
+        ...(typeof displayName === 'string'
+          ? { host: { id: winner.hostId, displayName } }
+          : {}),
         ...(replyDevice && typeof replyDevice === 'object' ? { device: replyDevice } : {}),
+        changesRequested: reply.changesRequested,
+        canRequestChanges: reply.canRequestChanges,
+        approvalCode: reply.approvalCode,
         historyMode: winner.historyMode,
         runtimePolicy: winner.runtimePolicy
       },

@@ -428,6 +428,9 @@ fn operator_approval_of_a_change_request_defaults_to_full_control() {
 #[test]
 fn denying_a_change_request_keeps_the_device_view_only_and_usable() {
     let (dir, auth) = auth_with(vec![connect_viewer("tablet", Some("482913"))]);
+    let socket = tokio_util::sync::CancellationToken::new();
+    let _registration =
+        auth.register_device_cancellation("tablet-socket".into(), "tablet".into(), socket.clone());
     // The outcome is decided under the registry lock and carries the new row
     // the callers announce with `device.approved`.
     match reject_device(&auth, "tablet").unwrap() {
@@ -444,6 +447,17 @@ fn denying_a_change_request_keeps_the_device_view_only_and_usable() {
     assert!(!memory.revoked);
     assert!(memory.approval_code_hash.is_none());
     assert!(matches!(auth.live_state("tablet"), crate::web::auth::principal::LiveDeviceState::Approved));
+    // The requester's socket is woken to reconnect, not told it was revoked.
+    assert!(socket.is_cancelled());
+    let principal = DevicePrincipal::Device {
+        device_id: "tablet".into(),
+        access: Access::ViewOnly,
+        approval: Approval::Approved,
+    };
+    assert_eq!(
+        device_wake_close(Some(&auth), Some(&principal)),
+        (DEVICE_ACCESS_CHANGED_CLOSE_CODE, DEVICE_ACCESS_CHANGED_REASON),
+    );
     // With nothing left to deny, a second reject is refused like any approved device.
     assert_eq!(
         reject_device(&auth, "tablet"),
