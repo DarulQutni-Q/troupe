@@ -17,7 +17,7 @@ afterEach(() => {
   _resetDeviceChangesRequestForTesting()
 })
 
-const PHONE = { id: 'dev-1', access: 'view-only', origin: 'connect' } as const
+const PHONE = { id: 'dev-1', access: 'view-only' } as const
 const HOME = { id: 'host-1', displayName: 'HOME' }
 
 function refusal(code: string): Error & { code: string } {
@@ -31,9 +31,10 @@ describe('device changes request (this device)', () => {
   })
 
   it('stays idle for a device that cannot ask to make changes', async () => {
-    await noteDeviceAuthenticated({ device: { access: 'view-only', origin: 'paired' } })
+    // A paired view-only device: no `canRequestChanges`.
+    await noteDeviceAuthenticated({ device: { access: 'view-only' } })
     expect(getDeviceChangesRequest().status).toBe('none')
-    await noteDeviceAuthenticated({ device: { access: 'full-control', origin: 'connect' } })
+    await noteDeviceAuthenticated({ device: { access: 'full-control' } })
     expect(getDeviceChangesRequest().status).toBe('none')
   })
 
@@ -99,7 +100,10 @@ describe('device changes request (this device)', () => {
     const requestChanges = vi.fn(
       () => new Promise<{ deviceId: string; approvalCode: string }>((r) => (resolve = r))
     )
-    await noteDeviceAuthenticated({ device: PHONE, host: HOME }, requestChanges)
+    await noteDeviceAuthenticated(
+      { device: PHONE, host: HOME, canRequestChanges: true },
+      requestChanges
+    )
     expect(getDeviceChangesRequest()).toEqual({
       status: 'available',
       code: null,
@@ -131,7 +135,10 @@ describe('device changes request (this device)', () => {
     const requestChanges = vi.fn(async () => {
       throw refusal('DEVICE_CHANGES_HOST_VIEW_ONLY')
     })
-    await noteDeviceAuthenticated({ device: PHONE, host: HOME }, requestChanges)
+    await noteDeviceAuthenticated(
+      { device: PHONE, host: HOME, canRequestChanges: true },
+      requestChanges
+    )
     await askToMakeChanges()
     expect(getDeviceChangesRequest()).toEqual({
       status: 'refused',
@@ -148,10 +155,16 @@ describe('device changes request (this device)', () => {
     const requestChanges = vi.fn(async () => {
       throw refusal('DEVICE_CHANGES_DENIED')
     })
-    await noteDeviceAuthenticated({ device: PHONE, host: HOME }, requestChanges)
+    await noteDeviceAuthenticated(
+      { device: PHONE, host: HOME, canRequestChanges: true },
+      requestChanges
+    )
     await askToMakeChanges()
     expect(getDeviceChangesRequest().refusal).toBe('denied')
-    await noteDeviceAuthenticated({ device: PHONE, host: HOME }, requestChanges)
+    await noteDeviceAuthenticated(
+      { device: PHONE, host: HOME, canRequestChanges: true },
+      requestChanges
+    )
     expect(getDeviceChangesRequest().refusal).toBe('denied')
     expect(requestChanges).toHaveBeenCalledTimes(1)
   })
@@ -181,7 +194,7 @@ describe('device changes request (this device)', () => {
       changesRequested: true,
       approvalCode: '482913'
     })
-    await noteDeviceAuthenticated({ device: PHONE, host: HOME })
+    await noteDeviceAuthenticated({ device: PHONE, host: HOME, canRequestChanges: true })
     expect(getDeviceChangesRequest().status).toBe('available')
   })
 })

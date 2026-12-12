@@ -28,7 +28,7 @@ describe('DeviceChangesBanner', () => {
     render(<DeviceChangesBanner />)
     await act(async () => {
       await noteDeviceAuthenticated({
-        device: { id: 'dev-1', access: 'view-only', origin: 'connect' },
+        device: { id: 'dev-1', access: 'view-only' },
         host: { id: 'host-1', displayName: 'HOME' },
         changesRequested: true,
         approvalCode: '482913'
@@ -43,7 +43,7 @@ describe('DeviceChangesBanner', () => {
     render(<DeviceChangesBanner />)
     await act(async () => {
       await noteDeviceAuthenticated({
-        device: { id: 'dev-1', access: 'view-only', origin: 'connect' },
+        device: { id: 'dev-1', access: 'view-only' },
         host: { id: 'host-1', displayName: 'HOME' },
         changesRequested: true,
         approvalCode: '482913'
@@ -51,7 +51,7 @@ describe('DeviceChangesBanner', () => {
     })
     await act(async () => {
       await noteDeviceAuthenticated({
-        device: { id: 'dev-1', access: 'full-control', origin: 'connect' },
+        device: { id: 'dev-1', access: 'full-control' },
         host: { id: 'host-1', displayName: 'HOME' }
       })
     })
@@ -67,8 +67,9 @@ describe('DeviceChangesBanner', () => {
     await act(async () => {
       await noteDeviceAuthenticated(
         {
-          device: { id: 'dev-1', access: 'view-only', origin: 'connect' },
-          host: { id: 'host-1', displayName: 'HOME' }
+          device: { id: 'dev-1', access: 'view-only' },
+          host: { id: 'host-1', displayName: 'HOME' },
+          canRequestChanges: true
         },
         requestChanges
       )
@@ -90,8 +91,9 @@ describe('DeviceChangesBanner', () => {
     await act(async () => {
       await noteDeviceAuthenticated(
         {
-          device: { id: 'dev-1', access: 'view-only', origin: 'connect' },
-          host: { id: 'host-1', displayName: 'HOME' }
+          device: { id: 'dev-1', access: 'view-only' },
+          host: { id: 'host-1', displayName: 'HOME' },
+          canRequestChanges: true
         },
         requestChanges
       )
@@ -113,8 +115,9 @@ describe('DeviceChangesBanner', () => {
     await act(async () => {
       await noteDeviceAuthenticated(
         {
-          device: { id: 'dev-1', access: 'view-only', origin: 'connect' },
-          host: { id: 'host-1', displayName: 'HOME' }
+          device: { id: 'dev-1', access: 'view-only' },
+          host: { id: 'host-1', displayName: 'HOME' },
+          canRequestChanges: true
         },
         requestChanges
       )
