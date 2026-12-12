@@ -128,6 +128,31 @@ impl RacingWsClient {
         self.winner.as_ref()
     }
 
+    /// The race input for the device's enrollment state now (#2844 review).
+    /// While an unspent relay pairing code is this device's only way in, the
+    /// race keeps to relay routes and answers them with the relay factory, the
+    /// only one that may send the code. Once enrolled, every saved route races
+    /// again with the ordinary factory, so a dropped relay falls back to a
+    /// reachable LAN or tunnel route without rebuilding the client.
+    #[must_use]
+    pub fn current_race_config(&self) -> Option<RouteRaceConfig> {
+        let mut config = self.race.clone()?;
+        let inner = self.inner.config();
+        if let Some(device) = inner.device.as_ref()
+            && device.has_relay_pairing_for(&config.host_id)
+            && !device.restore(&config.host_id)
+        {
+            config
+                .routes
+                .retain(|route| route.kind == troupe_protocol::ws::RouteKind::Relay);
+            config.authenticate_payload = std::sync::Arc::new(device.relay_route_payload_factory(
+                inner.client_instance_id.clone(),
+                inner.device_id.clone(),
+            ));
+        }
+        Some(config)
+    }
+
     fn probe_attempt(&mut self) -> Attempt {
         self.next_probe = self.next_probe.wrapping_add(1);
         Attempt(PROBE_ATTEMPT_BASE.wrapping_add(self.next_probe))
@@ -139,7 +164,7 @@ impl RacingWsClient {
         now: f64,
         fx: &mut Effects<Effect<Output>>,
     ) {
-        let Some(config) = self.race.clone() else {
+        let Some(config) = self.current_race_config() else {
             return;
         };
         let now_ms = millis(now);
@@ -329,7 +354,10 @@ impl RacingWsClient {
         if !race.standby
             && let ProbeOutput::Failed(failure) = &output
             && failure.code.as_deref().is_some_and(|code| matches!(code.to_ascii_uppercase().as_str(),
-                "DEVICE_REVOKED" | "DEVICE_PENDING" | "DEVICE_REJECTED" | "PROTOCOL_VERSION_MISMATCH" | "UNAUTHORIZED" | "INVALID_CLIENT_IDENTITY"))
+                "DEVICE_REVOKED" | "DEVICE_PENDING" | "DEVICE_REJECTED" | "PROTOCOL_VERSION_MISMATCH" | "UNAUTHORIZED" | "INVALID_CLIENT_IDENTITY"
+                // #2844 review: a spent or expired pairing code is a refusal, not an
+                // unreachable route; `device_refusal_kind` makes it a re-pair.
+                | "PAIRING_EXPIRED" | "PAIRING_INVALID" | "PAIRING_CONSUMED"))
         {
             race.done = true;
             for (attempt, _) in std::mem::take(&mut race.probes) {
@@ -365,7 +393,7 @@ impl RacingWsClient {
         if failed {
             race.probes.remove(&external);
         }
-        let Some(config) = self.race.clone() else {
+        let Some(config) = self.current_race_config() else {
             return;
         };
         let effects = race.racer.step(event);
@@ -547,7 +575,7 @@ impl RacingWsClient {
                     self.probe_event(&mut race, attempt, e.clone(), now, fx);
                 }
                 Event::Tick => {
-                    if let Some(config) = self.race.clone() {
+                    if let Some(config) = self.current_race_config() {
                         for effect in race.racer.step(RaceEvent::Tick { now: millis(now) }) {
                             self.race_effect(&mut race, &config, effect, now, fx);
                         }
@@ -581,7 +609,7 @@ impl RacingWsClient {
         {
             return;
         }
-        let Some(config) = self.race.clone() else { return };
+        let Some(config) = self.current_race_config() else { return };
         let routes: Vec<_> = model::remote::plan_route_race(&config.routes, config.page_protocol.as_deref(), None).candidates.into_iter().filter(|p| !p.delayed).map(|p| p.route).collect();
         if routes.is_empty() { return; }
         let route = routes[self.standby_index % routes.len()].clone();
@@ -607,6 +635,16 @@ impl RacingWsClient {
     ) {
         self.adopted.insert(socket, external);
         self.adopted_auth.insert(socket, success.clone());
+        // #2844 review: a probe that enrolled this device (a relay pairing code or
+        // grant, redeemed inside the verified E2EE channel) hands its credential to
+        // the device first. The inner machine then signs the local challenge with
+        // that credential, instead of refusing for want of one, and handles the
+        // reply (approval code included) like any enrollment.
+        if success.credential.is_some()
+            && let Some(device) = self.inner.config().device.as_ref()
+        {
+            device.enrolled(&success.host_id, &authenticated_payload(&success));
+        }
         let inner = self.inner.step(Event::Socket(SocketEvent::Opened(socket)), now);
         self.inner_effects(inner, now, fx);
         if !self.adopted_auth.contains_key(&socket) {
@@ -733,7 +771,7 @@ impl Machine for RacingWsClient {
                     return fx;
                 }
                 Event::Tick => {
-                    if let Some(config) = self.race.clone() {
+                    if let Some(config) = self.current_race_config() {
                         let effects = race.racer.step(RaceEvent::Tick { now: millis(now) });
                         for effect in effects {
                             self.race_effect(&mut race, &config, effect, now, &mut fx);

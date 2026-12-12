@@ -1,3 +1,4 @@
+import { WS_ERROR_CODES } from '@shared/types/web-protocol.types'
 import { bumpAuthRecoveryGeneration } from './auth-recovery-generation'
 import {
   consumePairingFragment,
@@ -5,6 +6,7 @@ import {
   type DeviceCredential,
   deviceSecurityState,
   generateDeviceKey,
+  hostFingerprint,
   signDeviceChallenge
 } from './device-credential'
 import {
@@ -119,6 +121,9 @@ export function deviceRefusalKind(code: string): DeviceRefusalKind | null {
       return 'rejected'
     case 'AUTH_WRONG_KEY':
     case 'AUTH_UNKNOWN_CREDENTIAL':
+    case 'PAIRING_EXPIRED':
+    case 'PAIRING_INVALID':
+    case 'PAIRING_CONSUMED':
       return 're-pair'
     case 'DEVICE_PENDING':
       return 'pending'
@@ -126,6 +131,42 @@ export function deviceRefusalKind(code: string): DeviceRefusalKind | null {
       return null
   }
 }
+
+/**
+ * Host refusals of a pairing code itself (#2844 review): the link is spent and
+ * only a new one can pair. Same codes as Rune's `device_refusal_kind`.
+ */
+export const PAIRING_CODE_REFUSALS = ['PAIRING_EXPIRED', 'PAIRING_INVALID', 'PAIRING_CONSUMED']
+
+export function isPairingCodeRefusal(code: string): boolean {
+  return PAIRING_CODE_REFUSALS.includes(code)
+}
+
+const ROUTE_RACE_REFUSALS = [
+  'DEVICE_REVOKED',
+  'DEVICE_REJECTED',
+  'DEVICE_PENDING',
+  'AUTH_REVOKED',
+  'AUTH_NOT_APPROVED',
+  'AUTH_WRONG_KEY',
+  'AUTH_UNKNOWN_CREDENTIAL',
+  'AUTH_INVALID_SECRET',
+  ...PAIRING_CODE_REFUSALS,
+  WS_ERROR_CODES.UNAUTHORIZED,
+  WS_ERROR_CODES.PROTOCOL_VERSION_MISMATCH,
+  WS_ERROR_CODES.INVALID_CLIENT_IDENTITY
+]
+
+/**
+ * A route-race failure that is the host refusing this device (or its pairing
+ * code), not an unreachable route: the transport halts instead of retrying.
+ */
+export function isRouteRaceRefusal(code: string): boolean {
+  return ROUTE_RACE_REFUSALS.includes(code)
+}
+
+export const PAIRING_LINK_SPENT_TITLE = 'This pairing link no longer works'
+export const PAIRING_LINK_SPENT_DETAIL = 'Open a new pairing link from the other computer.'
 
 export class DeviceApprovalRefusal extends Error {
   constructor(readonly code: string) {
@@ -176,7 +217,8 @@ export class DeviceAuth {
   private async ensureRecord(
     challenge: DeviceChallenge,
     alternate: boolean,
-    canMintConnectGrant: boolean
+    canMintConnectGrant: boolean,
+    relayRoute = false
   ): Promise<DeviceCredential> {
     if (this.record) return this.record
     if (this.recordInit) return this.recordInit
@@ -186,7 +228,13 @@ export class DeviceAuth {
         this.record ??= loaded
         return this.record
       }
-      if (alternate && !canMintConnectGrant) throw new Error('Device credential required')
+      if (
+        alternate &&
+        !canMintConnectGrant &&
+        !(relayRoute && this.hasRelayPairingFor(challenge.hostId))
+      ) {
+        throw new Error('Device credential required')
+      }
       const generated = await generateDeviceKey()
       generated.hostPublicSpki = challenge.publicSpki
       if (!this.record) {
@@ -206,10 +254,17 @@ export class DeviceAuth {
     }
   }
 
+  /**
+   * `relayRoute` is set only by the route factory answering a relay route's
+   * challenge, which arrives inside the E2EE channel pinned to the host key.
+   * A relay pairing code (#2840 H3) never leaves any other way: a direct
+   * socket's challenge is self-asserted, so a forged one could collect it.
+   */
   async payload(
     challenge: DeviceChallenge,
     token: string | null,
-    alternate = false
+    alternate = false,
+    relayRoute = false
   ): Promise<Record<string, unknown>> {
     this.lastPayloadUsedCredential = false
     if (deviceSecurityState() === 'secureContextRequired') {
@@ -228,13 +283,24 @@ export class DeviceAuth {
     )
       throw new Error('HostKeyChanged')
     const canMintConnectGrant = hasConnectSession()
-    const record = await this.ensureRecord(challenge, alternate, canMintConnectGrant)
+    // #2844 review: while a relay pairing code is held and not yet spent, the
+    // device enrolls with that code on relay routes only. A direct route
+    // neither sends the code (its challenge is self-asserted) nor enrolls with
+    // a Connect grant: two enrollment methods racing on different routes can
+    // each mint a credential and the loser's write replaces the winner's.
+    const relayCodeOffRoute = !!this.pairing?.relay && !relayRoute
+    if (relayCodeOffRoute) {
+      const existing = this.record ?? (await loadDeviceCredential(challenge.hostId))
+      if (!existing?.credential) throw new Error('CredentialRequired')
+    }
+    const record = await this.ensureRecord(challenge, alternate, canMintConnectGrant, relayRoute)
+    if (relayCodeOffRoute && !record.credential) throw new Error('CredentialRequired')
+    const pairingCode = relayCodeOffRoute ? null : (this.pairing?.code ?? null)
     let connectGrant: string | null = null
-    if (!record.credential && !this.pairing?.code && canMintConnectGrant) {
+    if (!record.credential && !pairingCode && canMintConnectGrant) {
       connectGrant = await requestConnectEnrollmentGrant(record, challenge.hostId).catch(() => null)
     }
-    const secret =
-      record.credential ?? this.pairing?.code ?? connectGrant ?? (alternate ? null : token)
+    const secret = record.credential ?? pairingCode ?? connectGrant ?? (alternate ? null : token)
     if (!secret) throw new Error('Device credential required')
     const signature = await signDeviceChallenge(record, challenge, secret)
     this.lastPayloadUsedCredential = Boolean(record.credential)
@@ -245,7 +311,7 @@ export class DeviceAuth {
       signature,
       ...(record.credential
         ? { credential: secret }
-        : this.pairing
+        : pairingCode
           ? { pairingCode: secret }
           : connectGrant
             ? { connectGrant: secret }
@@ -267,6 +333,15 @@ export class DeviceAuth {
     this.record = await loadDeviceCredential(hostId)
     this.hostId = hostId
     return this.hasCredential
+  }
+
+  /**
+   * Whether an unspent relay pairing link (#2840 H3) targets `hostId`. Its
+   * code authenticates the raced relay route, like a Connect grant does for
+   * signed-in devices. Direct (LAN/tunnel) links keep the page-origin socket.
+   */
+  hasRelayPairingFor(hostId: string): boolean {
+    return this.pairing?.hostId === hostId && !!this.pairing.spki && !!this.pairing.relay
   }
 
   get hasCredential(): boolean {
@@ -317,17 +392,6 @@ export class DeviceAuth {
     if (changed) await this.persist(this.hostId, this.record)
     else await this.flushUnsaved()
   }
-}
-
-async function hostFingerprint(spki: string): Promise<string> {
-  const der = Uint8Array.from(atob(spki.replaceAll('-', '+').replaceAll('_', '/')), (c) =>
-    c.charCodeAt(0)
-  )
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', der)).slice(0, 16)
-  return btoa(String.fromCharCode(...digest))
-    .replaceAll('+', '-')
-    .replaceAll('/', '_')
-    .replaceAll('=', '')
 }
 
 export async function pollDeviceApproval(

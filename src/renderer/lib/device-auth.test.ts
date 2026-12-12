@@ -1,16 +1,27 @@
 import { webcrypto } from 'node:crypto'
 import { beforeEach, expect, it, vi } from 'vitest'
-import { DeviceAuth, pollDeviceApproval } from './device-auth'
+import {
+  DeviceAuth,
+  deviceRefusalKind,
+  isPairingCodeRefusal,
+  isRouteRaceRefusal,
+  pollDeviceApproval
+} from './device-auth'
 import {
   clearDeviceCredential,
   loadDeviceCredential,
   saveDeviceCredential
 } from './device-credential-store'
+import { hasConnectSession, requestConnectEnrollmentGrant } from './troupe-connect/client'
 
 vi.mock('./device-credential-store', () => ({
   loadDeviceCredential: vi.fn(),
   saveDeviceCredential: vi.fn(),
   clearDeviceCredential: vi.fn()
+}))
+vi.mock('./troupe-connect/client', () => ({
+  hasConnectSession: vi.fn(() => false),
+  requestConnectEnrollmentGrant: vi.fn(async () => null)
 }))
 const challenge = {
   version: 2,
@@ -178,4 +189,94 @@ it('retries a failed enrollment write instead of losing the issued credential', 
   // Once saved, later handshakes do not write again.
   await auth.payload(challenge, 'legacy-secret', true)
   expect(saveDeviceCredential).toHaveBeenCalledTimes(2)
+})
+
+it('authenticates the raced relay route with a relay pairing code (#2840 H3)', async () => {
+  vi.stubGlobal('location', {
+    hash: '#pair=relay-code&host=host-a&key=R0CuY0ewFywBJU_1W65a_w&spki=aG9zdA&relay=https%3A%2F%2Fconnect.example',
+    pathname: '/c/host-a/',
+    search: ''
+  })
+  vi.stubGlobal('history', { replaceState: vi.fn() })
+  const auth = new DeviceAuth()
+  expect(auth.hasRelayPairingFor('host-a')).toBe(true)
+  expect(auth.hasRelayPairingFor('host-b')).toBe(false)
+  const payload = await auth.payload(challenge, null, true, true)
+  expect(payload.pairingCode).toBe('relay-code')
+  expect(payload.token).toBeUndefined()
+  vi.stubGlobal('location', undefined)
+})
+it('keeps a direct pairing link off alternate routes', async () => {
+  vi.stubGlobal('location', {
+    hash: '#pair=lan-code&host=host-a&key=R0CuY0ewFywBJU_1W65a_w',
+    pathname: '/',
+    search: ''
+  })
+  vi.stubGlobal('history', { replaceState: vi.fn() })
+  const auth = new DeviceAuth()
+  expect(auth.hasRelayPairingFor('host-a')).toBe(false)
+  await expect(auth.payload(challenge, null, true)).rejects.toThrow('Device credential required')
+  vi.stubGlobal('location', undefined)
+})
+
+function stubRelayPairingLink(): void {
+  vi.stubGlobal('location', {
+    hash: '#pair=relay-code&host=host-a&key=R0CuY0ewFywBJU_1W65a_w&spki=aG9zdA&relay=https%3A%2F%2Fconnect.example',
+    pathname: '/pair',
+    search: ''
+  })
+  vi.stubGlobal('history', { replaceState: vi.fn() })
+}
+it('refuses to send a relay pairing code off a relay route (#2844 review)', async () => {
+  stubRelayPairingLink()
+  try {
+    const auth = new DeviceAuth()
+    await expect(auth.payload(challenge, null, true, false)).rejects.toThrow('CredentialRequired')
+    // The page-origin socket (not alternate) must not send it either.
+    await expect(auth.payload(challenge, 'legacy-secret')).rejects.toThrow('CredentialRequired')
+    expect(saveDeviceCredential).not.toHaveBeenCalled()
+  } finally {
+    vi.stubGlobal('location', undefined)
+  }
+})
+it('a signed-in owner holding a relay code enrolls with that code on the relay only (#2844 review)', async () => {
+  stubRelayPairingLink()
+  vi.mocked(hasConnectSession).mockReturnValue(true)
+  vi.mocked(requestConnectEnrollmentGrant).mockClear()
+  vi.mocked(requestConnectEnrollmentGrant).mockResolvedValue('connect-grant')
+  try {
+    const auth = new DeviceAuth()
+    // No Connect-grant enrollment races the relay pairing code on a direct route.
+    await expect(auth.payload(challenge, null, true, false)).rejects.toThrow('CredentialRequired')
+    expect(requestConnectEnrollmentGrant).not.toHaveBeenCalled()
+    const relay = await auth.payload(challenge, null, true, true)
+    expect(relay.pairingCode).toBe('relay-code')
+    expect(relay.connectGrant).toBeUndefined()
+    expect(requestConnectEnrollmentGrant).not.toHaveBeenCalled()
+  } finally {
+    vi.mocked(hasConnectSession).mockReturnValue(false)
+    vi.mocked(requestConnectEnrollmentGrant).mockResolvedValue(null)
+    vi.stubGlobal('location', undefined)
+  }
+})
+
+it('treats a spent pairing code as a re-pair refusal that clears the link (#2844 review)', async () => {
+  for (const code of ['PAIRING_EXPIRED', 'PAIRING_INVALID', 'PAIRING_CONSUMED']) {
+    expect(deviceRefusalKind(code)).toBe('re-pair')
+    expect(isPairingCodeRefusal(code)).toBe(true)
+    expect(isRouteRaceRefusal(code)).toBe(true)
+  }
+  // Network failures stay on the retry path.
+  expect(isRouteRaceRefusal('NETWORK_ERROR')).toBe(false)
+  expect(isPairingCodeRefusal('AUTH_REVOKED')).toBe(false)
+
+  stubRelayPairingLink()
+  try {
+    const auth = new DeviceAuth()
+    expect(auth.hasRelayPairingFor('host-a')).toBe(true)
+    await auth.refused('PAIRING_EXPIRED')
+    expect(auth.hasRelayPairingFor('host-a')).toBe(false)
+  } finally {
+    vi.stubGlobal('location', undefined)
+  }
 })

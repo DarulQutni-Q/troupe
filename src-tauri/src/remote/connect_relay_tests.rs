@@ -7,7 +7,7 @@ use axum::{
 };
 use tempfile::TempDir;
 
-use super::budget::{ChannelInbox, RelayOutbox};
+use super::budget::{prune_ended_channels, ChannelInbox, RelayOutbox};
 use super::*;
 use crate::remote::connect_service::notify_config_changed;
 
@@ -48,6 +48,22 @@ fn inbox_refuses_frames_past_its_budget_without_waiting() {
     assert!(inbox.try_push("abcde".into()));
     drop(rx);
     assert!(!inbox.try_push("a".into()), "a closed channel reports failure");
+}
+
+#[test]
+fn ended_channels_are_pruned_from_the_open_channel_map() {
+    // #2844 review: a channel the host closed itself gets no ws_close back from
+    // the edge, so its entry must go once its task drops the receiver.
+    let mut channels = HashMap::new();
+    let (live, _live_rx) = ChannelInbox::new(10);
+    let (ended, ended_rx) = ChannelInbox::new(10);
+    channels.insert("live".to_string(), live);
+    channels.insert("ended".to_string(), ended);
+    assert_eq!(prune_ended_channels(&mut channels), 0);
+    drop(ended_rx);
+    assert_eq!(prune_ended_channels(&mut channels), 1);
+    assert!(channels.contains_key("live"));
+    assert!(!channels.contains_key("ended"));
 }
 
 struct MockRelay {
@@ -163,4 +179,178 @@ async fn stopping_the_primary_listener_moves_the_relay_to_the_remaining_one() {
 
     secondary.stop().await;
     assert_eq!(active_daemon_refs_for_test(dir.path()), 0);
+}
+
+/// A local `/ws` stand-in: records the relay channel tag header and answers
+/// `authenticate` with `ok: answer_auth`.
+async fn start_mock_local_ws(answer_auth: bool) -> (u16, Arc<std::sync::Mutex<Vec<Option<String>>>>) {
+    use axum::extract::ws::Message;
+    let tags = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&tags);
+    let app = Router::new().route(
+        "/ws",
+        get(move |ws: WebSocketUpgrade, headers: axum::http::HeaderMap| {
+            let seen = Arc::clone(&seen);
+            async move {
+                seen.lock().unwrap().push(
+                    headers
+                        .get(crate::remote::relay_channel_tag::RELAY_CHANNEL_HEADER)
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned),
+                );
+                ws.on_upgrade(move |mut socket| async move {
+                    while let Some(Ok(msg)) = socket.recv().await {
+                        let Message::Text(text) = msg else { continue };
+                        let frame: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+                        let id = frame["id"].as_str().unwrap_or_default().to_string();
+                        let ok = frame["type"] == "authenticate" && answer_auth;
+                        let reply = serde_json::json!({"id": id, "ok": ok});
+                        if socket.send(Message::Text(reply.to_string().into())).await.is_err() {
+                            break;
+                        }
+                    }
+                })
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (port, tags)
+}
+
+/// Run one bridged relay channel: complete the E2EE handshake as the remote
+/// client, send `client_frames` (plaintext, sealed here), and report whether the
+/// host closed the channel within `watch_for`.
+async fn bridge_closes_channel(
+    answer_auth: bool,
+    client_frames: &[&str],
+    deadline: Duration,
+    watch_for: Duration,
+) -> (bool, Option<String>) {
+    let (port, tags) = start_mock_local_ws(answer_auth).await;
+    let dir = TempDir::new().unwrap();
+    let host = HostIdentity::load_or_create(dir.path(), "Relay test").unwrap();
+    let (inbox, ch_rx) = ChannelInbox::new(1 << 20);
+    let (outbox, mut out_rx) = RelayOutbox::new(1 << 20, Duration::from_secs(1));
+    tokio::spawn(run_e2ee_ws_channel(
+        "chanT".into(),
+        port,
+        "/ws",
+        host.clone(),
+        ch_rx,
+        outbox,
+        deadline,
+    ));
+
+    let first = tokio::time::timeout(Duration::from_secs(5), out_rx.recv()).await.unwrap().unwrap();
+    let ControlFrame::WsFrame { data, .. } = serde_json::from_str::<ControlFrame>(&first.item).unwrap() else {
+        panic!("expected the e2ee hello, got {}", first.item);
+    };
+    let hello: crate::remote::e2ee::E2eeHelloFrame = serde_json::from_str(&data).unwrap();
+    let (mut client, reply) = crate::remote::e2ee::client_accept_hello(&hello, &host.public_spki).unwrap();
+    assert!(inbox.try_push(serde_json::to_string(&reply).unwrap()));
+    for frame in client_frames {
+        assert!(inbox.try_push(client.seal_text(frame).unwrap()));
+    }
+
+    let until = tokio::time::Instant::now() + watch_for;
+    let mut closed = false;
+    while let Ok(Some(next)) = tokio::time::timeout_at(until, out_rx.recv()).await {
+        if matches!(serde_json::from_str::<ControlFrame>(&next.item), Ok(ControlFrame::WsClose { .. })) {
+            closed = true;
+            break;
+        }
+    }
+    let tag = tags.lock().unwrap().first().cloned().flatten();
+    drop(inbox);
+    (closed, tag)
+}
+
+#[tokio::test]
+async fn an_idle_unauthenticated_relay_channel_is_closed_at_its_auth_deadline() {
+    // #2844 review: keepalive pings alone never keep a channel past the deadline.
+    let (closed, tag) = bridge_closes_channel(
+        false,
+        &[r#"{"id":"p1","type":"ping","payload":{}}"#],
+        Duration::from_secs(1),
+        Duration::from_secs(10),
+    )
+    .await;
+    assert!(closed, "an unauthenticated relay channel outlived its auth deadline");
+    // The local socket carries the relay tag, so pairing attempts get the relay budget.
+    let tag = tag.expect("the bridge tags its local socket");
+    assert_eq!(crate::remote::relay_channel_tag::verify(&tag), Some("chanT"));
+}
+
+#[tokio::test]
+async fn a_refused_authenticate_does_not_stop_the_deadline() {
+    let (closed, _) = bridge_closes_channel(
+        false,
+        &[r#"{"id":"a1","type":"authenticate","payload":{"pairingCode":"wrong"}}"#],
+        Duration::from_secs(1),
+        Duration::from_secs(10),
+    )
+    .await;
+    assert!(closed);
+}
+
+#[tokio::test]
+async fn an_authenticated_relay_channel_outlives_the_deadline() {
+    let (closed, _) = bridge_closes_channel(
+        true,
+        &[r#"{"id":"a1","type":"authenticate","payload":{"pairingCode":"right"}}"#],
+        Duration::from_secs(1),
+        Duration::from_secs(3),
+    )
+    .await;
+    assert!(!closed, "an authenticated relay channel was closed by the auth deadline");
+}
+
+#[test]
+fn the_production_auth_deadline_is_twenty_seconds() {
+    assert_eq!(crate::remote::connect_relay_auth::RELAY_AUTH_DEADLINE, Duration::from_secs(20));
+}
+
+#[tokio::test]
+async fn a_relay_channel_without_a_tag_is_closed_before_the_local_socket_opens() {
+    // #2844 review: an untagged local socket would spend the loopback and
+    // LAN/tunnel budgets, so the bridge closes the channel instead.
+    let (port, tags) = start_mock_local_ws(false).await;
+    let dir = TempDir::new().unwrap();
+    let host = HostIdentity::load_or_create(dir.path(), "Relay test").unwrap();
+    let (_inbox, ch_rx) = ChannelInbox::new(1 << 20);
+    let (outbox, mut out_rx) = RelayOutbox::new(1 << 20, Duration::from_secs(1));
+    // Not a valid channel id, so `relay_channel_tag::header_value` has no tag.
+    let untaggable = "chan with spaces".to_owned();
+    assert!(crate::remote::relay_channel_tag::header_value(&untaggable).is_none());
+    run_e2ee_ws_channel(untaggable, port, "/ws", host, ch_rx, outbox, Duration::from_secs(5)).await;
+    let first = tokio::time::timeout(Duration::from_secs(1), out_rx.recv()).await.unwrap().unwrap();
+    assert!(matches!(
+        serde_json::from_str::<ControlFrame>(&first.item),
+        Ok(ControlFrame::WsClose { .. })
+    ));
+    assert!(tags.lock().unwrap().is_empty(), "the bridge opened an untagged local socket");
+}
+
+#[tokio::test]
+async fn an_unauthenticated_send_cannot_outlast_the_auth_deadline() {
+    // #2844 review: a stalled send no longer keeps the channel past its deadline.
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(50);
+    let stalled = std::future::pending::<()>();
+    let started = std::time::Instant::now();
+    assert_eq!(until_authenticated(false, deadline, stalled).await, None);
+    assert!(started.elapsed() < Duration::from_secs(2));
+    // Before the deadline a send that completes is returned as it is.
+    let later = tokio::time::Instant::now() + Duration::from_secs(5);
+    assert_eq!(until_authenticated(false, later, async { 7 }).await, Some(7));
+    // An authenticated channel is not bounded by a deadline that has passed.
+    let passed = tokio::time::Instant::now();
+    let slow = async {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        true
+    };
+    assert_eq!(until_authenticated(true, passed, slow).await, Some(true));
 }
