@@ -46,9 +46,11 @@ export interface DeviceChangesRequestState {
 /** The fields of a signed `authenticate` reply this store reads. */
 export interface ChangesAuthReply {
   hostId?: unknown
-  device?: { id?: unknown; access?: unknown; origin?: unknown }
+  device?: { id?: unknown; access?: unknown }
   host?: { id?: unknown; displayName?: unknown }
   changesRequested?: unknown
+  /** An approved view-only Troupe Connect device with no open request. */
+  canRequestChanges?: unknown
   approvalCode?: unknown
 }
 
@@ -207,7 +209,7 @@ export async function noteDeviceAuthenticated(
   }
   if (reply.changesRequested !== true) {
     // Only a Troupe Connect device can ask; paired devices keep their flow.
-    if (reply.device?.origin !== 'connect') {
+    if (reply.canRequestChanges !== true) {
       setState(IDLE)
       return
     }

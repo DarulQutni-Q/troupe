@@ -4091,11 +4091,12 @@ export class WsAcpTransport implements AcpTransport {
     auth: {
       hostId?: string
       host?: { id?: unknown; displayName?: unknown }
-      device?: { id?: unknown; access?: unknown; origin?: unknown }
+      device?: { id?: unknown; access?: unknown }
       capabilities?: { write?: unknown }
       historyMode?: HistoryMode
       runtimePolicy?: AcpRuntimePolicy
       changesRequested?: unknown
+      canRequestChanges?: unknown
       approvalCode?: unknown
     },
     adopted = false,

@@ -52,6 +52,16 @@ impl Device {
             && self.approval_code_hash.is_some()
     }
 
+    /// An approved, view-only, non-revoked Troupe Connect device with no open
+    /// request: it may ask to make changes (`devices.request_changes`).
+    pub fn can_request_changes(&self) -> bool {
+        !self.revoked
+            && matches!(self.approval, Approval::Approved)
+            && matches!(self.access, Access::ViewOnly)
+            && matches!(self.origin, DeviceOrigin::Connect)
+            && self.approval_code_hash.is_none()
+    }
+
     /// Whether this row holds one of the shared approval slots: a device
     /// waiting for enrollment approval or for approval to make changes.
     pub fn awaits_owner(&self) -> bool {

@@ -111,6 +111,8 @@ fn connect_grant_enrolls_device_honors_require_approval_and_blocks_revoked_keys(
     // The linked owner's device opens view-only and asks to make changes.
     assert_eq!(reply.device.access, troupe_protocol::ws::DeviceAccess::ViewOnly);
     assert!(reply.changes_requested);
+    // With a request already open there is nothing more to ask for.
+    assert!(!reply.can_request_changes);
     assert_eq!(reply.approval_code.as_deref().map(str::len), Some(6));
     assert!(reply.routes.is_some());
     assert!(reply.credential.is_some());
@@ -171,6 +173,7 @@ fn connect_grant_enrolls_device_honors_require_approval_and_blocks_revoked_keys(
         .unwrap();
     assert_eq!(reply3.device.approval, DeviceApproval::Pending);
     assert_eq!(reply3.approval_code.as_deref().map(str::len), Some(6));
+    assert!(!reply3.can_request_changes, "a pending device keeps the pending flow");
 
     // HTTP carrier must refuse connectGrant before touching the device registry
     let mut http_ch = Challenge::new(dir.path().to_path_buf(), "http").unwrap();
@@ -729,6 +732,8 @@ fn owner_device_gets_no_request_while_the_host_or_policy_is_view_only() {
         assert_eq!(enrolled.device.access, Access::ViewOnly);
         assert!(enrolled.approval_code.is_none());
         assert!(!enrolled.device.changes_requested());
+        // It can still ask later (the host answers whether it lets devices make changes).
+        assert!(enrolled.device.can_request_changes());
     }
 }
 

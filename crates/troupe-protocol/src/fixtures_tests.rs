@@ -518,6 +518,7 @@ fn device_authenticate_reply_debug_redacts_enrollment_secrets() {
         credential: Some("device-credential-secret".to_string()),
         approval_code: Some("approval-comparison-secret".to_string()),
         changes_requested: false,
+        can_request_changes: false,
     };
     let rendered = format!("{reply:?}");
     assert!(!rendered.contains("device-credential-secret"), "{rendered}");
