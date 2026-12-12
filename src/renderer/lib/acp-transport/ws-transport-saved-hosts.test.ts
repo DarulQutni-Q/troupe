@@ -23,13 +23,13 @@ vi.mock('@/lib/web-protocol-reload', () => ({
 import type { RouteProbe } from '@/lib/route-racer'
 import type { SavedHost, SavedHostRoute } from '@/lib/saved-hosts'
 import { isOutcomeUncertainError, WsAcpTransport } from '../acp-transport'
+import { noteDeviceAuthenticated } from '../device-changes-request'
 import {
   __resetHostAuthenticationForTesting,
   getActiveHostId,
   setActiveHostId
 } from '../host-context'
 import { handlePushDeepLink, parsePushDeepLinkFromSearch } from '../push-deep-link'
-import { noteDeviceAuthenticated } from '../device-changes-request'
 import { flagDeviceWaiting } from '../web-auth-gate'
 import { AcpTransportError } from './types'
 

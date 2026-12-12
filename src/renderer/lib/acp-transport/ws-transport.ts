@@ -2745,9 +2745,7 @@ export class WsAcpTransport implements AcpTransport {
       {
         // The winner's verified host identity wins over the reply's.
         hostId: winner.hostId,
-        ...(typeof displayName === 'string'
-          ? { host: { id: winner.hostId, displayName } }
-          : {}),
+        ...(typeof displayName === 'string' ? { host: { id: winner.hostId, displayName } } : {}),
         ...(replyDevice && typeof replyDevice === 'object' ? { device: replyDevice } : {}),
         changesRequested: reply.changesRequested,
         canRequestChanges: reply.canRequestChanges,
