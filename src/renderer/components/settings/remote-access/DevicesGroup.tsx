@@ -16,6 +16,7 @@ import { Switch } from '@/components/ui/switch'
 import {
   DEVICE_TRUST_COPY,
   deviceDisplayState,
+  formatChangesCodeLabel,
   formatDeviceLastSeen,
   isCompatDevice,
   useDeviceList
@@ -114,8 +115,15 @@ export function DevicesGroup(props: DevicesGroupProps): React.JSX.Element {
   const adminViewOnly = props.remotePolicy === 'view-only'
   const writesOn = props.hostWrites === true && props.remotePolicy === 'unrestricted'
   const visible = devices.filter((d) => !d.revoked && deviceDisplayState(d) !== 'rejected')
-  const pending = visible.filter((d) => deviceDisplayState(d) === 'pending')
   const approved = visible.filter((d) => deviceDisplayState(d) === 'approved')
+  // Row B: devices waiting for approval, and (H2) approved view-only devices
+  // that signed in through Troupe Connect and ask to make changes. An asking
+  // device also keeps its normal row below.
+  const requests = visible.filter(
+    (d) =>
+      deviceDisplayState(d) === 'pending' ||
+      (deviceDisplayState(d) === 'approved' && d.changesRequested === true)
+  )
 
   const addAction = (
     <Button
@@ -143,12 +151,28 @@ export function DevicesGroup(props: DevicesGroupProps): React.JSX.Element {
   const onApprove = async (device: DevicePublic): Promise<void> => {
     const code = (pendingApprovalCodes[device.id] ?? manualCodes[device.id] ?? '').trim()
     if (code.length !== 6) return
-    await approve(device.id, code, device.access)
+    // A change request (H2) asks for full control; a new device keeps the
+    // access it was paired with.
+    const access: DeviceAccess =
+      deviceDisplayState(device) === 'approved' ? 'full-control' : device.access
+    const ok = await approve(device.id, code, access)
+    if (!ok) return
+    setManualCodes((prev) => {
+      if (!(device.id in prev)) return prev
+      const next = { ...prev }
+      delete next[device.id]
+      return next
+    })
   }
 
   const lower = splitQuestion(REMOTE_ACCESS_COPY['devices.lower.confirm'])
   const remove = splitQuestion(
-    fillCopy('devices.remove.confirm', { device: removeTarget?.name ?? '' })
+    fillCopy(
+      removeTarget !== null && removeTarget.id === currentDeviceId
+        ? 'devices.remove.confirmSelf'
+        : 'devices.remove.confirm',
+      { device: removeTarget?.name ?? '' }
+    )
   )
   const dialogError = (target: DevicePublic | null): React.ReactNode =>
     target && actionError?.deviceId === target.id ? (
@@ -216,11 +240,12 @@ export function DevicesGroup(props: DevicesGroupProps): React.JSX.Element {
             )}
           </div>
 
-          {pending.map((device) => {
+          {requests.map((device) => {
             const liveCode = pendingApprovalCodes[device.id] ?? null
             const manual = manualCodes[device.id] ?? ''
             const code = (liveCode ?? manual).trim()
             const busy = busyDeviceIds.has(device.id)
+            const changeRequest = deviceDisplayState(device) === 'approved'
             return (
               <div
                 key={device.id}
@@ -264,7 +289,11 @@ export function DevicesGroup(props: DevicesGroupProps): React.JSX.Element {
                         const digits = event.target.value.replace(/\D/g, '').slice(0, 6)
                         setManualCodes((prev) => ({ ...prev, [device.id]: digits }))
                       }}
-                      aria-label={`Approval code for ${device.name}`}
+                      aria-label={
+                        changeRequest
+                          ? formatChangesCodeLabel(device.name)
+                          : `Approval code for ${device.name}`
+                      }
                       placeholder="6-digit code"
                       className="mt-1 h-7 w-32 font-mono text-xs tabular-nums"
                     />
@@ -280,6 +309,7 @@ export function DevicesGroup(props: DevicesGroupProps): React.JSX.Element {
                     type="button"
                     variant="secondary"
                     size="xs"
+                    className="pointer-coarse:min-h-11"
                     disabled={busy || code.length !== 6}
                     onClick={() => void onApprove(device)}
                   >
@@ -289,6 +319,7 @@ export function DevicesGroup(props: DevicesGroupProps): React.JSX.Element {
                     type="button"
                     variant="ghost"
                     size="xs"
+                    className="pointer-coarse:min-h-11"
                     disabled={busy}
                     onClick={() => void reject(device.id)}
                   >
@@ -346,11 +377,14 @@ export function DevicesGroup(props: DevicesGroupProps): React.JSX.Element {
                     <p className="mt-0.5 text-xs leading-4 text-muted-foreground">
                       {deviceMetaLine(device, props.login)}
                     </p>
-                    {actionError?.deviceId === device.id && !lowerTarget && !removeTarget && (
-                      <p role="alert" className="mt-1 text-xs text-destructive">
-                        {actionError.message}
-                      </p>
-                    )}
+                    {actionError?.deviceId === device.id &&
+                      !lowerTarget &&
+                      !removeTarget &&
+                      device.changesRequested !== true && (
+                        <p role="alert" className="mt-1 text-xs text-destructive">
+                          {actionError.message}
+                        </p>
+                      )}
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
                     {legacy ? (
@@ -420,7 +454,10 @@ export function DevicesGroup(props: DevicesGroupProps): React.JSX.Element {
             if (ok) setRemoveTarget((t) => (t?.id === id ? null : t))
           })
         }}
-        onCancel={() => setRemoveTarget(null)}
+        onCancel={() => {
+          if (removeTarget && busyDeviceIds.has(removeTarget.id)) return
+          setRemoveTarget(null)
+        }}
       >
         {dialogError(removeTarget)}
       </ConfirmDialog>
@@ -440,7 +477,10 @@ export function DevicesGroup(props: DevicesGroupProps): React.JSX.Element {
             if (ok) setLowerTarget((t) => (t?.id === id ? null : t))
           })
         }}
-        onCancel={() => setLowerTarget(null)}
+        onCancel={() => {
+          if (lowerTarget && busyDeviceIds.has(lowerTarget.id)) return
+          setLowerTarget(null)
+        }}
       >
         {dialogError(lowerTarget)}
       </ConfirmDialog>

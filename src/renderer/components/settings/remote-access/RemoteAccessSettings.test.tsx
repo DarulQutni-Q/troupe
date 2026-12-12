@@ -71,9 +71,16 @@ vi.mock('../SettingsLayout', () => ({
 }))
 // Devices has its own test; here it only needs its anchors and the host switch.
 vi.mock('./DevicesGroup', () => ({
-  DevicesGroup: (props: { hostWrites: boolean | null; onWritesChange: (v: boolean) => void }) => (
+  DevicesGroup: (props: {
+    hostWrites: boolean | null
+    onWritesChange: (v: boolean) => void
+    onAddDevice: () => void
+  }) => (
     <section aria-label="Devices">
       <div id="remote-access-devices" />
+      <button type="button" onClick={props.onAddDevice}>
+        Add a device
+      </button>
       <div id="remote-access-device-writes">
         <button
           type="button"
@@ -306,17 +313,33 @@ describe('Remote access page', () => {
     )
   })
 
-  it('Add a device: Pair without GitHub is disabled under end-to-end encrypted only, with a reason', () => {
+  it('Add a device: Pair without GitHub works through the relay under end-to-end encrypted only (H3)', () => {
     signedInLinked({ e2eeOnly: true })
     render(<RemoteAccessSettings />)
     fireEvent.click(screen.getByRole('button', { name: 'Open on another device' }))
     const dialog = screen.getByRole('dialog', { name: 'Add a device' })
+    expect(within(dialog).getByRole('radio', { name: /Pair without GitHub/ })).toBeEnabled()
+  })
+
+  it('Add a device: Pair without GitHub waits for Troupe Connect under end-to-end encrypted only, with a reason', () => {
+    signedInLinked({ e2eeOnly: true, relayConnected: false })
+    render(<RemoteAccessSettings />)
+    fireEvent.click(screen.getByRole('button', { name: 'Add a device' }))
+    const dialog = screen.getByRole('dialog', { name: 'Add a device' })
     expect(within(dialog).getByRole('radio', { name: /Pair without GitHub/ })).toBeDisabled()
     expect(
       within(dialog).getByText(
-        "Needs a web address or same Wi-Fi. Devices signed in with GitHub don't need this."
+        "Needs Troupe Connect online: End-to-end encrypted only pairs through it. Devices signed in with GitHub don't need this."
       )
     ).toBeInTheDocument()
+  })
+
+  it('Add a device: a view-only browser cannot pair another device', () => {
+    signedInLinked()
+    render(<RemoteAccessSettings transport={{ getAuthenticatedDeviceAccess: () => 'view-only' }} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open on another device' }))
+    const dialog = screen.getByRole('dialog', { name: 'Add a device' })
+    expect(within(dialog).getByRole('radio', { name: /Pair without GitHub/ })).toBeDisabled()
   })
 
   it('computer limit: the card says it is not linked and the switch is off and disabled', () => {

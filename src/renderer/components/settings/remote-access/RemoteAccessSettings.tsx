@@ -7,7 +7,7 @@ import { useHostRemoteWrites, useSetHostRemoteWrites } from '@/hooks/use-host-re
 import { useServerAdmitsRemoteWrites } from '@/hooks/use-server-admits-remote-writes'
 import { useServerRemotePolicy } from '@/hooks/use-server-remote-policy'
 import { useTunnelAddress } from '@/hooks/use-tunnel-address'
-import type { AcpTransport } from '@/lib/acp-transport'
+import { type AcpTransport, getAcpTransport } from '@/lib/acp-transport'
 import { switchHost } from '@/lib/host-context'
 import { logFrontendError } from '@/lib/log-api'
 import { remoteServerApi } from '@/lib/tauri-remote-api'
@@ -230,14 +230,22 @@ export function RemoteAccessSettings({
     }
   }
 
-  // Spec section 4: why "Pair without GitHub" is off, and what fixes it.
+  // Spec section 4: why "Pair without GitHub" is off, and what fixes it. A
+  // browser that is itself a view-only device can't create pairing codes; a
+  // host-local owner (no device credential) and full-control devices can.
+  const ownAccess = isDesktop
+    ? null
+    : ((transport ?? getAcpTransport()).getAuthenticatedDeviceAccess?.() ?? null)
   const canPair = isDesktop
     ? remotePolicy !== 'off' && remotePolicy !== 'unresolved'
-    : remotePolicy === 'unrestricted' && admitsWrites
-  const hasPairingRoute = isDesktop ? Boolean(remoteStatus?.running) : true
+    : remotePolicy === 'unrestricted' && admitsWrites && ownAccess !== 'view-only'
+  // H3 (#2844): a linked host with its relay up pairs through Troupe Connect,
+  // and a relay-only host pairs through it alone (`pick_pairing_route`).
+  const relayPairing = linked && relayConnected
+  const hasPairingRoute = relayPairing || (isDesktop ? Boolean(remoteStatus?.running) : true)
   let pairBlock: PairBlock | null = null
   if (!canPair) pairBlock = { reason: DEVICE_TRUST_COPY.pairingNotAllowed }
-  else if (e2eeOnly && !webUrl)
+  else if (e2eeOnly && !relayPairing)
     pairBlock = {
       reason: REMOTE_ACCESS_COPY['conflict.e2eePair'],
       focusAnchor: REMOTE_ACCESS_ANCHORS.e2eeOnly

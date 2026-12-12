@@ -58,6 +58,19 @@ const LEGACY: DevicePublic = {
   origin: 'compat',
   compat: true
 }
+/** An own-account Connect device that viewed at once and asks to make changes (H2). */
+const CONNECT_VIEWER: DevicePublic = {
+  id: 'dev-connect-1',
+  name: 'Pixel 9',
+  platform: 'Android',
+  firstSeen: NOW - 60_000,
+  lastSeen: NOW - 10_000,
+  access: 'view-only',
+  approval: 'approved',
+  revoked: false,
+  origin: 'connect',
+  changesRequested: true
+}
 const REVOKED: DevicePublic = { ...TABLET, id: 'dev-revoked', name: 'Old Browser', revoked: true }
 
 type Fn<T extends (...args: never[]) => unknown> = ReturnType<typeof vi.fn<T>>
@@ -251,6 +264,81 @@ describe('Remote access > Devices', () => {
     expect(approve).toBeEnabled()
     fireEvent.click(within(req).getByRole('button', { name: 'Deny' }))
     await waitFor(() => expect(transport.rejectDevice).toHaveBeenCalledWith(PENDING_PHONE.id))
+  })
+
+  it('shows a Connect device asking to make changes with its code; Approve grants full control (H2)', async () => {
+    recordPendingApprovalCode(CONNECT_VIEWER.id, '482913')
+    const transport = fakeTransport([TABLET, CONNECT_VIEWER])
+    renderGroup(transport)
+    const req = await screen.findByTestId(`device-request-${CONNECT_VIEWER.id}`)
+    expect(within(req).getByText('Pixel 9 wants to make changes')).toBeInTheDocument()
+    expect(req).toHaveTextContent('Check that Pixel 9 shows 482 913.')
+    // The device keeps its normal view-only row meanwhile.
+    const row = screen.getByTestId(`device-row-${CONNECT_VIEWER.id}`)
+    expect(
+      within(accessGroup(row, 'Pixel 9')).getByRole('radio', { name: 'View only' })
+    ).toBeChecked()
+    fireEvent.click(within(req).getByRole('button', { name: 'Approve' }))
+    await waitFor(() =>
+      expect(transport.approveDevice).toHaveBeenCalledWith(
+        CONNECT_VIEWER.id,
+        '482913',
+        'full-control'
+      )
+    )
+  })
+
+  it('asks for the code shown on the device when this computer missed the request', async () => {
+    const transport = fakeTransport([CONNECT_VIEWER])
+    renderGroup(transport)
+    const req = await screen.findByTestId(`device-request-${CONNECT_VIEWER.id}`)
+    const approve = within(req).getByRole('button', { name: 'Approve' })
+    expect(approve).toBeDisabled()
+    fireEvent.change(within(req).getByLabelText('Code shown on Pixel 9'), {
+      target: { value: '48 29 13' }
+    })
+    expect(approve).toBeEnabled()
+    fireEvent.click(approve)
+    await waitFor(() =>
+      expect(transport.approveDevice).toHaveBeenCalledWith(
+        CONNECT_VIEWER.id,
+        '482913',
+        'full-control'
+      )
+    )
+  })
+
+  it('Deny declines a request to make changes through devices.reject', async () => {
+    recordPendingApprovalCode(CONNECT_VIEWER.id, '482913')
+    const transport = fakeTransport([CONNECT_VIEWER])
+    renderGroup(transport)
+    const req = await screen.findByTestId(`device-request-${CONNECT_VIEWER.id}`)
+    fireEvent.click(within(req).getByRole('button', { name: 'Deny' }))
+    await waitFor(() => expect(transport.rejectDevice).toHaveBeenCalledWith(CONNECT_VIEWER.id))
+    expect(transport.approveDevice).not.toHaveBeenCalled()
+  })
+
+  it('shows no request row for a view-only device that is not asking', async () => {
+    renderGroup(fakeTransport([TABLET]))
+    await screen.findByTestId(`device-row-${TABLET.id}`)
+    expect(screen.queryByTestId(`device-request-${TABLET.id}`)).toBeNull()
+  })
+
+  it('warns before This device removes itself', async () => {
+    const transport = fakeTransport([LAPTOP], LAPTOP.id)
+    renderGroup(transport)
+    const row = await screen.findByTestId(`device-row-${LAPTOP.id}`)
+    fireEvent.pointerDown(within(row).getByRole('button', { name: 'More for MacBook Air' }), {
+      button: 0,
+      ctrlKey: false
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove' }))
+    const dialog = screen.getByRole('alertdialog')
+    expect(
+      within(dialog).getByText(
+        'This is the device you are using. It disconnects now and needs to sign in or pair again from another device.'
+      )
+    ).toBeInTheDocument()
   })
 
   it('hides revoked devices and counts the rest in the group meta', async () => {
