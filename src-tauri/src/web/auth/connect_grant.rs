@@ -808,9 +808,12 @@ impl RemoteAuth {
             // An open request to make changes keeps the code the owner may be
             // comparing (see `change_requests`); a pending enrollment, or a
             // request whose code this host no longer holds, gets a new one.
-            let mut memos = self.change_requests.lock();
             let kept = if existing.changes_requested() {
-                memos.reusable_code(&existing.id, existing.approval_code_hash.as_deref(), now)
+                self.change_requests.lock().reusable_code(
+                    &existing.id,
+                    existing.approval_code_hash.as_deref(),
+                    now,
+                )
             } else {
                 None
             };
@@ -820,16 +823,19 @@ impl RemoteAuth {
             } else if existing.awaits_owner() {
                 let code = random_approval_code()?;
                 existing.approval_code_hash = Some(approval_code_hash(&code));
-                if existing.changes_requested() {
-                    memos.record_issued(&existing.id, &code, now);
-                }
                 Some(code)
             } else {
                 None
             };
-            drop(memos);
             let updated = existing.clone();
             commit_registry(&self.storage_dir, &mut registry, next)?;
+            // Remember the code only once it is on disk, so a failed commit
+            // never leaves a memo for a hash the registry does not hold.
+            if let (true, true, Some(code)) =
+                (fresh_code, updated.changes_requested(), approval_code.as_deref())
+            {
+                self.change_requests.lock().record_issued(&updated.id, code, now);
+            }
             let cred_plain = credential.expose().to_string();
             cache.insert(
                 cache_key,

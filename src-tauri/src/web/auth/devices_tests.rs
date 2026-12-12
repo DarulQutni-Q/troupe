@@ -333,6 +333,40 @@ fn watchdog_close_picks_revoked_reconnect_or_none_for_a_signed_socket() {
     );
 }
 
+#[test]
+fn wake_close_reconnects_a_socket_that_already_holds_the_new_access() {
+    let (_dir, auth) = auth_with(vec![
+        device("device-approved", Access::FullControl, Approval::Approved, None),
+        device("device-gone", Access::FullControl, Approval::Approved, None),
+    ]);
+    // A socket that authenticated with full control after the approval but
+    // before the access-change wake reconnects; it was not revoked.
+    let fresh = DevicePrincipal::Device {
+        device_id: "device-approved".into(),
+        access: Access::FullControl,
+        approval: Approval::Approved,
+    };
+    assert_eq!(
+        device_wake_close(Some(&auth), Some(&fresh)),
+        (DEVICE_ACCESS_CHANGED_CLOSE_CODE, DEVICE_ACCESS_CHANGED_REASON),
+    );
+    auth.revoke("device-gone").unwrap();
+    let gone = DevicePrincipal::Device {
+        device_id: "device-gone".into(),
+        access: Access::FullControl,
+        approval: Approval::Approved,
+    };
+    assert_eq!(
+        device_wake_close(Some(&auth), Some(&gone)),
+        (4001, crate::web::auth::principal::DEVICE_REVOKED_CODE),
+    );
+    let legacy = DevicePrincipal::Legacy { device_id: "device-approved".into() };
+    assert_eq!(
+        device_wake_close(Some(&auth), Some(&legacy)),
+        (4001, crate::web::auth::principal::DEVICE_REVOKED_CODE),
+    );
+}
+
 fn connect_viewer(id: &str, code: Option<&str>) -> Device {
     Device {
         origin: DeviceOrigin::Connect,

@@ -421,15 +421,23 @@ pub(crate) fn principal_access_changed(
 }
 
 /// The close frame for a signed socket woken by its device cancellation
-/// token. An access change wakes the token too, so a socket whose device is
-/// still approved with a different access reconnects with 1012
-/// `DEVICE_ACCESS_CHANGED`; every other wake (revocation) keeps the 4001
-/// revoked close.
+/// token. Only a device that may no longer stay (revoked, rejected, or
+/// pending again after approval) gets the 4001 revoked close; a device that is
+/// still allowed reconnects with 1012 `DEVICE_ACCESS_CHANGED`. Deciding from
+/// the live state, not from whether the access differs, keeps a socket that
+/// authenticated with the new access just before an access-change wake from
+/// being told it was revoked.
 pub(crate) fn device_wake_close(
     auth: Option<&RemoteAuth>,
     principal: Option<&DevicePrincipal>,
 ) -> (u16, &'static str) {
-    if principal_access_changed(auth, principal) {
+    let still_allowed = principal
+        .and_then(DevicePrincipal::signed_device)
+        .zip(auth)
+        .is_some_and(|((device_id, _, approval), auth)| {
+            !super::principal::device_socket_must_close(auth.live_state(device_id), approval)
+        });
+    if still_allowed {
         (DEVICE_ACCESS_CHANGED_CLOSE_CODE, DEVICE_ACCESS_CHANGED_REASON)
     } else {
         (4001, super::principal::DEVICE_REVOKED_CODE)
