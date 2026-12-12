@@ -105,6 +105,7 @@ export function DeviceChangeRequests({
                   type="button"
                   size="xs"
                   variant="secondary"
+                  className="pointer-coarse:min-h-11"
                   disabled={busy || code.length !== 6}
                   onClick={() => {
                     void onApprove(device.id, code).then((ok) => {
@@ -124,6 +125,7 @@ export function DeviceChangeRequests({
                   type="button"
                   size="xs"
                   variant="ghost"
+                  className="pointer-coarse:min-h-11"
                   disabled={busy}
                   onClick={() => onDeny(device.id)}
                 >

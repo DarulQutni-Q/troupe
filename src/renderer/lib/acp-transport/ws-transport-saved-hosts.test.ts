@@ -14,6 +14,7 @@ vi.mock('@/lib/web-auth-gate', () => ({
   flagWebAuthUnauthorized: vi.fn(),
   getWebAuthGateState: () => ({ status: 'ok', submitting: false })
 }))
+vi.mock('../device-changes-request', () => ({ noteDeviceAuthenticated: vi.fn() }))
 vi.mock('@/lib/web-protocol-reload', () => ({
   handleProtocolVersionMismatch: vi.fn(),
   clearProtocolMismatchLatch: vi.fn()
@@ -28,6 +29,7 @@ import {
   setActiveHostId
 } from '../host-context'
 import { handlePushDeepLink, parsePushDeepLinkFromSearch } from '../push-deep-link'
+import { noteDeviceAuthenticated } from '../device-changes-request'
 import { flagDeviceWaiting } from '../web-auth-gate'
 import { AcpTransportError } from './types'
 
@@ -365,6 +367,56 @@ describe('WsAcpTransport saved-host routes', () => {
     expect(transport.getAuthenticatedDeviceId()).toBe('device-1')
 
     transport.dispose()
+  })
+
+  it('hands the change-request fields and host name of an adopted route to the device store', async () => {
+    const host = new FakeHost()
+    host.hostId = 'hostB'
+    host.approval = 'approved'
+    const savedHost: SavedHost = {
+      id: 'hostB',
+      displayName: 'Host One',
+      publicSpki: 'spki-1',
+      routes: [route('http://192.168.1.20:8080', 'lan')],
+      archived: false
+    }
+    const probe: RouteProbe<WebSocket> = async (candidate) => ({
+      hostId: 'hostB',
+      connection: new ProbeSocket(host, candidate.url) as unknown as WebSocket,
+      historyMode: 'live_only',
+      rawAuthReply: {
+        host: { id: 'hostB', displayName: 'Studio Mac' },
+        device: { id: 'device-1', access: 'view-only', approval: 'approved' },
+        canRequestChanges: true,
+        changesRequested: false
+      }
+    })
+    const transport = new WsAcpTransport({
+      url: 'ws://origin.test/ws',
+      WebSocketImpl: ProbeSocket as unknown as typeof WebSocket,
+      savedHost,
+      routeProbe: probe
+    })
+    // A restored credential: the only case that announces the device.
+    ;(transport as unknown as { deviceAuth: { record: unknown } }).deviceAuth.record = {
+      deviceId: 'device-1',
+      credential: 'cred-1'
+    }
+    try {
+      await transport.connect()
+      expect(noteDeviceAuthenticated).toHaveBeenCalledWith(
+        expect.objectContaining({
+          hostId: 'hostB',
+          host: { id: 'hostB', displayName: 'Studio Mac' },
+          canRequestChanges: true,
+          changesRequested: false
+        }),
+        expect.any(Function)
+      )
+    } finally {
+      transport.dispose()
+      setActiveHostId('local')
+    }
   })
 
   it('reconnects after a slow approval instead of counting the wait as host downtime', async () => {

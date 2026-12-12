@@ -490,6 +490,9 @@ pub(crate) fn reject_device(
             .map(public_device)
             .ok_or(error(DEVICE_NOT_FOUND_CODE, DEVICE_NOT_FOUND_MESSAGE))?;
         drop(registry);
+        // A view-only requester gets no device-list events, so wake its
+        // sockets: they reconnect (1012) and learn the request is closed.
+        auth.cancel_device_sockets_except(device_id, None);
         log::info!("Remote device request to make changes declined; it stays view-only");
         return Ok(RejectOutcome::ChangesDeclined(public));
     }
