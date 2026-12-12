@@ -256,11 +256,17 @@ pub(crate) async fn control_devices_reject(
         Err(response) => return *response,
     };
     match reject_device(&auth, &body.device_id) {
-        Ok(()) => Json(ipc_ok(ServerDeviceRejectedReply {
-            device_id: body.device_id,
-            rejected: true,
-        }))
-        .into_response(),
+        Ok(outcome) => {
+            if let crate::web::auth::devices::RejectOutcome::ChangesDeclined(device) = &outcome {
+                // Declining a request to make changes keeps the device view-only.
+                emit_device_access_changed(&auth, device);
+            }
+            Json(ipc_ok(ServerDeviceRejectedReply {
+                device_id: body.device_id,
+                rejected: true,
+            }))
+            .into_response()
+        }
         Err(error) => management_refusal(error),
     }
 }

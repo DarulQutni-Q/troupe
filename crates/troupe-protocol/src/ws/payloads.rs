@@ -656,6 +656,12 @@ pub struct DevicePublic {
     pub compat: bool,
     #[serde(default, skip_serializing_if = "bool_is_false")]
     pub requires_token_rotation: bool,
+    /// An approved view-only device that signed in through Troupe Connect and
+    /// asks to make changes. The owner approves it with `devices.approve` and
+    /// the six-digit code shown on the device, or declines it with
+    /// `devices.reject`, which keeps the device view-only.
+    #[serde(default, skip_serializing_if = "bool_is_false")]
+    pub changes_requested: bool,
 }
 
 /// `device.paired` event payload. The six-digit approval code is for human
@@ -724,6 +730,33 @@ pub struct DevicesSetAccessPayload {
     pub access: DeviceAccess,
 }
 
+/// `devices.request_changes` request payload: no fields. An approved view-only
+/// device that signed in through Troupe Connect asks the owner to let it make
+/// changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DevicesRequestChangesPayload {}
+
+/// `devices.request_changes` reply payload. `approval_code` is the six-digit
+/// human comparison code the device shows. Asking again while the request is
+/// open returns the same code (for up to ten minutes); it is not an
+/// authentication secret.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DevicesRequestChangesReply {
+    pub device_id: String,
+    pub approval_code: String,
+}
+
+impl std::fmt::Debug for DevicesRequestChangesReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DevicesRequestChangesReply")
+            .field("device_id", &self.device_id)
+            .field("approval_code", &"<redacted>")
+            .finish()
+    }
+}
+
 /// `devices.reject` request payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -773,9 +806,22 @@ pub struct DeviceAuthenticateReply {
     /// pairing-code redemption (including its same-key lost-reply recovery).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential: Option<String>,
-    /// The six-digit human comparison code when enrollment is pending approval.
+    /// The six-digit human comparison code when enrollment is pending approval,
+    /// or, with `changes_requested`, when an approved view-only device waits for
+    /// the owner to let it make changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_code: Option<String>,
+    /// This device is approved view-only and its request to make changes is
+    /// waiting for the owner. The reply that created or renewed the request
+    /// carries its code in `approval_code`; a later sign-in without a code
+    /// gets the open request's code from `devices.request_changes`.
+    #[serde(default, skip_serializing_if = "bool_is_false")]
+    pub changes_requested: bool,
+    /// This device is approved view-only, signed in through Troupe Connect and
+    /// has no open request: it may ask to make changes with
+    /// `devices.request_changes` (clients offer "Make changes").
+    #[serde(default, skip_serializing_if = "bool_is_false")]
+    pub can_request_changes: bool,
 }
 
 impl std::fmt::Debug for DeviceAuthenticateReply {
@@ -790,6 +836,8 @@ impl std::fmt::Debug for DeviceAuthenticateReply {
             .field("protocol_version", &self.protocol_version)
             .field("credential", &self.credential.as_ref().map(|_| "<redacted>"))
             .field("approval_code", &self.approval_code.as_ref().map(|_| "<redacted>"))
+            .field("changes_requested", &self.changes_requested)
+            .field("can_request_changes", &self.can_request_changes)
             .finish()
     }
 }
