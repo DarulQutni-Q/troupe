@@ -302,6 +302,21 @@ describe('Remote access > Devices', () => {
     ).toBeDisabled()
   })
 
+  it('a browser without host proof sees the switch disabled with the reason (#2842)', async () => {
+    renderGroup(fakeTransport([TABLET]), {
+      writesUnavailable:
+        'Change this from Troupe on the host computer. Only Troupe running there can change it.'
+    })
+    expect(
+      await screen.findByRole('switch', { name: 'Let my devices make changes' })
+    ).toBeDisabled()
+    expect(
+      screen.getByText(
+        'Change this from Troupe on the host computer. Only Troupe running there can change it.'
+      )
+    ).toBeInTheDocument()
+  })
+
   it('administrator off: the whole section is one notice', () => {
     renderGroup(fakeTransport([TABLET]), { remotePolicy: 'off' })
     expect(screen.getByText('Your administrator turned off remote access.')).toBeInTheDocument()

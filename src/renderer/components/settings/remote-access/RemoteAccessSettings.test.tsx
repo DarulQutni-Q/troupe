@@ -40,7 +40,12 @@ vi.mock('@/hooks/use-server-admits-remote-writes', () => ({
 }))
 vi.mock('@/hooks/use-host-remote-writes', () => ({
   useHostRemoteWrites: () => hostWritesRef.current,
-  useSetHostRemoteWrites: () => ({ saving: false, error: null, setAllowWrites: setWritesMock })
+  useSetHostRemoteWrites: () => ({
+    saving: false,
+    error: null,
+    unavailableReason: null,
+    setAllowWrites: setWritesMock
+  })
 }))
 vi.mock('@/hooks/use-tunnel-address', () => ({
   useTunnelAddress: () => ({ ...tunnelRef.current, save: vi.fn(), retry: vi.fn() })

@@ -34,6 +34,8 @@ export interface DevicesGroupProps {
   hostWrites: boolean | null
   writesSaving: boolean
   writesError: string | null
+  /** Why this client can't change the host switch (a browser without host proof). */
+  writesUnavailable?: string | null
   onWritesChange: (allow: boolean) => void
   /** The Connect login, for "Signed in as @{login}". */
   login: string | null
@@ -188,6 +190,7 @@ export function DevicesGroup(props: DevicesGroupProps): React.JSX.Element {
                 checked={writesOn}
                 disabled={
                   adminViewOnly ||
+                  Boolean(props.writesUnavailable) ||
                   props.remotePolicy === 'unresolved' ||
                   props.hostWrites === null ||
                   props.writesSaving
@@ -195,15 +198,20 @@ export function DevicesGroup(props: DevicesGroupProps): React.JSX.Element {
                 onCheckedChange={props.onWritesChange}
               />
             </SettingsRow>
-            {(adminViewOnly || props.hostWrites === false) && (
-              <div className="-mt-2 px-4 pb-3">
-                <ConflictReason
-                  reason={
-                    adminViewOnly
-                      ? REMOTE_ACCESS_COPY['devices.writes.adminViewOnly']
-                      : REMOTE_ACCESS_COPY['devices.writes.offCaption']
-                  }
-                />
+            {(adminViewOnly || props.hostWrites === false || props.writesUnavailable) && (
+              <div className="-mt-2 flex flex-col px-4 pb-3">
+                {(adminViewOnly || props.hostWrites === false) && (
+                  <ConflictReason
+                    reason={
+                      adminViewOnly
+                        ? REMOTE_ACCESS_COPY['devices.writes.adminViewOnly']
+                        : REMOTE_ACCESS_COPY['devices.writes.offCaption']
+                    }
+                  />
+                )}
+                {props.writesUnavailable && !adminViewOnly && (
+                  <ConflictReason reason={props.writesUnavailable} />
+                )}
               </div>
             )}
           </div>

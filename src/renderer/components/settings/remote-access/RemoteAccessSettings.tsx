@@ -340,6 +340,7 @@ export function RemoteAccessSettings({
         hostWrites={hostWrites}
         writesSaving={writes.saving}
         writesError={writes.error}
+        writesUnavailable={writes.unavailableReason}
         onWritesChange={(allow) => void writes.setAllowWrites(allow)}
         login={login}
         onAddDevice={() => setAddOpen(true)}
