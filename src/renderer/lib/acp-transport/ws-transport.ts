@@ -1,9 +1,14 @@
+import { toast } from 'sonner'
 import { setActiveRemoteRoute } from '../active-remote-route'
 import {
   DEVICE_CHALLENGE_WAIT_MS,
   DeviceApprovalRefusal,
   DeviceAuth,
   deviceRefusalKind,
+  isPairingCodeRefusal,
+  isRouteRaceRefusal,
+  PAIRING_LINK_SPENT_DETAIL,
+  PAIRING_LINK_SPENT_TITLE,
   pollDeviceApproval,
   validDeviceChallenge
 } from '../device-auth'
@@ -2870,20 +2875,7 @@ export class WsAcpTransport implements AcpTransport {
       } catch (error) {
         const refusal = (error instanceof RouteRaceError ? error.failures : [error]).find(
           (failure): failure is AcpTransportError =>
-            failure instanceof AcpTransportError &&
-            [
-              'DEVICE_REVOKED',
-              'DEVICE_REJECTED',
-              'DEVICE_PENDING',
-              'AUTH_REVOKED',
-              'AUTH_NOT_APPROVED',
-              'AUTH_WRONG_KEY',
-              'AUTH_UNKNOWN_CREDENTIAL',
-              'AUTH_INVALID_SECRET',
-              WS_ERROR_CODES.UNAUTHORIZED,
-              WS_ERROR_CODES.PROTOCOL_VERSION_MISMATCH,
-              WS_ERROR_CODES.INVALID_CLIENT_IDENTITY
-            ].includes(failure.code)
+            failure instanceof AcpTransportError && isRouteRaceRefusal(failure.code)
         )
         if (refusal) {
           await recordDeviceRefusal(
@@ -2891,6 +2883,12 @@ export class WsAcpTransport implements AcpTransport {
             refusal.code,
             'WsAcpTransport.wireAdoptedSocket'
           )
+          if (isPairingCodeRefusal(refusal.code)) {
+            toast.error(PAIRING_LINK_SPENT_TITLE, {
+              id: 'pairing-link-spent',
+              description: PAIRING_LINK_SPENT_DETAIL
+            })
+          }
           const refusalKind = deviceRefusalKind(refusal.code)
           if (
             refusalKind === 'revoked' ||

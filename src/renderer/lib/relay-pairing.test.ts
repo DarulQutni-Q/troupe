@@ -204,6 +204,52 @@ describe('relay pairing links (#2840 H3)', () => {
     expect(puts).toHaveLength(1)
   })
 
+  it('creates a host once when two tabs open the link together (#2844 review)', async () => {
+    // One backend shared by two stores, each with its own mutation queue, as
+    // two tabs share one IndexedDB database.
+    const rows = new Map<string, unknown>()
+    const backend = {
+      async getAll() {
+        return [...rows.values()]
+      },
+      async put(host: { id: string }) {
+        rows.set(host.id, structuredClone(host))
+      },
+      async insertIfAbsent(host: { id: string }) {
+        const existing = rows.get(host.id)
+        if (existing) return structuredClone(existing)
+        rows.set(host.id, structuredClone(host))
+        return null
+      },
+      async delete(id: string) {
+        rows.delete(id)
+      },
+      async clear() {
+        rows.clear()
+      }
+    }
+    const tabA = createSavedHostStore(backend as never)
+    const tabB = createSavedHostStore(backend as never)
+    const identity = { id: 'host-relay', publicSpki: SPKI, generation: 1 }
+    const [a, b] = await Promise.all([
+      tabA.createHostWithManualRoute(
+        { ...identity, displayName: 'Tab A' },
+        'https://connect.usetroupe.dev',
+        'relay'
+      ),
+      tabB.createHostWithManualRoute(
+        { ...identity, displayName: 'Tab B' },
+        'https://connect.usetroupe.dev',
+        'relay'
+      )
+    ])
+    expect([a?.created, b?.created].filter(Boolean)).toHaveLength(1)
+    const winner = a?.created ? 'Tab A' : 'Tab B'
+    expect(a?.host.displayName).toBe(winner)
+    expect(b?.host.displayName).toBe(winner)
+    expect((rows.get('host-relay') as { displayName: string }).displayName).toBe(winner)
+  })
+
   it('does not save a key that fails the link fingerprint', async () => {
     _setInitialDevicePairingForTesting({ ...relayLink, fingerprint: 'AAAAAAAAAAAAAAAAAAAAAA' })
     await ensureRelayPairingHost('host-relay')

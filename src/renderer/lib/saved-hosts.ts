@@ -60,6 +60,13 @@ export interface SavedHostsBackend {
   put(host: SavedHost): Promise<void>
   delete(id: string): Promise<void>
   clear(): Promise<void>
+  /**
+   * Store `host` unless a record with its id exists, as one atomic step (one
+   * IndexedDB readwrite transaction), and return that existing record or
+   * `null` when `host` was stored. Backends without it fall back to a
+   * read-then-write that only one tab's mutation queue serializes.
+   */
+  insertIfAbsent?(host: SavedHost): Promise<unknown | null>
 }
 
 const ROUTE_KINDS = new Set<Route['kind']>(['lan', 'tailnet', 'tunnel', 'relay', 'custom'])
@@ -177,6 +184,12 @@ function memoryBackend(): SavedHostsBackend {
     async put(host) {
       hosts.set(host.id, clone(host))
     },
+    async insertIfAbsent(host) {
+      const existing = hosts.get(host.id)
+      if (existing) return clone(existing)
+      hosts.set(host.id, clone(host))
+      return null
+    },
     async delete(id) {
       hosts.delete(id)
     },
@@ -217,6 +230,21 @@ async function indexedBackend(): Promise<SavedHostsBackend> {
       const tx = await transaction('readwrite')
       tx.objectStore(SAVED_HOSTS_STORE_NAME).put(host)
       await transactionDone(tx)
+    },
+    async insertIfAbsent(host) {
+      // One readwrite transaction: IndexedDB runs overlapping readwrite
+      // transactions on a store one at a time, across tabs too, so two tabs
+      // cannot both see the id as absent and overwrite each other (#2844 review).
+      const tx = await transaction('readwrite')
+      const store = tx.objectStore(SAVED_HOSTS_STORE_NAME)
+      let existing: unknown = null
+      const read = store.get(host.id)
+      read.onsuccess = () => {
+        existing = read.result ?? null
+        if (existing === null) store.put(host)
+      }
+      await transactionDone(tx)
+      return existing
     },
     async delete(id) {
       const tx = await transaction('readwrite')
@@ -373,8 +401,6 @@ export class SavedHostsStore {
     const url = normalizeRouteUrl(rawUrl)
     if (!url) return null
     return this.mutate(async () => {
-      const existing = await this.readHost(identity.id, now)
-      if (existing) return { host: existing, created: false }
       const host: SavedHost = {
         id: identity.id,
         displayName: identity.displayName,
@@ -382,6 +408,16 @@ export class SavedHostsStore {
         routes: [{ url, kind, source: 'manual', firstSeenAt: now, lastSeenAt: now }],
         archived: false
       }
+      const backend = await this.backend
+      if (backend.insertIfAbsent) {
+        const existing = await backend.insertIfAbsent(host)
+        if (existing === null) return { host: clone(host), created: true }
+        if (isHost(existing)) return { host: clone(this.pruned(existing, now)), created: false }
+        // An unreadable record under this id is left alone, never overwritten.
+        throw new Error('SavedHostUnreadable')
+      }
+      const existing = await this.readHost(identity.id, now)
+      if (existing) return { host: existing, created: false }
       await this.saveHost(host)
       return { host: clone(host), created: true }
     })

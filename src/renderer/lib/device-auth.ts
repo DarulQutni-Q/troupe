@@ -1,3 +1,4 @@
+import { WS_ERROR_CODES } from '@shared/types/web-protocol.types'
 import { bumpAuthRecoveryGeneration } from './auth-recovery-generation'
 import {
   consumePairingFragment,
@@ -120,6 +121,9 @@ export function deviceRefusalKind(code: string): DeviceRefusalKind | null {
       return 'rejected'
     case 'AUTH_WRONG_KEY':
     case 'AUTH_UNKNOWN_CREDENTIAL':
+    case 'PAIRING_EXPIRED':
+    case 'PAIRING_INVALID':
+    case 'PAIRING_CONSUMED':
       return 're-pair'
     case 'DEVICE_PENDING':
       return 'pending'
@@ -127,6 +131,42 @@ export function deviceRefusalKind(code: string): DeviceRefusalKind | null {
       return null
   }
 }
+
+/**
+ * Host refusals of a pairing code itself (#2844 review): the link is spent and
+ * only a new one can pair. Same codes as Rune's `device_refusal_kind`.
+ */
+export const PAIRING_CODE_REFUSALS = ['PAIRING_EXPIRED', 'PAIRING_INVALID', 'PAIRING_CONSUMED']
+
+export function isPairingCodeRefusal(code: string): boolean {
+  return PAIRING_CODE_REFUSALS.includes(code)
+}
+
+const ROUTE_RACE_REFUSALS = [
+  'DEVICE_REVOKED',
+  'DEVICE_REJECTED',
+  'DEVICE_PENDING',
+  'AUTH_REVOKED',
+  'AUTH_NOT_APPROVED',
+  'AUTH_WRONG_KEY',
+  'AUTH_UNKNOWN_CREDENTIAL',
+  'AUTH_INVALID_SECRET',
+  ...PAIRING_CODE_REFUSALS,
+  WS_ERROR_CODES.UNAUTHORIZED,
+  WS_ERROR_CODES.PROTOCOL_VERSION_MISMATCH,
+  WS_ERROR_CODES.INVALID_CLIENT_IDENTITY
+]
+
+/**
+ * A route-race failure that is the host refusing this device (or its pairing
+ * code), not an unreachable route: the transport halts instead of retrying.
+ */
+export function isRouteRaceRefusal(code: string): boolean {
+  return ROUTE_RACE_REFUSALS.includes(code)
+}
+
+export const PAIRING_LINK_SPENT_TITLE = 'This pairing link no longer works'
+export const PAIRING_LINK_SPENT_DETAIL = 'Open a new pairing link from the other computer.'
 
 export class DeviceApprovalRefusal extends Error {
   constructor(readonly code: string) {

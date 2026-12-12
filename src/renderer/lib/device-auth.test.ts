@@ -1,6 +1,12 @@
 import { webcrypto } from 'node:crypto'
 import { beforeEach, expect, it, vi } from 'vitest'
-import { DeviceAuth, pollDeviceApproval } from './device-auth'
+import {
+  DeviceAuth,
+  deviceRefusalKind,
+  isPairingCodeRefusal,
+  isRouteRaceRefusal,
+  pollDeviceApproval
+} from './device-auth'
 import {
   clearDeviceCredential,
   loadDeviceCredential,
@@ -250,6 +256,27 @@ it('a signed-in owner holding a relay code enrolls with that code on the relay o
   } finally {
     vi.mocked(hasConnectSession).mockReturnValue(false)
     vi.mocked(requestConnectEnrollmentGrant).mockResolvedValue(null)
+    vi.stubGlobal('location', undefined)
+  }
+})
+
+it('treats a spent pairing code as a re-pair refusal that clears the link (#2844 review)', async () => {
+  for (const code of ['PAIRING_EXPIRED', 'PAIRING_INVALID', 'PAIRING_CONSUMED']) {
+    expect(deviceRefusalKind(code)).toBe('re-pair')
+    expect(isPairingCodeRefusal(code)).toBe(true)
+    expect(isRouteRaceRefusal(code)).toBe(true)
+  }
+  // Network failures stay on the retry path.
+  expect(isRouteRaceRefusal('NETWORK_ERROR')).toBe(false)
+  expect(isPairingCodeRefusal('AUTH_REVOKED')).toBe(false)
+
+  stubRelayPairingLink()
+  try {
+    const auth = new DeviceAuth()
+    expect(auth.hasRelayPairingFor('host-a')).toBe(true)
+    await auth.refused('PAIRING_EXPIRED')
+    expect(auth.hasRelayPairingFor('host-a')).toBe(false)
+  } finally {
     vi.stubGlobal('location', undefined)
   }
 })
