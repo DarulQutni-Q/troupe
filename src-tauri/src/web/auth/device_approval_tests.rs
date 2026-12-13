@@ -169,13 +169,15 @@ fn only_a_ceiling_capped_account_device_the_owner_never_decided_about_upgrades()
     );
     let mut paired = device("paired", Approval::Approved, Access::ViewOnly, None);
     paired.origin = DeviceOrigin::Paired;
-    let mut registry = DeviceRegistry::default();
-    registry.ceiling_capped_devices = [
-        "capped", "asking", "revoked", "rejected", "pending", "paired",
-    ]
-    .into_iter()
-    .map(String::from)
-    .collect();
+    let mut registry = DeviceRegistry {
+        ceiling_capped_devices: [
+            "capped", "asking", "revoked", "rejected", "pending", "paired",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect(),
+        ..DeviceRegistry::default()
+    };
 
     assert!(upgrades_to_full_access(
         &registry,
