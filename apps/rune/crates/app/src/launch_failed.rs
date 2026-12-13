@@ -1,0 +1,236 @@
+//! A launch that did not start its chat keeps the chat (`finalizeChatLaunch`'s catch) and Retry
+//! runs it again (`retryFailedLaunch`, `handleRetry`'s failed-launch branch): the placeholder
+//! stays in its tab with the prompt the user sent and a banner that says why, and Retry spawns
+//! the agent again from the recorded config, picks and first turn. The failure and the
+//! placeholder's fields are the model's (`model::acp::launch_failed`); the launch is this file's.
+
+use model::acp::Event;
+use model::acp::launch_failed::{FailedLaunch, RetryRecord};
+use model::acp::types::SessionStatus;
+use serde_json::{Value, json};
+use troupe_protocol::ws::WsError;
+use ui::composer::Send;
+
+use crate::State;
+use crate::composer::Host;
+use crate::launch::{Launch, LaunchWorktree, STILL_STARTING, spawn_config};
+use crate::new_chat::{QUICK, QuickView};
+
+/// What a retried launch says when it ended before the host answered either way.
+const NOT_STARTED: &str = "The chat did not start.";
+
+/// A launch's first prompt: the turn as sent and the blocks the bubble shows.
+fn first_prompt(send: &Send) -> (Vec<Value>, Vec<Value>) {
+    match send {
+        Send::Text { text } => {
+            let blocks = vec![json!({ "type": "text", "text": text })];
+            (blocks.clone(), blocks)
+        }
+        Send::Blocks { wire, display } => (wire.clone(), display.clone().unwrap_or_else(|| wire.clone())),
+    }
+}
+
+impl State {
+    /// Whether a launch that failed keeps its chat: the launcher's own Send, or a Retry of a
+    /// kept chat. A hand-off has its own flow, and an empty chat started again in its picked
+    /// place already is the chat the user stays in.
+    pub(crate) fn keeps_failed_launch(&self, launch: &Launch) -> bool {
+        launch.handoff.is_none()
+            && self.troupe_connect.intent_launch_seq.is_none()
+            && launch.replaces.as_ref().is_none_or(|old| self.is_retried_launch(old))
+    }
+
+    /// Whether `session_id` is a failed chat a Retry is starting again.
+    pub(crate) fn is_retried_launch(&self, session_id: &str) -> bool {
+        self.chat.acp.sessions.get(session_id).is_some_and(|session| {
+            session.status == SessionStatus::Initializing
+                && model::acp::launch_failed::launch_config_id(session).is_some()
+        })
+    }
+
+    /// The launch failed (`finalizeChatLaunch`'s catch): its chat stays with the prompt, the
+    /// launcher's draft goes into it, and the banner offers Retry.
+    pub(crate) fn keep_failed_launch(&mut self, launch: Launch, error: &WsError) {
+        let retried = launch.replaces.clone().filter(|old| self.is_retried_launch(old));
+        let source_project = self
+            .troupe_connect
+            .launch_source_project_id
+            .clone()
+            .unwrap_or_else(|| launch.project_id.clone());
+        let session_id = retried.clone().unwrap_or_else(|| format!("launch-{}", self.composer.launch_seq));
+        let (first_turn, display_blocks) = first_prompt(&launch.send);
+        // A retry keeps the picks and first turn its chat recorded; a first failure takes the
+        // launcher's picks now, as `finalizeChatLaunch` captures them at the call.
+        let pending = match retried {
+            Some(_) => None,
+            None => self.take_launcher_picks(&source_project, &launch.config_id),
+        };
+        let quick = launch.quick();
+        let failed = FailedLaunch {
+            session_id: session_id.clone(),
+            config_id: launch.config_id.clone(),
+            cwd: Some(launch.cwd.clone()).filter(|cwd| !cwd.is_empty()),
+            project_id: (!quick).then(|| launch.project_id.clone()),
+            quick,
+            worktree_path: launch.worktree.as_ref().map(|w| w.path.clone()).filter(|p| !p.is_empty()),
+            worktree_branch: launch.worktree.as_ref().map(|w| w.branch.clone()).filter(|b| !b.is_empty()),
+            display_blocks,
+            first_turn: Some(first_turn),
+            pending,
+            message: error.message.clone(),
+            code: Some(error.code.clone()).filter(|code| !code.is_empty()),
+        };
+        self.acp_step(Event::FailChatLaunch(failed));
+        self.troupe_connect_clear_pending_launch();
+        self.composer.launching = None;
+        self.composer.launch_chats = None;
+        if retried.is_some() {
+            self.composer.restart_shown.remove(&session_id);
+            self.chat.reader.dismissed_error.remove(&session_id);
+            log::warn!("[launch] the retry of {session_id} failed; the chat keeps its Retry");
+            return;
+        }
+        self.open_failed_launch_chat(&session_id, &launch, &source_project);
+    }
+
+    /// The failed chat opens where the launch's chat would have: its tab, or the quick chat
+    /// view. It holds the prompt now, so the launcher's draft is cleared.
+    fn open_failed_launch_chat(&mut self, session_id: &str, launch: &Launch, source_project: &str) {
+        log::warn!("[launch] chat {session_id} stays as a failed launch with Retry");
+        // Nothing is read from the host for it: the model made the chat.
+        self.chat.requested.insert(session_id.to_owned());
+        self.chat.loaded.insert(session_id.to_owned());
+        self.composer.namespaces.insert(session_id.to_owned(), format!("config:{}", launch.config_id));
+        let host = Host::Launcher(if launch.quick() { QUICK.to_owned() } else { source_project.to_owned() });
+        let draft = self.draft_mut(&host);
+        draft.edit.clear();
+        let sent = std::mem::take(&mut draft.attachments);
+        self.register_sent_temps(session_id, &sent);
+        if launch.quick() {
+            if self.new_chat.quick == Some(QuickView::Starting) {
+                self.new_chat.quick = Some(QuickView::Chat(session_id.to_owned()));
+            }
+            return;
+        }
+        self.composer.launched.insert(
+            session_id.to_owned(),
+            crate::composer::Launched { project_id: launch.project_id.clone(), cwd: launch.cwd.clone() },
+        );
+        if self.workspace.project() != Some(launch.project_id.as_str()) {
+            self.select_project(&launch.project_id);
+        }
+        if self.workspace.project() == Some(launch.project_id.as_str()) {
+            self.workspace.step(model::workspace::Event::AddAgentChatTab(session_id.to_owned(), launch.pane.clone()));
+        } else {
+            log::warn!("[launch] {} is not on screen; the failed chat opens from the rail", launch.project_id);
+        }
+    }
+
+    /// A retried launch ended with no host verdict (called off, or its agent could not take the
+    /// prompt): the chat is failed again with `why`, so Retry is offered again.
+    pub(crate) fn restamp_retried_launch(&mut self, session_id: &str, why: Option<&str>) {
+        if self.is_retried_launch(session_id) {
+            self.acp_step(Event::RestampFailedLaunch(session_id.to_owned(), why.unwrap_or(NOT_STARTED).to_owned()));
+        }
+    }
+
+    /// Whether a failed chat offers Retry (`isFailedLaunch`): its launch failed and nothing runs.
+    pub(crate) fn can_retry_failed_launch(&self, session_id: &str) -> bool {
+        self.chat.acp.is_failed_launch(session_id) && self.chat.acp.sessions.get(session_id).is_some_and(|s| !s.turn_busy())
+    }
+
+    /// `retryFailedLaunch`: run the failed launch again from the recorded config, picks and first
+    /// turn. The chat keeps its tab and transcript; its banner goes while the agent starts.
+    pub(crate) fn retry_failed_launch(&mut self, session_id: &str) {
+        if self.composer.launching.is_some() {
+            // One launch at a time: say so instead of dropping the click.
+            log::info!("[launch] a Retry waits: another launch runs");
+            self.toasts.push(self.now, ui::overlay::ToastKind::Info, STILL_STARTING, Some("Retry once it opens."));
+            return;
+        }
+        let Some(record) = self.chat.acp.failed_launch_record(session_id) else {
+            log::warn!("[launch] no failed launch is recorded for {session_id}");
+            return;
+        };
+        let Some(config) = self.composer.agents.iter().find(|a| a.id == record.config_id).map(|a| spawn_config(&a.raw)) else {
+            self.toast_error("No agent to start", "Add an agent in Settings first.");
+            return;
+        };
+        let Some(send) = retry_send(&record) else {
+            log::warn!("[launch] the failed launch of {session_id} kept no prompt to send again");
+            self.toast_error("Could not retry", "There is no message to send again.");
+            return;
+        };
+        log::info!("[launch] retrying the failed launch of {session_id}");
+        self.acp_step(Event::RetryFailedLaunch(session_id.to_owned()));
+        self.chat.reader.dismissed_error.remove(session_id);
+        if let Some(picks) = record.pending.clone() {
+            // The chat's recorded picks apply to the new session once it opens, as an empty
+            // chat started again applies its on-screen ones.
+            self.composer.restart_shown.insert(session_id.to_owned(), picks);
+        }
+        let project_id = if record.quick { QUICK.to_owned() } else { record.project_id.clone().unwrap_or_default() };
+        let spawn = if record.quick { json!({ "config": config }) } else { json!({ "config": config, "projectId": project_id }) };
+        let worktree = record
+            .worktree_path
+            .clone()
+            .map(|path| LaunchWorktree { path, branch: record.worktree_branch.clone().unwrap_or_default() });
+        self.composer.launching = Some(Launch {
+            project_id,
+            config_id: record.config_id,
+            cwd: record.cwd.unwrap_or_default(),
+            send,
+            pane: None,
+            spawn,
+            worktree_progress: None,
+            worktree,
+            handoff: None,
+            replaces: Some(session_id.to_owned()),
+        });
+        self.composer.launch_seq += 1;
+        self.launch_spawn();
+    }
+
+    /// A retried launch's chat exists: it takes the failed chat's tab (or the quick chat view),
+    /// the failed chat goes, the recorded picks apply and the first turn is sent again.
+    pub(crate) fn launch_retried(&mut self, session_id: String, old: String, launch: Launch) {
+        log::info!("[launch] chat {session_id} replaces the failed launch {old}");
+        self.composer.namespaces.insert(session_id.clone(), format!("config:{}", launch.config_id));
+        if launch.quick() {
+            if self.new_chat.quick == Some(QuickView::Chat(old.clone())) {
+                self.new_chat.quick = Some(QuickView::Chat(session_id.clone()));
+            }
+        } else {
+            self.composer.launched.insert(
+                session_id.clone(),
+                crate::composer::Launched { project_id: launch.project_id.clone(), cwd: launch.cwd.clone() },
+            );
+            // Only a tab still open is remapped: the user may have closed it mid-retry, and the
+            // remap's no-pane fallback would add a tab nobody asked for.
+            if self.open_chat_tabs().contains(&old) {
+                self.workspace.step(model::workspace::Event::RemapAgentChatSession(old.clone(), session_id.clone(), None));
+            }
+        }
+        self.chat.loaded.remove(&old);
+        self.chat.requested.remove(&old);
+        self.acp_step(Event::DiscardLaunchPlaceholder(old.clone()));
+        self.composer.replaced.insert(old.clone(), session_id.clone());
+        if let Some(picks) = self.composer.restart_shown.remove(&old) {
+            match serde_json::from_value(picks) {
+                Ok(picks) => {
+                    let request = self.hold_launch(&session_id);
+                    self.acp_step(Event::ApplyPendingLauncherOptions(session_id.clone(), Some(picks), request));
+                }
+                Err(e) => log::warn!("[launch] unreadable recorded picks: {e}"),
+            }
+        }
+        self.send_launch(session_id, launch.send);
+    }
+}
+
+/// The send a Retry runs: the recorded first turn, shown as the chat's own bubble. Without a
+/// record the bubble itself is sent, as for an older index row.
+fn retry_send(record: &RetryRecord) -> Option<Send> {
+    let wire = record.first_turn.clone().filter(|blocks| !blocks.is_empty()).or_else(|| record.display.clone())?;
+    Some(Send::Blocks { wire, display: record.display.clone() })
+}
