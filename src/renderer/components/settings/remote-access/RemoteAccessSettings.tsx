@@ -32,7 +32,11 @@ import {
   REMOTE_ACCESS_PAGE_ID
 } from './remote-access-copy'
 import { StatusCard } from './StatusCard'
-import { openRemoteAccessSetup } from './setup-store'
+import {
+  openRemoteAccessSetup,
+  takeRemoteAccessPageIntent,
+  useRemoteAccessSetupStore
+} from './setup-store'
 import { ThisComputerGroup } from './ThisComputerGroup'
 import { useConflictFocus } from './use-conflict-focus'
 import { startRemoteAccessSignIn } from './use-remote-access-summary'
@@ -182,6 +186,18 @@ export function RemoteAccessSettings({
   useEffect(() => {
     if (visible) void initialize()
   }, [visible, initialize])
+
+  // An entry point outside the page (the tool-strip popover) asked for Add a
+  // device or a section; do it once the page is on screen.
+  const pageIntent = useRemoteAccessSetupStore((s) => s.pageIntent)
+  useEffect(() => {
+    if (!visible || !pageIntent) return
+    const intent = takeRemoteAccessPageIntent()
+    if (!intent) return
+    log('info', `page intent from outside the page: ${intent.kind}`)
+    if (intent.kind === 'add-device') setAddOpen(true)
+    else focus(intent.anchor)
+  }, [visible, pageIntent, focus])
 
   // D13: no Refresh button; re-read every 30 s while the page is on screen.
   useEffect(() => {

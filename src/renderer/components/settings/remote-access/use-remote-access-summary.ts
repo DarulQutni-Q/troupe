@@ -1,10 +1,12 @@
+import { withDesktopRemoteLock } from '@/hooks/use-host-remote-writes'
 import { useServerAdmitsRemoteWrites } from '@/hooks/use-server-admits-remote-writes'
 import { useServerRemotePolicy } from '@/hooks/use-server-remote-policy'
 import { logFrontendError } from '@/lib/log-api'
+import { remoteServerApi } from '@/lib/tauri-remote-api'
 import { isTauriContext, type ServerRemotePolicy } from '@/lib/tauri-runtime'
 import { buildGithubOAuthStartUrl } from '@/lib/troupe-connect/client'
 import { useTroupeConnectStore } from '@/lib/troupe-connect/store'
-import { useRemoteStatus } from '@/stores/remote-status-store'
+import { useRemoteStatus, useRemoteStatusStore } from '@/stores/remote-status-store'
 
 const DEFAULT_APP_URL = 'https://app.usetroupe.dev'
 const DEFAULT_DEV_LOGIN = 'gnoviawan'
@@ -114,4 +116,26 @@ export function startRemoteAccessSignIn(
       quotaExceeded: null
     })
   }
+}
+
+/**
+ * Desktop setup: start remote access when it is off, so the Troupe Connect
+ * relay (which runs with it) comes up and a phone can reach this computer.
+ * It starts with the saved web address and the write level setup chose; the
+ * host refuses it under an administrator "off" policy. Running: nothing.
+ */
+export function startDesktopRemoteForSetup(allowWrites: boolean): Promise<void> {
+  return withDesktopRemoteLock(async () => {
+    const store = useRemoteStatusStore.getState()
+    if (store.status?.running) return
+    void logFrontendError({
+      level: 'info',
+      source: 'RemoteAccessSetup',
+      message: `setup starts remote access (allowWrites=${allowWrites})`
+    })
+    const started = await remoteServerApi.start({ allowWrites })
+    if (!started.success) throw new Error(started.error)
+    store.setAllowWritesChoice(allowWrites)
+    store.setStatus(started.data)
+  })
 }

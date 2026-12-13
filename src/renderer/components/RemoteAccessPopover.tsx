@@ -13,7 +13,11 @@ import {
   statusCardLamp,
   statusCardState
 } from '@/components/settings/remote-access/StatusCard'
-import { openRemoteAccessSetup } from '@/components/settings/remote-access/setup-store'
+import {
+  openRemoteAccessSetup,
+  type RemoteAccessPageIntent,
+  requestRemoteAccessPageIntent
+} from '@/components/settings/remote-access/setup-store'
 import { useRemoteAccessSummary } from '@/components/settings/remote-access/use-remote-access-summary'
 import { ToolStrip } from '@/components/shell/tool-strip/ToolStrip'
 import { Button } from '@/components/ui/button'
@@ -113,9 +117,11 @@ export function RemoteAccessPopover(): React.JSX.Element {
   const adminViewOnly = summary.remotePolicy === 'view-only'
   const showWrites = state !== 'not-set-up' && state !== 'admin-off'
 
-  const openPage = (anchor?: string): void => {
+  const openPage = (intent?: RemoteAccessPageIntent): void => {
     setOpen(false)
-    log(`opens Remote access settings${anchor ? ` at ${anchor}` : ''}`)
+    log(`opens Remote access settings${intent ? ` (${intent.kind})` : ''}`)
+    // The page opens Add a device or focuses the section once it mounts.
+    if (intent) requestRemoteAccessPageIntent(intent)
     useSettingsModalStore.getState().openApp(REMOTE_ACCESS_PAGE_ID)
   }
 
@@ -129,7 +135,7 @@ export function RemoteAccessPopover(): React.JSX.Element {
     // Linked: the flow's last step shows the QR for app.usetroupe.dev/c/{hostId}.
     // A web address alone needs a paired device, which the page's Add a device sheet makes.
     if (summary.linked) openRemoteAccessSetup('popover', { startStep: 'open' })
-    else openPage(REMOTE_ACCESS_ANCHORS.addDevice)
+    else openPage({ kind: 'add-device' })
   }
 
   return (
@@ -176,7 +182,11 @@ export function RemoteAccessPopover(): React.JSX.Element {
               {state === 'limit' && (
                 <>
                   {' '}
-                  <InlineLink onClick={() => openPage(REMOTE_ACCESS_ANCHORS.computers)}>
+                  <InlineLink
+                    onClick={() =>
+                      openPage({ kind: 'focus', anchor: REMOTE_ACCESS_ANCHORS.computers })
+                    }
+                  >
                     {REMOTE_ACCESS_COPY['status.limit.link']}
                   </InlineLink>
                 </>

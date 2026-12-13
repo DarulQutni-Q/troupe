@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { hostKey } from '@/lib/host-context'
@@ -13,7 +13,7 @@ import type { FleetHostRecord } from '@/lib/troupe-connect/client'
 import { useTroupeConnectStore } from '@/lib/troupe-connect/store'
 import { useConnectionStatusStore, useShownConnectionStore } from '@/stores/connection-status-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
-import { HostSwitcher, type HostSwitcherProps } from '../HostSwitcher'
+import { HostSwitcher, type HostSwitcherProps, PICKER_FLEET_REFRESH_MS } from '../HostSwitcher'
 
 const { mockSwitchHost, mockRetryHostOffline, mockLog, mockOpenExternal } = vi.hoisted(() => ({
   mockSwitchHost: vi.fn(),
@@ -241,6 +241,34 @@ describe('HostSwitcher: one name, one status word (#2840 spec section 6)', () =>
     expect(within(items[0]).getByText('HOME')).toBeInTheDocument()
     expect(within(items[0]).getByText('This window')).toBeInTheDocument()
     expect(items[1]).toHaveAttribute('data-host-id', 'host-beta')
+  })
+
+  it('re-reads the fleet when it opens and every 30 s while open (#2859 review)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const refresh = vi.fn(async () => {})
+      const { hostsStore, chatCache } = await seedTwoHosts()
+      useTroupeConnectStore.setState({
+        refresh,
+        session: {
+          connectUrl: 'https://connect.usetroupe.dev',
+          sessionToken: 't',
+          issuerPublicSpki: 's',
+          user: { githubUserId: 1, githubLogin: 'ana-dev', avatarUrl: null }
+        }
+      })
+      renderSwitcher({ hostsStore, chatCache, activeHostId: 'local', isDesktop: true })
+      expect(refresh).not.toHaveBeenCalled()
+      await openPopover()
+      expect(refresh).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        vi.advanceTimersByTime(PICKER_FLEET_REFRESH_MS)
+      })
+      expect(refresh).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+      useTroupeConnectStore.setState({ session: null })
+    }
   })
 
   it('titles the list Computers and links to Remote access settings', async () => {

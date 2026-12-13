@@ -21,6 +21,7 @@ const { hostWritesRef, setAllowWrites } = vi.hoisted(() => ({
   setAllowWrites: vi.fn(async () => {})
 }))
 vi.mock('@/hooks/use-host-remote-writes', () => ({
+  withDesktopRemoteLock: <T,>(run: () => Promise<T>) => run(),
   useHostRemoteWrites: () => hostWritesRef.current,
   useSetHostRemoteWrites: () => ({
     saving: false,
@@ -95,7 +96,12 @@ describe('RemoteAccessPopover (compact status popover, #2840)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     hostWritesRef.current = false
-    useRemoteAccessSetupStore.setState({ open: false, startStep: null, source: null })
+    useRemoteAccessSetupStore.setState({
+      open: false,
+      startStep: null,
+      source: null,
+      pageIntent: null
+    })
     useSettingsModalStore.setState({ view: null, appPage: null })
   })
 
@@ -184,6 +190,26 @@ describe('RemoteAccessPopover (compact status popover, #2840)', () => {
     expect(useSettingsModalStore.getState()).toMatchObject({
       view: 'app',
       appPage: 'remote-access'
+    })
+    // The page opens Add a device when it mounts (#2859 review).
+    expect(useRemoteAccessSetupStore.getState().pageIntent).toEqual({ kind: 'add-device' })
+  })
+
+  it('at the computer limit, Show my computers asks the page to focus Your computers', () => {
+    state({ signedIn: true })
+    useTroupeConnectStore.setState({
+      quotaExceeded: { plan: 'free', maxHosts: 3, activeHosts: 3, message: 'limit' }
+    })
+    const popover = renderPopover()
+    expect(within(popover).getByRole('status')).toHaveTextContent("HOME isn't linked")
+    fireEvent.click(within(popover).getByRole('button', { name: 'Show my computers' }))
+    expect(useSettingsModalStore.getState()).toMatchObject({
+      view: 'app',
+      appPage: 'remote-access'
+    })
+    expect(useRemoteAccessSetupStore.getState().pageIntent).toEqual({
+      kind: 'focus',
+      anchor: 'remote-access-computers'
     })
   })
 

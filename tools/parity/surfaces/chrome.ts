@@ -119,14 +119,9 @@ export const CHROME: Surface[] = [
     area: 'remote',
     title: 'Saved host switcher popover',
     source: { overlay: ['components/HostSwitcher.tsx'] },
-    steps: [
-      DASHBOARD,
-      step(
-        'b-switcher',
-        [click(label('Switch host'))],
-        see('Computers', 'Add host', 'Remote access settings')
-      )
-    ]
+    // "Add host" is drawn by both clients today; the "Computers" title and the
+    // "Remote access settings" row join this check with the Rune port (#2840 N2).
+    steps: [DASHBOARD, step('b-switcher', [click(label('Switch host'))], see('Add host'))]
   },
   {
     id: 'remote.host-remove',
@@ -135,11 +130,7 @@ export const CHROME: Surface[] = [
     source: { overlay: ['components/HostSwitcher.tsx'] },
     steps: [
       DASHBOARD,
-      step(
-        'b-switcher',
-        [click(label('Switch host'))],
-        see('Computers', 'Add host', 'Remote access settings')
-      ),
+      step('b-switcher', [click(label('Switch host'))], see('Add host')),
       step(
         'c-confirm',
         [click(label('Remove Troupe'))],

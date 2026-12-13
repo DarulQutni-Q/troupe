@@ -27,13 +27,18 @@ import {
 } from './setup-steps'
 import {
   closeRemoteAccessSetup,
+  consumeBootSetupIntent,
   openRemoteAccessSetup,
   rememberSetupResume,
   type SetupStep,
   takeSetupIntent,
   useRemoteAccessSetupStore
 } from './setup-store'
-import { startRemoteAccessSignIn, useRemoteAccessSummary } from './use-remote-access-summary'
+import {
+  startDesktopRemoteForSetup,
+  startRemoteAccessSignIn,
+  useRemoteAccessSummary
+} from './use-remote-access-summary'
 
 /** How often step 3 re-reads the device list while it waits for a device. */
 export const SETUP_DEVICE_POLL_MS = 3_000
@@ -46,22 +51,29 @@ function log(level: 'info' | 'warn', message: string): void {
   void logFrontendError({ level, source: 'RemoteAccessSetup', message })
 }
 
-/** The first device that joined after `since`, other than the one in use. */
+/** A device waiting for this computer: a pending pairing, or a request to make changes. */
+function asksForApproval(device: DevicePublic): boolean {
+  const state = deviceDisplayState(device)
+  return state === 'pending' || (state === 'approved' && device.changesRequested === true)
+}
+
+/**
+ * The device step 3 shows, other than the one in use: one that waits for
+ * approval, whenever it enrolled (an earlier phone can ask to make changes
+ * while setup is open), else the first one that joined after `since`.
+ */
 export function newestJoinedDevice(
   devices: readonly DevicePublic[],
   since: number,
   currentDeviceId: string | null
 ): DevicePublic | null {
-  const joined = devices
-    .filter(
-      (d) =>
-        !d.revoked &&
-        deviceDisplayState(d) !== 'rejected' &&
-        d.id !== currentDeviceId &&
-        d.firstSeen >= since - NEW_DEVICE_SKEW_MS
-    )
-    .sort((a, b) => a.firstSeen - b.firstSeen)
-  return joined[0] ?? null
+  const eligible = devices.filter(
+    (d) => !d.revoked && deviceDisplayState(d) !== 'rejected' && d.id !== currentDeviceId
+  )
+  const asking = eligible.filter(asksForApproval)
+  const pool =
+    asking.length > 0 ? asking : eligible.filter((d) => d.firstSeen >= since - NEW_DEVICE_SKEW_MS)
+  return [...pool].sort((a, b) => a.firstSeen - b.firstSeen)[0] ?? null
 }
 
 export interface SetupRemoteAccessDialogProps {
@@ -181,6 +193,18 @@ export function SetupRemoteAccessDialog(props: SetupRemoteAccessDialogProps): Re
     return () => window.clearInterval(id)
   }, [watching, refreshDevices])
 
+  // Step 3 shows the code only once a phone can reach this computer: the
+  // Troupe Connect relay is up. Until then it re-reads the link status.
+  const reachable = summary.linked && summary.relayConnected
+  useEffect(() => {
+    if (!watching || reachable) return
+    const id = window.setInterval(
+      () => void useTroupeConnectStore.getState().refresh(),
+      SETUP_DEVICE_POLL_MS
+    )
+    return () => window.clearInterval(id)
+  }, [watching, reachable])
+
   const joined = useMemo(
     () =>
       watching
@@ -204,7 +228,7 @@ export function SetupRemoteAccessDialog(props: SetupRemoteAccessDialogProps): Re
         needsApproval:
           dismissedApproval !== joined.id &&
           (deviceDisplayState(joined) === 'pending' ||
-            (choice === 'changes' && joined.changesRequested === true)),
+            (choice === 'changes' && asksForApproval(joined))),
         code: deviceList.pendingApprovalCodes[joined.id] ?? null
       }
     : null
@@ -248,15 +272,28 @@ export function SetupRemoteAccessDialog(props: SetupRemoteAccessDialogProps): Re
       if (next && next !== name) {
         log('info', 'renaming this computer from the setup flow')
         await connect.updateCurrentHostSettings({ displayName: next })
+        // The store keeps a failed save as its error; stay on this step.
+        const failed = useTroupeConnectStore.getState().error
+        if (failed) {
+          log('warn', 'renaming this computer from the setup flow failed')
+          setSaveError(failed)
+          return
+        }
       }
       const want = choice === 'changes'
       if (remotePolicy === 'unrestricted' && !writes.unavailableReason && hostWrites !== want) {
         log('info', `setup sets Let my devices make changes -> ${want}`)
-        await writes.setAllowWrites(want)
+        // A failed change keeps this step, with the hook's error under the cards.
+        if (!(await writes.setAllowWrites(want))) return
+      }
+      // Desktop: the relay runs with remote access, so start it if it's off.
+      if (summary.isDesktop && remotePolicy !== 'off' && remotePolicy !== 'unresolved') {
+        await startDesktopRemoteForSetup(want && remotePolicy === 'unrestricted')
       }
       openedAtRef.current = Date.now()
       setStep('open')
     } catch (err) {
+      log('warn', 'setup could not start remote access')
       setSaveError(err instanceof Error ? err.message : String(err))
     } finally {
       setSaving(false)
@@ -342,7 +379,9 @@ export function SetupRemoteAccessDialog(props: SetupRemoteAccessDialogProps): Re
           <OpenStep
             name={name}
             login={summary.login}
-            hostLink={summary.hostLink}
+            appUrl={summary.appUrl}
+            hostLink={reachable ? summary.hostLink : null}
+            connecting={!reachable}
             device={connected}
             approving={joined ? deviceList.busyDeviceIds.has(joined.id) : false}
             approvalError={
@@ -411,7 +450,8 @@ export function RemoteAccessSetupHost(): React.JSX.Element | null {
   const open = useRemoteAccessSetupStore((s) => s.open)
   const startStep = useRemoteAccessSetupStore((s) => s.startStep)
   useEffect(() => {
-    if (takeSetupIntent()) openRemoteAccessSetup('resume')
+    // Read before the router was created; see `consumeBootSetupIntent`.
+    if (consumeBootSetupIntent() || takeSetupIntent()) openRemoteAccessSetup('resume')
   }, [])
   // Mounted only while open, so its host reads run only during setup.
   if (!open) return null

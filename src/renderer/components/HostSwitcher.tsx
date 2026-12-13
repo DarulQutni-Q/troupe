@@ -95,6 +95,9 @@ function currentOriginLabel(): string {
   }
 }
 
+/** How often an open picker re-reads the Troupe Connect fleet. */
+export const PICKER_FLEET_REFRESH_MS = 30_000
+
 /** Online and connecting computers sort before offline ones (spec section 6). */
 function reachabilityRank(status: HostReachability): number {
   return status === 'online' || status === 'reconnecting' ? 0 : 1
@@ -255,6 +258,19 @@ export function HostSwitcher({
       setConnectError(null)
       setInspectedOfflineHostId(null)
     }
+  }, [open])
+
+  // Fleet status goes stale after boot: re-read it when the picker opens and
+  // every 30 s while it stays open, so a stopped computer turns Offline.
+  useEffect(() => {
+    if (!open) return
+    const refresh = (): void => {
+      const connect = useTroupeConnectStore.getState()
+      if (connect.session) void connect.refresh()
+    }
+    refresh()
+    const id = window.setInterval(refresh, PICKER_FLEET_REFRESH_MS)
+    return () => window.clearInterval(id)
   }, [open])
 
   const fleetById = useMemo(() => {

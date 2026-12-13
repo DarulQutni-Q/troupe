@@ -16,7 +16,8 @@
  *
  * Placeholders are `{name}` (this computer's one name), `{login}` (GitHub
  * login without `@`), `{url}`, `{lanUrl}`, `{n}`, `{max}`, `{device}`,
- * `{code}`, `{platform}`, `{rel}`, `{server}` and `{hostId}`. Fill them with
+ * `{code}`, `{platform}`, `{rel}`, `{server}`, `{hostId}` and `{app}` (the
+ * Troupe Connect app address without its scheme). Fill them with
  * {@link fillCopy}. A `{code}` is rendered bold by the client.
  */
 
@@ -245,10 +246,11 @@ export const REMOTE_ACCESS_COPY = {
   'setup.access.viewOnly.description': 'Watch chats and terminals, and browse files.',
   'setup.access.continue': 'Continue',
   'setup.open.title': 'Open {name} on your phone',
-  'setup.open.step1': 'Scan the code, or go to app.usetroupe.dev.',
+  'setup.open.step1': 'Scan the code, or go to {app}.',
   'setup.open.step2': 'Sign in as @{login}.',
   'setup.open.step3': 'Tap {name}.',
   'setup.open.waiting': 'Waiting for a device…',
+  'setup.open.connecting': 'The code shows once Troupe Connect reaches this computer.',
   'setup.open.connected': '{device} connected',
   'setup.open.approve': 'Does {device} show {code}?',
   'setup.open.later': "I'll do this later",

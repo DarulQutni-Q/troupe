@@ -20,18 +20,38 @@ export const SETUP_FRAGMENT_VALUE = 'remote-access'
  */
 export const SETUP_RESUME_KEY = 'troupe.remoteAccessSetup.resume'
 
+/**
+ * What the Remote access page does once it mounts, asked for by an entry point
+ * outside it (the tool-strip popover): open Add a device, or focus a section.
+ */
+export type RemoteAccessPageIntent = { kind: 'add-device' } | { kind: 'focus'; anchor: string }
+
 interface SetupStore {
   open: boolean
   /** The step to start at; `null` lets the dialog pick from the link state. */
   startStep: SetupStep | null
   source: SetupSource | null
+  pageIntent: RemoteAccessPageIntent | null
 }
 
 export const useRemoteAccessSetupStore = create<SetupStore>(() => ({
   open: false,
   startStep: null,
-  source: null
+  source: null,
+  pageIntent: null
 }))
+
+/** Ask the Remote access page to open Add a device or focus a section when it mounts. */
+export function requestRemoteAccessPageIntent(intent: RemoteAccessPageIntent): void {
+  useRemoteAccessSetupStore.setState({ pageIntent: intent })
+}
+
+/** The page takes the pending intent once. */
+export function takeRemoteAccessPageIntent(): RemoteAccessPageIntent | null {
+  const intent = useRemoteAccessSetupStore.getState().pageIntent
+  if (intent) useRemoteAccessSetupStore.setState({ pageIntent: null })
+  return intent
+}
 
 /** Open the guided flow. `startStep: 'open'` jumps to the QR (Open on another device). */
 export function openRemoteAccessSetup(
@@ -101,5 +121,19 @@ export function takeSetupIntent(): boolean {
   } catch {
     // Storage blocked.
   }
+  return wanted
+}
+
+/**
+ * The setup request this page load arrived with, read once when this module
+ * is first evaluated: before the hash router is created (`App.tsx` imports
+ * this module), so `#setup=remote-access` never reaches the router as a path.
+ */
+let bootSetupIntent = typeof window !== 'undefined' ? takeSetupIntent() : false
+
+/** Whether this page load asked for the flow; `true` at most once. */
+export function consumeBootSetupIntent(): boolean {
+  const wanted = bootSetupIntent
+  bootSetupIntent = false
   return wanted
 }

@@ -34,9 +34,14 @@ vi.mock('@/lib/tauri-runtime', async (importOriginal) => ({
 
 const { hostWritesRef, setAllowWrites } = vi.hoisted(() => ({
   hostWritesRef: { current: false as boolean | null },
-  setAllowWrites: vi.fn(async () => {})
+  setAllowWrites: vi.fn(async (_allow: boolean) => true)
+}))
+const { remoteStart } = vi.hoisted(() => ({ remoteStart: vi.fn() }))
+vi.mock('@/lib/tauri-remote-api', () => ({
+  remoteServerApi: { start: remoteStart, stop: vi.fn(), status: vi.fn() }
 }))
 vi.mock('@/hooks/use-host-remote-writes', () => ({
+  withDesktopRemoteLock: <T,>(run: () => Promise<T>) => run(),
   useHostRemoteWrites: () => hostWritesRef.current,
   useSetHostRemoteWrites: () => ({
     saving: false,
@@ -154,6 +159,11 @@ describe('Set up remote access (#2840 spec section 3.2)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     hostWritesRef.current = false
+    setAllowWrites.mockResolvedValue(true)
+    remoteStart.mockImplementation(async ({ allowWrites }: { allowWrites: boolean }) => ({
+      success: true,
+      data: { ...useRemoteStatusStore.getState().status, running: true, allowWrites }
+    }))
     _resetDeviceTrustStoreForTesting()
     useRemoteStatusStore.setState({
       status: {
@@ -296,6 +306,55 @@ describe('Set up remote access (#2840 spec section 3.2)', () => {
       )
       expect(setAllowWrites).toHaveBeenCalledWith(true)
       expect(await screen.findByText('Step 3 of 3', { selector: 'span' })).toBeInTheDocument()
+      // Desktop: the relay runs with remote access, so setup starts it.
+      expect(remoteStart).toHaveBeenCalledWith({ allowWrites: true })
+      expect(useRemoteStatusStore.getState().status?.running).toBe(true)
+    })
+
+    it('a failed rename keeps step 2 with the error (#2859 review)', async () => {
+      connect({ signedIn: true, host: { linked: true } })
+      actions.updateCurrentHostSettings.mockImplementationOnce(async () => {
+        useTroupeConnectStore.setState({ error: 'Name taken' })
+      })
+      renderFlow()
+      fireEvent.change(screen.getByLabelText('Computer name'), { target: { value: 'studio' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      expect(await screen.findByText('Name taken')).toBeInTheDocument()
+      expect(dialog()).toHaveAttribute('data-step', 'access')
+      expect(screen.getByLabelText('Computer name')).toHaveValue('studio')
+      expect(setAllowWrites).not.toHaveBeenCalled()
+    })
+
+    it('a failed access change keeps step 2 (#2859 review)', async () => {
+      hostWritesRef.current = true
+      setAllowWrites.mockResolvedValueOnce(false)
+      connect({ signedIn: true, host: { linked: true } })
+      renderFlow()
+      fireEvent.click(screen.getByRole('radio', { name: /View only/ }))
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      await waitFor(() => expect(setAllowWrites).toHaveBeenCalledWith(false))
+      expect(dialog()).toHaveAttribute('data-step', 'access')
+      expect(remoteStart).not.toHaveBeenCalled()
+    })
+
+    it('desktop: a refused start keeps step 2 with the reason', async () => {
+      remoteStart.mockResolvedValueOnce({ success: false, error: 'Port in use', code: 'X' })
+      connect({ signedIn: true, host: { linked: true } })
+      renderFlow()
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      expect(await screen.findByText('Port in use')).toBeInTheDocument()
+      expect(dialog()).toHaveAttribute('data-step', 'access')
+    })
+
+    it('desktop: running remote access is not restarted by setup', async () => {
+      useRemoteStatusStore.setState((st) => ({
+        status: st.status ? { ...st.status, running: true } : st.status
+      }))
+      connect({ signedIn: true, host: { linked: true } })
+      renderFlow()
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      await screen.findByText('Step 3 of 3', { selector: 'span' })
+      expect(remoteStart).not.toHaveBeenCalled()
     })
 
     it('View only leaves a view-only host alone', async () => {
@@ -322,6 +381,44 @@ describe('Set up remote access (#2840 spec section 3.2)', () => {
 
   describe('step 3: open it on another device', () => {
     afterEach(() => vi.useRealTimers())
+
+    it('shows no code until the relay is up, then the QR (#2859 review)', async () => {
+      connect({ signedIn: true, host: { linked: true, relayConnected: false } })
+      renderFlow({ startStep: 'open' })
+      expect(screen.getByTestId('setup-connecting')).toHaveTextContent('Connecting HOME…')
+      expect(dialog()).toHaveTextContent(
+        'The code shows once Troupe Connect reaches this computer.'
+      )
+      expect(screen.queryByTestId('qr-value')).toBeNull()
+      expect(screen.getByText('Waiting for a device…')).not.toBeVisible()
+      act(() => {
+        useTroupeConnectStore.setState({
+          hostStatus: { ...HOST, linked: true, relayConnected: true }
+        })
+      })
+      expect(screen.getByTestId('qr-value')).toBeInTheDocument()
+      expect(screen.queryByTestId('setup-connecting')).toBeNull()
+    })
+
+    it('a self-hosted Connect app address is the QR link and the typed address', () => {
+      connect({ signedIn: true, host: { linked: true, relayConnected: true } })
+      useTroupeConnectStore.setState({
+        meta: {
+          connectPublicUrl: 'https://connect.example.com',
+          appPublicUrl: 'https://app.example.com/',
+          issuerPublicSpki: 's',
+          defaultMaxHosts: 3,
+          proMaxHosts: 15,
+          devAuthEnabled: false
+        }
+      })
+      renderFlow({ startStep: 'open' })
+      expect(screen.getByTestId('qr-value')).toHaveAttribute(
+        'data-value',
+        'https://app.example.com/c/host-local'
+      )
+      expect(dialog()).toHaveTextContent('Scan the code, or go to app.example.com.')
+    })
 
     it('shows the QR for app.usetroupe.dev/c/{hostId}, the three lines, and waits', async () => {
       connect({ signedIn: true, host: { linked: true, relayConnected: true } })
@@ -429,6 +526,14 @@ describe('newestJoinedDevice', () => {
     ).toBe('first')
     expect(newestJoinedDevice([old], 1_000_000, null)).toBeNull()
   })
+
+  it('an earlier device that asks to make changes counts, whenever it enrolled', () => {
+    const asking = { ...base, id: 'asking', firstSeen: 100, changesRequested: true }
+    const pending = { ...base, id: 'pending', firstSeen: 200, approval: 'pending' as const }
+    const fresh = { ...base, id: 'fresh', firstSeen: 1_001_000 }
+    expect(newestJoinedDevice([fresh, asking], 1_000_000, null)?.id).toBe('asking')
+    expect(newestJoinedDevice([fresh, pending], 1_000_000, null)?.id).toBe('pending')
+  })
 })
 
 describe('setup intent across a page load', () => {
@@ -443,6 +548,16 @@ describe('setup intent across a page load', () => {
     expect(takeSetupIntent()).toBe(true)
     expect(window.location.hash).toBe('#token=abc')
     expect(takeSetupIntent()).toBe(false)
+  })
+
+  it('reads #setup=remote-access when the module loads, before the router sees it', async () => {
+    window.history.replaceState(null, '', '/#token=abc&setup=remote-access')
+    vi.resetModules()
+    const fresh = await import('./setup-store')
+    // Stripped at import time, so the hash router never gets it as a path.
+    expect(window.location.hash).toBe('#token=abc')
+    expect(fresh.consumeBootSetupIntent()).toBe(true)
+    expect(fresh.consumeBootSetupIntent()).toBe(false)
   })
 
   it('a web sign-in that left from the flow resumes it once', () => {

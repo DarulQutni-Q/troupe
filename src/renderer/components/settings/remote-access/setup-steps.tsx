@@ -285,7 +285,12 @@ export interface ConnectedDevice {
 export interface OpenStepProps {
   name: string
   login: string | null
+  /** The Troupe Connect app address (`https://app.usetroupe.dev`, or a self-hosted one). */
+  appUrl: string
+  /** `{appUrl}/c/{hostId}`; `null` hides the code. */
   hostLink: string | null
+  /** The relay isn't up yet, so no phone can reach this computer: no code, a wait line. */
+  connecting: boolean
   device: ConnectedDevice | null
   approving: boolean
   approvalError: string | null
@@ -304,11 +309,11 @@ function formatCode(code: string): string {
 export function OpenStep(props: OpenStepProps): React.JSX.Element {
   const [copied, setCopied] = useState(false)
   const [manualCode, setManualCode] = useState('')
-  const vars = { name: props.name, login: props.login ?? '' }
+  const vars = { name: props.name, login: props.login ?? '', app: displayLink(props.appUrl) }
   const device = props.device
   const code = (device?.code ?? manualCode).trim()
   const lines = [
-    REMOTE_ACCESS_COPY['setup.open.step1'],
+    fillCopy('setup.open.step1', vars),
     fillCopy('setup.open.step2', vars),
     fillCopy('setup.open.step3', vars)
   ]
@@ -374,7 +379,15 @@ export function OpenStep(props: OpenStepProps): React.JSX.Element {
           </div>
         </>
       )}
-      <div aria-live="polite">
+      {props.connecting && (
+        <div className="flex flex-col gap-1" data-testid="setup-connecting">
+          <Waiting>{fillCopy('status.connecting.title', vars)}</Waiting>
+          <p className="text-xs text-muted-foreground">
+            {REMOTE_ACCESS_COPY['setup.open.connecting']}
+          </p>
+        </div>
+      )}
+      <div aria-live="polite" hidden={props.connecting}>
         {device ? (
           <div className="flex flex-col rounded-lg ring-[0.5px] ring-border">
             <div className="flex min-h-11 items-center gap-2.5 px-3 py-2">
