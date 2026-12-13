@@ -19,6 +19,8 @@ mod fold_tests;
 #[cfg(test)]
 mod frontmatter_tests;
 #[cfg(test)]
+mod keymap_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod markdown_tests;
@@ -570,7 +572,10 @@ impl Editors {
     /// anything changed.
     pub fn apply(&mut self, path: &str, command: Command) -> bool {
         let has_folds = self.panes.get(path).is_some_and(|p| !p.closed.is_empty());
-        let text_edit = !matches!(command, Command::Move { .. } | Command::Select(_) | Command::SelectAll);
+        let text_edit = !matches!(
+            command,
+            Command::Move { .. } | Command::Select(_) | Command::SelectAll | Command::SelectLine | Command::MatchBracket(_)
+        );
         let now = self.now / 1000.0;
         let (changed, fold_touch) = {
             let Some(doc) = self.docs.docs.get_mut(path) else {
