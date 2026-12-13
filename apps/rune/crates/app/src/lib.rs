@@ -499,6 +499,8 @@ mod tool_strip;
 mod strip_qr;
 mod remote_access_popover;
 mod remote_access_popover_view;
+mod project_switch;
+mod project_switch_view;
 mod shell_ticks;
 #[cfg(test)]
 mod connection_tests;
@@ -616,6 +618,8 @@ pub struct State {
     pub(crate) strip_qr: strip_qr::StripQr,
     /// The desktop strip's Remote access popover.
     pub(crate) remote_popover: remote_access_popover::RemoteAccessPopover,
+    /// The "Switching project…" pill's clock.
+    pub(crate) project_switch: project_switch::SwitchUi,
     pub layout: shell_layout::State,
     pub overlays: Overlays,
     pub route: Route,
@@ -789,6 +793,7 @@ impl Default for State {
             strip_menu: None,
             strip_qr: strip_qr::StripQr::default(),
             remote_popover: remote_access_popover::RemoteAccessPopover::default(),
+            project_switch: project_switch::SwitchUi::default(),
             layout: shell_layout::State::default(),
             overlays: Overlays::default(),
             route: launch.route,
