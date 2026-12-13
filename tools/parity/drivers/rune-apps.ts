@@ -237,17 +237,36 @@ export const RUNE_SHELL_SURFACES: ReadonlySet<string> = new Set([
   'phone.journey-mobile-text-field-zoom',
   'phone.journey-mobile-terminal-screen-reader-mode',
   'dialogs.text-context-menu',
-  // The Rune shell has each of these (worktree_switcher.rs, command_history.rs,
-  // settings_remote_access*.rs, remote_access_setup*.rs, snapshots_view.rs,
-  // phone_recents.rs); none has been driven by a Rune run yet.
+  // The Rune shell has each of these (worktree_switcher.rs, settings_remote_access*.rs,
+  // remote_access_setup*.rs, phone_recents.rs); each passed a Rune run. Three stay out because
+  // their Rune run failed a check: terminal.command-history-clear and phone.journey-text-field-zoom
+  // (the seeded command history entry is not painted) and phone.journey-mobile-back-stack-tail
+  // (the seeded snapshot is not painted on the phone).
   'rail.worktree-row-menu',
-  'terminal.command-history-clear',
   'settings.remote-access-add-device',
   'settings.remote-access-setup',
-  'phone.journey-mobile-back-stack-tail',
   'phone.journey-mobile-toast-dock-clearance',
-  'phone.journey-text-field-zoom',
-  'phone.journey-viewport-cutoff'
+  'phone.journey-viewport-cutoff',
+  // Unblocked by the matrix agent's prompts and the world's fixtures (`world.ts`); a Rune run
+  // passed every action and check of each. chat.attachment-hover and automations.picker have
+  // Rune views too, but their Rune runs failed (no file chooser from the Add menu; no "Pick a
+  // tool" field), so they wait.
+  'chat.ask-user',
+  'chat.elicitation',
+  'chat.subagent-sheet',
+  'chat.status-chip',
+  'chat.image-lightbox',
+  'chat.context-usage',
+  'chat.header-option-menu',
+  'chat.selector-option-rows',
+  'chat.selector-effort-rows',
+  'settings.claude-remove-account',
+  'settings.codex-remove-account',
+  'settings.auto-switch-risk',
+  'rail.quick-chats-peek',
+  'rail.quick-chat-delete',
+  'notes.panel',
+  'remote.server-qr-popover'
 ])
 
 const RUNE_UNIT_BY_AREA: Record<AreaId, string> = {

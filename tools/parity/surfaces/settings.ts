@@ -1,5 +1,5 @@
 import type { Check, Surface } from '../types'
-import { ensureProject } from '../world'
+import { CLAUDE_ACCOUNT, CODEX_ACCOUNT, ensureProject, seedAccounts } from '../world'
 import { click, css, DASHBOARD, label, press, rclick, see, step, type } from './dsl'
 
 const openPreferences = click(label('Settings'))
@@ -60,8 +60,6 @@ const prefDialog = (
   ]
 })
 
-const NO_ACCOUNT_ROWS =
-  'needs a signed-in Claude or Codex account; the seeded host has only signed-out default rows'
 const NO_MCP_SERVER = 'needs a configured MCP server, which the seeded world does not hold'
 const NO_ANTIGRAVITY =
   'needs an Antigravity agent signed in with accounts, which the seeded world does not hold'
@@ -394,24 +392,61 @@ export const SETTINGS: Surface[] = [
     area: 'settings',
     title: 'Remove Claude account confirm',
     source: { overlay: ['components/settings/provider/ProviderSettings.tsx'] },
-    blocked: NO_ACCOUNT_ROWS,
-    steps: []
+    prepare: seedAccounts,
+    steps: [
+      DASHBOARD,
+      PREFERENCES,
+      step('c-page', [page('Accounts')], see('Claude Code')),
+      step(
+        'd-menu',
+        [click(css(`button[aria-label="Actions for ${CLAUDE_ACCOUNT}"]`))],
+        see('Remove')
+      ),
+      step(
+        'e-confirm',
+        [click(css('[role="menuitem"]:has-text("Remove")'))],
+        see(`Remove ${CLAUDE_ACCOUNT}?`)
+      )
+    ]
   },
   {
     id: 'settings.codex-remove-account',
     area: 'settings',
     title: 'Remove Codex account confirm',
     source: { overlay: ['components/settings/provider/CodexProviderSettings.tsx'] },
-    blocked: NO_ACCOUNT_ROWS,
-    steps: []
+    prepare: seedAccounts,
+    steps: [
+      DASHBOARD,
+      PREFERENCES,
+      step('c-page', [page('Accounts')], see('Codex')),
+      step(
+        'd-menu',
+        [click(css(`button[aria-label="Actions for ${CODEX_ACCOUNT}"]`))],
+        see('Remove')
+      ),
+      step(
+        'e-confirm',
+        [click(css('[role="menuitem"]:has-text("Remove")'))],
+        see(`Remove ${CODEX_ACCOUNT}?`)
+      )
+    ]
   },
   {
     id: 'settings.auto-switch-risk',
     area: 'settings',
     title: 'Automatic account switching risk confirm',
     source: { overlay: ['components/settings/provider/account-provider-terms.tsx'] },
-    blocked: 'needs two accounts of one provider; the seeded host has only the default row',
-    steps: []
+    prepare: seedAccounts,
+    steps: [
+      DASHBOARD,
+      PREFERENCES,
+      step('c-page', [page('Accounts')], see('Switch accounts automatically')),
+      step(
+        'd-confirm',
+        [click(label('Switch accounts automatically', 'switch'))],
+        see('Switch Claude accounts automatically?', 'Turn on anyway')
+      )
+    ]
   },
   {
     id: 'settings.antigravity-account-menu',
