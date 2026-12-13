@@ -4699,6 +4699,7 @@ dependencies = [
  "pulldown-cmark",
  "rune",
  "rune-headless",
+ "rune-highlights",
  "rune-mermaid",
  "rune-motion",
  "unicode-segmentation",
