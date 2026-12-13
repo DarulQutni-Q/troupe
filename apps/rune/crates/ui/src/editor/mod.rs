@@ -11,6 +11,7 @@ mod keys;
 mod markdown;
 mod outline;
 mod outline_menu;
+pub mod outline_progress;
 mod view;
 mod view_find;
 
@@ -20,6 +21,8 @@ mod fold_tests;
 mod frontmatter_tests;
 #[cfg(test)]
 mod keymap_tests;
+#[cfg(test)]
+mod outline_progress_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -123,6 +126,8 @@ impl Default for TocSettings {
 /// One file's table-of-contents presentation state.
 #[derive(Clone, Debug, Default)]
 pub struct Toc {
+    /// The scroll viewport's read progress, for the footer.
+    pub progress: outline_progress::Progress,
     pub collapsed: BTreeSet<String>,
     pub resize_start: Option<f32>,
     pub strip_open: bool,
