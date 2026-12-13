@@ -441,7 +441,12 @@ mod subagent_panel_view;
 mod subagent_tick;
 #[cfg(test)]
 mod subagent_tick_tests;
+mod policy_off;
+mod policy_off_view;
+#[cfg(test)]
+mod first_run_sign_in_tests;
 mod sync;
+mod sync_unread;
 mod term_close;
 mod term_host;
 mod term_input;
