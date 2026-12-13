@@ -54,6 +54,8 @@ pub enum AutoFetch {
     },
     /// The "Suggested" section's list read or dismiss (`automation_suggestions`).
     Suggest(crate::automation_suggestions::SuggestFetch),
+    /// The agent step's `list_agents` read (`automation_agents`).
+    Agents { request: u64 },
 }
 
 /// A button's call, as `AutomationDetail`'s `act` names it.
@@ -173,6 +175,8 @@ pub struct AutomationsUi {
     pub secrets: crate::automation_secrets::SecretsUi,
     /// The "Suggested" section above the list.
     pub suggested: crate::automation_suggestions::SuggestedUi,
+    /// The agent picker's list of agents the host can launch.
+    pub agents: crate::automation_agents::AgentsUi,
     /// Loop iterations the run view shows, by for_each id.
     pub picks: BTreeMap<String, u64>,
     /// The automation the editor is open on, and its draft.
@@ -511,6 +515,7 @@ impl State {
             AutoFetch::Vault(fetch) => self.secret_replied(fetch, result),
             AutoFetch::SchedulePreview { key } => self.schedule_preview_replied(key, result),
             AutoFetch::Suggest(fetch) => self.suggest_replied(fetch, result),
+            AutoFetch::Agents { request } => self.agents_replied(request, result),
         }
     }
 
