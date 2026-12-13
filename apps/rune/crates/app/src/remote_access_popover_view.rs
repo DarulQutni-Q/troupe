@@ -20,7 +20,8 @@ const WRITES_SWITCH: &str = "remote-access-popover-writes";
 pub(crate) fn strip_button(s: &State, t: &'static Tokens) -> El {
     let c = &t.colors;
     let open = s.remote_popover.open;
-    let online = s.remote_popover_model().online;
+    let model = s.remote_popover_model();
+    let online = model.online;
     let ink = if online {
         c.connection
     } else if open {
@@ -29,7 +30,7 @@ pub(crate) fn strip_button(s: &State, t: &'static Tokens) -> El {
         c.muted_foreground
     };
     let label = copy("page.title");
-    row()
+    let button = row()
         .key(BUTTON)
         .role("button")
         .label(label.to_owned())
@@ -43,7 +44,10 @@ pub(crate) fn strip_button(s: &State, t: &'static Tokens) -> El {
         .hover(c.row_hover)
         .help(label.to_owned())
         .child(icon(glyph("Monitor"), 14.0).color(ink).a11y_hidden())
-        .on_press(|s: &mut State| s.toggle_remote_popover())
+        .on_press(|s: &mut State| s.toggle_remote_popover());
+    // React's `badge={online ? <span className="sr-only">{title}</span> : undefined}`: while
+    // online the status line is what a reader hears after the name.
+    if online { button.description(model.title) } else { button }
 }
 
 fn full_width(t: &'static Tokens, label: &str, variant: ButtonVariant, key: &str) -> El {
