@@ -10,6 +10,7 @@ use super::types::{
     ChatMessage, Compaction, LogPoint, Object, OpencodeNotice, PlanEntry, Replaying, Role, Session,
     SessionStatus, Usage, UsageCost, nullable,
 };
+use super::wire_display::wire_blocks_to_display;
 use super::{Effect, Env, State, clamp, js, subagent};
 
 /// Id prefix of records spliced in from the session a chat switched away
@@ -365,7 +366,12 @@ impl State {
             return;
         }
         let (guard, blocks) = split_read_only_guard(event.content.unwrap_or_default());
-        let mut content: Vec<Value> = blocks.into_iter().map(clamp::content_block).collect();
+        // The echo carries the WIRE blocks; the display blocks are what the dedup below
+        // compares and what the bubble draws as chips.
+        let mut content: Vec<Value> = wire_blocks_to_display(blocks)
+            .into_iter()
+            .map(clamp::content_block)
+            .collect();
         if let Some(first) = content
             .first()
             .filter(|first| is_text(first) && first.get("text").is_some_and(Value::is_string))
