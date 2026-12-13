@@ -20,14 +20,15 @@ const PDF_DEVICE_SCALE: f32 = 2.0;
 const PAGE_GAP: f32 = 12.0;
 
 /// One media tab for `path`, or None while the app holds no viewer for it.
-pub fn view<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static Tokens, path: &str) -> Option<El> {
+/// `reveal` is the unsupported-file view's Show in File Manager (see `editor::PreviewHost`).
+pub fn view<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static Tokens, path: &str, reveal: Option<fn(&mut S, &str)>) -> Option<El> {
     let viewers = get(s);
     let viewer = viewers.files.get(path)?;
     let c = &t.colors;
     let body = col().key(format!("viewer-{path}")).w_full().grow(1.0).min_h(0.0).fill(c.background);
     Some(match &viewer.load {
         Load::Loading => body.child(col().grow(1.0).w_full().center().child(text("Loading...").font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground))),
-        Load::Unavailable(why) => body.child(crate::editor::unavailable::<S>(t, path, why)),
+        Load::Unavailable(why) => body.child(crate::editor::unavailable::<S>(t, path, why, reveal)),
         Load::Ready { size, content: Content::Image(image) } => body.child(image_view(t, lens, path, viewer, image, *size)),
         Load::Ready { content: Content::Pdf(doc), .. } => body.child(pdf_view(get, lens, t, path, viewer, doc)),
         Load::Ready { size, content: Content::Video(player) } => body.child(video_view(t, lens, path, player, *size)),
@@ -43,8 +44,8 @@ fn text_button<S: 'static>(t: &'static Tokens, label: &str, title: &str, pressed
         .variant(crate::ButtonVariant::Ghost)
         .size(crate::ButtonSize::Xs)
         .build(t)
-        .checked(pressed)
         .help(title)
+        .checked(pressed)
         .on_press(press)
 }
 

@@ -12,6 +12,7 @@ mod markdown;
 mod outline;
 mod outline_menu;
 pub mod outline_progress;
+mod unavailable;
 mod view;
 mod view_find;
 
@@ -25,6 +26,8 @@ mod keymap_tests;
 mod outline_progress_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod unavailable_tests;
 #[cfg(test)]
 mod markdown_tests;
 
@@ -43,7 +46,7 @@ pub use markdown::{is_markdown, is_svg, svg_points};
 pub use model::editor::html_preview::Mode as HtmlMode;
 pub use outline_menu::layer;
 pub use view::{LINE, PreviewHost, surface_key, view, view_with};
-pub(crate) use view::unavailable;
+pub(crate) use unavailable::unavailable;
 
 /// The find widget over the editor's top right (`FindPanel` in `codemirror-find.tsx`).
 pub struct FindBar {

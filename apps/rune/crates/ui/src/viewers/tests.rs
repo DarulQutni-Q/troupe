@@ -114,7 +114,7 @@ fn durations_read_as_the_web_footer_writes_them() {
 fn draw(v: &Viewers, _cx: &mut rune::Cx<Viewers>) -> rune::El {
     let t = theme::tokens("termul", true);
     let path = v.files.keys().next().cloned().unwrap_or_default();
-    super::view(v, |v| v, |v| v, t, &path).unwrap_or_else(rune::el)
+    super::view(v, |v| v, |v| v, t, &path, None).unwrap_or_else(rune::el)
 }
 
 #[test]
