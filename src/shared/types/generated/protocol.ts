@@ -1717,6 +1717,7 @@ export type WsRequestType =
   | 'start_claude_link_login'
   | 'finish_claude_link_login'
   | 'cancel_claude_login'
+  | 'claude_account_login'
   | 'list_codex_accounts'
   | 'list_codex_usage'
   | 'set_default_codex_account'
@@ -1868,6 +1869,7 @@ export const WsRequestTypeValues = [
   'start_claude_link_login',
   'finish_claude_link_login',
   'cancel_claude_login',
+  'claude_account_login',
   'list_codex_accounts',
   'list_codex_usage',
   'set_default_codex_account',
