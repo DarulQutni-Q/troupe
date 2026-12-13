@@ -140,6 +140,12 @@ export interface TroupeConnectState {
   error: string | null
   /** Web poll sign-in whose tab could not open: the GitHub start URL to open on a tap. */
   signInContinueUrl: string | null
+  /**
+   * A browser (poll) sign-in is waiting for GitHub. Unlike `loading`, a
+   * background refresh never clears it, so Continue and Cancel stay until the
+   * sign-in finishes, fails or is cancelled.
+   */
+  signingIn: boolean
   quotaExceeded: { plan: string; maxHosts: number; activeHosts: number; message: string } | null
   /** Target computer selected in Composer (`null` = current active host). */
   composerTargetHostId: string | null
@@ -294,7 +300,13 @@ async function runPollSignIn(
   if (pendingConnectUrlSave) await pendingConnectUrlSave
   const gen = ++authGeneration
   const connectUrl = get().connectUrl
-  set({ loading: true, error: null, quotaExceeded: null, signInContinueUrl: null })
+  set({
+    loading: true,
+    signingIn: true,
+    error: null,
+    quotaExceeded: null,
+    signInContinueUrl: null
+  })
   try {
     const { pollId, pollSecret, startUrl } = await startDesktopGithubSignInPoll(connectUrl)
     if (gen !== authGeneration) return false
@@ -302,7 +314,7 @@ async function runPollSignIn(
     if (opened !== 'opened') {
       logSignInFailure(connectUrl, 'open browser', new Error(opened.error))
       if (gen === authGeneration) {
-        set({ loading: false, error: opened.error, signInContinueUrl: null })
+        set({ loading: false, signingIn: false, error: opened.error, signInContinueUrl: null })
       }
       return false
     }
@@ -311,13 +323,13 @@ async function runPollSignIn(
       savePersistedConnectSession(get().session)
       return false
     }
-    set({ session, entitlement, loading: false, signInContinueUrl: null })
+    set({ session, entitlement, loading: false, signingIn: false, signInContinueUrl: null })
     await get().refresh()
     return ownsSession(gen, session)
   } catch (err) {
     logSignInFailure(connectUrl, 'sign-in', err)
     if (gen === authGeneration) {
-      set({ loading: false, signInContinueUrl: null, ...extractErrorState(err) })
+      set({ loading: false, signingIn: false, signInContinueUrl: null, ...extractErrorState(err) })
     }
     return false
   }
@@ -338,6 +350,7 @@ export const useTroupeConnectStore = create<TroupeConnectState>((set, get) => ({
   savingConnectUrl: false,
   error: null,
   signInContinueUrl: null,
+  signingIn: false,
   quotaExceeded: null,
   composerTargetHostId: null,
   composerTargetRepo: null,
@@ -351,6 +364,7 @@ export const useTroupeConnectStore = create<TroupeConnectState>((set, get) => ({
       savePersistedConnectSession(null)
       set({
         loading: false,
+        signingIn: false,
         connectUrl: normalized,
         session: null,
         entitlement: null,
@@ -554,7 +568,7 @@ export const useTroupeConnectStore = create<TroupeConnectState>((set, get) => ({
   signInDevOrToken: async (input) => {
     if (pendingConnectUrlSave) await pendingConnectUrlSave
     const gen = ++authGeneration
-    set({ loading: true, error: null, quotaExceeded: null })
+    set({ loading: true, signingIn: false, error: null, quotaExceeded: null })
     try {
       const { session, entitlement } = await signInWithTokenOrDev(get().connectUrl, input)
       if (gen !== authGeneration) {
@@ -606,7 +620,7 @@ export const useTroupeConnectStore = create<TroupeConnectState>((set, get) => ({
   cancelSignIn: () => {
     if (get().session) return
     ++authGeneration
-    set({ loading: false, signInContinueUrl: null })
+    set({ loading: false, signingIn: false, signInContinueUrl: null })
     void logFrontendError({
       level: 'info',
       source: 'troupe-connect.signIn',
@@ -620,6 +634,7 @@ export const useTroupeConnectStore = create<TroupeConnectState>((set, get) => ({
     // below brings back the ones the active host provides on its own.
     set({
       loading: false,
+      signingIn: false,
       session: null,
       entitlement: null,
       fleetHosts: [],

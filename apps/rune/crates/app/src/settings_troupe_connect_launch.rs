@@ -540,19 +540,14 @@ impl State {
 
     /// Open the GitHub sign-in start URL. Native: the system browser. Web: a new tab, which the
     /// browser blocks once the click's activation is spent (the ticket came back from the
-    /// network after it); then "Continue to GitHub" offers the URL for a tap, and the poll
-    /// keeps running.
+    /// network after it). Rune web cannot always tell a blocked tab from an opened one (no
+    /// `navigator.userActivation` on older Safari), so "Continue to GitHub" stays on offer for
+    /// the whole web poll, and the poll keeps running either way.
     fn troupe_connect_open_sign_in_url(&mut self, url: &str, tx: &mut Tx) {
         if cfg!(target_arch = "wasm32") {
-            let pending = url.to_owned();
-            let asked = tx.open_url_then(url, move |s: &mut State, result, _tx| {
-                if result.is_err() && s.troupe_connect.oauth_poll.is_some() {
-                    log::info!("[troupe-connect] sign-in tab blocked; offering Continue to GitHub");
-                    s.troupe_connect.oauth_continue_url = Some(pending);
-                }
-            });
-            if asked.is_err() {
-                self.troupe_connect.oauth_continue_url = Some(url.to_owned());
+            self.troupe_connect.oauth_continue_url = Some(url.to_owned());
+            if tx.open_url(url).is_err() {
+                log::info!("[troupe-connect] sign-in tab blocked; offering Continue to GitHub");
             }
             return;
         }

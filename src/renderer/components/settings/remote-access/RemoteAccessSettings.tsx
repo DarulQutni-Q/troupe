@@ -181,7 +181,11 @@ export function RemoteAccessSettings({
   const [lanError, setLanError] = useState<string | null>(null)
 
   const signedIn = session !== null
-  const account = useAccountState({ signedIn, loading, hasError: Boolean(error) })
+  const account = useAccountState({
+    signedIn,
+    loading: loading || connect.signingIn,
+    hasError: Boolean(error)
+  })
 
   useEffect(() => {
     if (visible) void initialize()

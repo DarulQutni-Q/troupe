@@ -358,6 +358,33 @@ describe('troupe connect store', () => {
       expect(useTroupeConnectStore.getState().signInContinueUrl).toBeNull()
     })
 
+    it('stays signing in when a background refresh lands mid-poll', async () => {
+      mocks.startDesktopGithubSignInPoll.mockResolvedValueOnce(created)
+      let finish: (v: unknown) => void = () => {}
+      mocks.pollDesktopGithubSignIn.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve
+          })
+      )
+
+      const pending = useTroupeConnectStore.getState().signInViaBrowserTab(null)
+      await vi.waitFor(() =>
+        expect(useTroupeConnectStore.getState().signInContinueUrl).toBe(startUrl)
+      )
+      await useTroupeConnectStore.getState().refresh()
+
+      expect(useTroupeConnectStore.getState()).toMatchObject({
+        loading: false,
+        signingIn: true,
+        signInContinueUrl: startUrl
+      })
+
+      finish({ session, entitlement })
+      await expect(pending).resolves.toBe(true)
+      expect(useTroupeConnectStore.getState().signingIn).toBe(false)
+    })
+
     it('closes the blank tab when the poll cannot start, and logs no secrets', async () => {
       mocks.startDesktopGithubSignInPoll.mockRejectedValueOnce(new TypeError('Failed to fetch'))
       const tab = fakeTab()
@@ -372,10 +399,15 @@ describe('troupe connect store', () => {
     })
 
     it('Cancel drops the Continue link', async () => {
-      useTroupeConnectStore.setState({ loading: true, signInContinueUrl: startUrl })
+      useTroupeConnectStore.setState({
+        loading: true,
+        signingIn: true,
+        signInContinueUrl: startUrl
+      })
       useTroupeConnectStore.getState().cancelSignIn()
       expect(useTroupeConnectStore.getState()).toMatchObject({
         loading: false,
+        signingIn: false,
         signInContinueUrl: null
       })
     })

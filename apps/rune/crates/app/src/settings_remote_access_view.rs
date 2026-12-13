@@ -46,7 +46,7 @@ fn small(t: &'static Tokens, label: &str, variant: ButtonVariant, key: impl Into
     Button::new(label).variant(variant).size(ButtonSize::Xs).build(t).key(key.into())
 }
 
-/// "Continue to GitHub" while a web poll sign-in waits on a GitHub tab the browser blocked
+/// "Continue to GitHub" while a web poll sign-in waits on a GitHub tab the browser may have blocked
 /// (React `ContinueToGithub`): the tap opens it inside its own gesture.
 pub(crate) fn continue_to_github(s: &State, t: &'static Tokens, key: &str) -> Option<El> {
     s.troupe_connect.oauth_poll.as_ref()?;
