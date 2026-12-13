@@ -38,12 +38,13 @@ fn icon_button<S: 'static>(t: &Tokens, glyph: &'static rune::Icon, label: &str, 
     IconActionButton::new(glyph, label).size(IconActionSize::Sm).disabled(disabled).build(t).on_press(press)
 }
 
-fn text_button<S: 'static>(t: &'static Tokens, label: &str, pressed: bool, press: impl Fn(&mut S) + 'static) -> El {
+fn text_button<S: 'static>(t: &'static Tokens, label: &str, title: &str, pressed: bool, press: impl Fn(&mut S) + 'static) -> El {
     crate::Button::new(label)
         .variant(crate::ButtonVariant::Ghost)
         .size(crate::ButtonSize::Xs)
         .build(t)
         .checked(pressed)
+        .help(title)
         .on_press(press)
 }
 
@@ -103,8 +104,8 @@ fn image_view<S: 'static>(t: &'static Tokens, lens: Lens<S>, path: &str, viewer:
     let controls = vec![
         icon_button::<S>(t, &i::ZOOM_OUT, "Zoom out", false, move |s| lens(s).zoom_by(&out, -1, scale)),
         icon_button::<S>(t, &i::ZOOM_IN, "Zoom in", false, move |s| lens(s).zoom_by(&inn, 1, scale)),
-        text_button::<S>(t, "1:1", viewer.zoom == Zoom::Scale(1.0), move |s| lens(s).set_zoom(&one, Zoom::Scale(1.0))),
-        text_button::<S>(t, "Fit", viewer.zoom == Zoom::Fit, move |s| lens(s).set_zoom(&fit, Zoom::Fit)),
+        text_button::<S>(t, "1:1", "Actual size", viewer.zoom == Zoom::Scale(1.0), move |s| lens(s).set_zoom(&one, Zoom::Scale(1.0))),
+        text_button::<S>(t, "Fit", "Fit to pane", viewer.zoom == Zoom::Fit, move |s| lens(s).set_zoom(&fit, Zoom::Fit)),
     ];
     let facts = [
         natural.map(|[w, h]| format!("{w} × {h}")),
