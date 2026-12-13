@@ -101,6 +101,9 @@ pub struct HostForm {
     pub saving: bool,
     /// The keys in `~/.ssh` and what the host says about the typed path (`ssh_keys`).
     pub keys: crate::ssh_keys::KeyHelp,
+    /// The password and key passphrase fields show their text (`SecretInput`'s Show/Hide).
+    pub show_password: bool,
+    pub show_passphrase: bool,
 }
 
 /// The open host menu: the host id, the secondary-press point (none when it opened from More),
