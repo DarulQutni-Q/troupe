@@ -911,7 +911,7 @@ impl AcpManager {
             command_id,
             SubagentSessions::Advertise,
         )
-            .await
+        .await
     }
 
     /// Spawn the Codex ACP agent against one Account's home without the
@@ -942,7 +942,7 @@ impl AcpManager {
             command_id,
             SubagentSessions::Advertise,
         )
-            .await
+        .await
     }
 
     /// Spawn an ACP agent: launch the subprocess, complete `initialize`, and
