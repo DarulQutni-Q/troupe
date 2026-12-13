@@ -703,7 +703,7 @@ fn chat_row(s: &State, t: &'static Tokens, chat: &Chat, open: bool, peek: bool) 
         // control whose own opacity is 0, as React's `opacity-0` button is not skipped.
         .focusable(true)
         .focus_ring(2.0, 0.0, c.focus_ring)
-        .child(icon(glyph("MoreHorizontal"), 14.0).color(c.muted_foreground).group_opacity(rest, 1.0))
+        .child(icon(glyph("MoreHorizontal"), 14.0).color(c.muted_foreground))
         .on_press(move |s: &mut State| s.open_chat_dropdown(&more_row));
     let facts = crate::rail_live_view::chat_facts(s, chat);
     // The stack's cutouts take the row's surface: the keycap, the hover wash, or the rail.
@@ -721,9 +721,13 @@ fn chat_row(s: &State, t: &'static Tokens, chat: &Chat, open: bool, peek: bool) 
     // over its right end (`RailChatRowMore`, `right-3`). The same elements in both states keep
     // the focused "More actions" button's path, so focus stays on it. Over the title, the
     // pop-out wears the hover wash so the title's end doesn't show through.
-    let mut hover_actions = row().key("rail-chat-hover-actions").gap(4.0).items_center().pin(None, Some(-2.0), Some(0.0), None);
+    // The fade sits on this container, under the row's group: a control with its own `hover`
+    // is a hover group itself, so a glyph inside one would follow that control, not the row.
+    // `group_opacity` leaves the controls' own opacity alone, so Tab still reaches them.
+    let mut hover_actions =
+        row().key("rail-chat-hover-actions").gap(4.0).items_center().pin(None, Some(-2.0), Some(0.0), None).group_opacity(rest, 1.0);
     if let Some(popout) = crate::thread_window::popout_button(t, &chat.session_id, chat.label()) {
-        hover_actions = hover_actions.fill(surface(true)).radius(4.0).child(popout.group_opacity(rest, 1.0));
+        hover_actions = hover_actions.fill(surface(true)).radius(4.0).child(popout);
     }
     let trailing = row()
         .key("rail-chat-actions")
