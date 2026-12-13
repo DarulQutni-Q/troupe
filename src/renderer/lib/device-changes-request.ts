@@ -227,7 +227,9 @@ export async function noteDeviceAuthenticated(
   stateKey = key
   requester = requestChanges ?? null
   if (access === 'full-control') {
-    if (previous.status === 'requested' || previous.status === 'asking') {
+    // Only the device and host the request was open on was approved;
+    // switching to a host where it already has full control is not.
+    if (sameDevice && (previous.status === 'requested' || previous.status === 'asking')) {
       void logFrontendError({
         level: 'info',
         source: 'deviceChangesRequest',
