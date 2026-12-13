@@ -50,7 +50,7 @@ export function DeviceChangesBanner(): React.JSX.Element | null {
       <div className="pointer-events-auto flex max-w-full flex-col gap-1 rounded-lg border border-border bg-popover px-3 py-1.5 text-xs text-muted-foreground shadow-sm">
         <div className="flex max-w-full items-center gap-2">
           {request.status === 'asking' ? <Spinner size={12} decorative /> : null}
-          <span className="truncate">
+          <span className="min-w-0">
             {request.status === 'requested'
               ? REMOTE_ACCESS_COPY['banner.viewOnly.requested']
               : formatChangesStatusLine(request.status, request.refusal, request.hostName)}
