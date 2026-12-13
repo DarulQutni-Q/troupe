@@ -720,14 +720,18 @@ fn chat_row(s: &State, t: &'static Tokens, chat: &Chat, open: bool, peek: bool) 
     // The trail keeps its place and goes invisible (`RailChatTrailSlot`), and the actions sit
     // over its right end (`RailChatRowMore`, `right-3`). The same elements in both states keep
     // the focused "More actions" button's path, so focus stays on it. Over the title, the
-    // pop-out wears the hover wash so the title's end doesn't show through.
+    // pop-out sits on the hover wash, which the title's end fades into.
     // The fade sits on this container, under the row's group: a control with its own `hover`
     // is a hover group itself, so a glyph inside one would follow that control, not the row.
     // `group_opacity` leaves the controls' own opacity alone, so Tab still reaches them.
     let mut hover_actions =
         row().key("rail-chat-hover-actions").gap(4.0).items_center().pin(None, Some(-2.0), Some(0.0), None).group_opacity(rest, 1.0);
     if let Some(popout) = crate::thread_window::popout_button(t, &chat.session_id, chat.label()) {
-        hover_actions = hover_actions.fill(surface(true)).radius(4.0).child(popout);
+        let wash = surface(true);
+        hover_actions = hover_actions
+            .pl(16.0)
+            .linear_gradient(std::f32::consts::FRAC_PI_2, [(0.0, wash.alpha(0.0)), (0.25, wash), (1.0, wash)])
+            .child(popout);
     }
     let trailing = row()
         .key("rail-chat-actions")
