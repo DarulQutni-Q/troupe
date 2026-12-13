@@ -764,7 +764,7 @@ fn strip_blank_lead(text: &str) -> &str {
 }
 
 /// `parseFencedBlock`.
-fn fenced_block(text: &str) -> Option<Context> {
+pub(crate) fn fenced_block(text: &str) -> Option<Context> {
     let lines: Vec<&str> = text.split('\n').collect();
     if lines.len() < 3 {
         return None;
