@@ -42,6 +42,9 @@ mod automation_run_view;
 mod automation_schedule;
 mod automation_secrets;
 mod automation_step_fields;
+mod automation_suggestions;
+#[cfg(test)]
+mod automation_suggestions_tests;
 mod automation_templates;
 mod automations;
 #[cfg(test)]
