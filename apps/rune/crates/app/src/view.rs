@@ -223,6 +223,7 @@ fn screen(s: &State, t: &'static Tokens, cx: &mut Cx<State>, caption: Caption, l
     ui::editor::layer(s, editors, editors_mut, t, layer);
     crate::tool_strip::menu(s, t, layer);
     crate::strip_qr::overlay(s, t, layer);
+    crate::updater_toast::confirm(s, t, layer);
     crate::remote_access_popover_view::overlay(s, t, layer);
     crate::term_close::build(s, t, phone, layer);
     crate::command_history::build(s, t, phone, window.1, layer);
@@ -295,9 +296,15 @@ pub(crate) fn toaster_el(s: &State, t: &'static Tokens) -> El {
                         s.fs_watch_action(id);
                         s.popout_toast_action(id);
                         s.run_copy_prompt_toast(id);
+                        s.updater_toast_action(id);
                     }) as Box<dyn Fn(&mut State)>)
                 },
-                |id| Some(Box::new(move |s: &mut State| s.fs_watch_cancel(id)) as Box<dyn Fn(&mut State)>),
+                |id| {
+                    Some(Box::new(move |s: &mut State| {
+                        s.fs_watch_cancel(id);
+                        s.updater_toast_cancel(id);
+                    }) as Box<dyn Fn(&mut State)>)
+                },
             ))
 }
 

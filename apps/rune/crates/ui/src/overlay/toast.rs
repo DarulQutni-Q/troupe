@@ -9,7 +9,7 @@ use theme::Tokens;
 
 use crate::paint::shadows;
 use crate::type_::sans;
-use crate::{Button, ButtonSize, ButtonVariant};
+use crate::{Button, ButtonSize, ButtonVariant, Spinner};
 
 /// How long a toast stays, in seconds (`duration={4000}`).
 pub const DURATION: f64 = 4.0;
@@ -24,6 +24,8 @@ pub enum ToastKind {
     Error,
     Warning,
     Info,
+    /// `toast.loading`: a spinner in the icon slot, for work that is still running.
+    Loading,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -149,6 +151,15 @@ impl Toasts {
         }
     }
 
+    /// Replaces toast `id`'s words in place (sonner's `toast(…, { id })` on a live id): it keeps
+    /// its place in the stack and its clock.
+    pub fn update(&mut self, id: u64, title: impl Into<String>, description: Option<&str>) {
+        if let Some(t) = self.list.iter_mut().find(|t| t.id == id) {
+            t.title = title.into();
+            t.description = description.map(str::to_owned);
+        }
+    }
+
     /// Gives toast `id` an action button.
     pub fn action(&mut self, id: u64, label: impl Into<String>) {
         if let Some(t) = self.list.iter_mut().find(|t| t.id == id) {
@@ -243,7 +254,7 @@ impl Toasts {
             .on_hover_change_any(|_, tx| tx.request_poll());
         for toast in self.visible() {
             let glyph = match toast.kind {
-                ToastKind::Message => None,
+                ToastKind::Message | ToastKind::Loading => None,
                 ToastKind::Success => Some(("CircleCheck", c.foreground)),
                 ToastKind::Error => Some(("XCircle", c.foreground)),
                 ToastKind::Warning => Some(("AlertTriangle", c.foreground)),
@@ -266,6 +277,8 @@ impl Toasts {
                 .border(1.0, c.border);
             if let Some((name, ink)) = glyph {
                 card = card.child(icon(theme::icons::named(name).expect("bundled icon"), 16.0).color(ink).a11y_hidden());
+            } else if toast.kind == ToastKind::Loading {
+                card = card.child(Spinner::new().size(16.0).decorative().build(c.muted_foreground, false));
             }
             card = card.child(body);
             if let Some(label) = &toast.cancel {
