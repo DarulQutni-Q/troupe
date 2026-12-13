@@ -39,7 +39,10 @@ export const SHELL: Surface[] = [
     area: 'side-panel',
     title: 'Notes side panel',
     source: { screen: 'side-panel', name: 'notes' },
-    steps: [DASHBOARD, step('b-notes', [click(label('Notes'))], see('Add a note…'))]
+    steps: [
+      DASHBOARD,
+      step('b-notes', [click(label('Notes'))], see('Open a chat to keep notes on it.'))
+    ]
   },
   {
     id: 'shell.not-found',
