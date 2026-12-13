@@ -31,9 +31,16 @@ fn text_of(rt: &Runtime<State>, key: &str) -> String {
         .unwrap_or_default()
 }
 
+/// The active host is this desktop's own supervised server.
+fn local(s: &mut State) {
+    s.host_switcher.is_local_supervised = true;
+    s.host_switcher.active_host_id = model::remote_cache::LOCAL_HOST_ID.into();
+}
+
 /// The strip with `setup` applied first, and the popover opened by its button.
 fn popover(setup: impl FnOnce(&mut State)) -> Runtime<State> {
     let mut s = loaded();
+    local(&mut s);
     s.first_run.remote_policy = Some("unrestricted".into());
     // The active host is this desktop: it holds the host-local credential.
     s.first_run.config = Some(crate::device_trust_tests::host_config());
@@ -60,6 +67,7 @@ fn signed_in(s: &mut State) {
 #[test]
 fn the_desktop_strip_has_a_remote_access_button_that_opens_the_popover() {
     let mut s = loaded();
+    local(&mut s);
     s.first_run.config = Some(crate::device_trust_tests::host_config());
     let mut rt = runtime_with(s, (1280.0, 800.0));
     redraw(&mut rt);
@@ -274,4 +282,41 @@ fn end_to_end_encrypted_only_shows_the_lock_while_online() {
         }
     });
     assert!(!present(&connecting, "remote-access-popover-lock"), "only while online");
+}
+
+#[test]
+fn a_desktop_connected_to_a_remote_host_has_no_remote_access_button() {
+    // React's popover is about this computer (the Tauri host's own status), so another host's
+    // sharing state must not read as "this computer".
+    let mut s = loaded();
+    local(&mut s);
+    s.host_switcher.active_host_id = "remote-1".into();
+    s.first_run.config = Some(crate::device_trust_tests::host_config());
+    let mut rt = runtime_with(s, (1280.0, 800.0));
+    redraw(&mut rt);
+    assert!(!present(&rt, BUTTON));
+    let mut attached = loaded();
+    attached.host_switcher.is_local_supervised = false;
+    let mut rt = runtime_with(attached, (1280.0, 800.0));
+    redraw(&mut rt);
+    assert!(!present(&rt, BUTTON), "an attached server may be on another machine too");
+}
+
+fn button_info(rt: &Runtime<State>) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(BUTTON) && !e.exiting).expect("the button")
+}
+
+#[test]
+fn the_button_is_named_remote_access_and_says_the_status_while_online() {
+    let rt = popover(|_| {});
+    let info = button_info(&rt);
+    assert_eq!(info.label.as_deref(), Some("Remote access"));
+    assert_eq!(info.description, None, "nothing extra while it is off");
+    let rt = popover(|s| {
+        signed_in(s);
+        linked(s, true);
+    });
+    let info = button_info(&rt);
+    assert_eq!(info.label.as_deref(), Some("Remote access"), "the name stays the page's");
+    assert_eq!(info.description.as_deref(), Some("HOME is online"), "React's sr-only title");
 }
