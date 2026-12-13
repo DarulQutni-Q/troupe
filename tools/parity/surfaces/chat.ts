@@ -25,6 +25,8 @@ const LAUNCHER_FALLBACK =
 const NO_CLAUDE =
   'needs a Claude agent signed in with accounts, which the seeded world does not hold'
 const NO_CODEX = 'needs a Codex agent signed in with accounts, which the seeded world does not hold'
+const NO_ANTIGRAVITY =
+  'needs an Antigravity agent signed in with accounts, which the seeded world does not hold'
 const chatMenu = click(css('button[aria-label^="More actions for How does"]'))
 
 const THREAD_WINDOW = {
@@ -358,6 +360,22 @@ export const CHAT: Surface[] = [
     title: 'Codex limit notice menu',
     source: { overlay: ['components/chat/codex-account/CodexLimitNotice.tsx'] },
     blocked: NO_CODEX,
+    steps: []
+  },
+  {
+    id: 'chat.antigravity-account-chip',
+    area: 'chat',
+    title: 'Antigravity account chip menu',
+    source: { overlay: ['components/chat/antigravity-account/AntigravityAccountChip.tsx'] },
+    blocked: NO_ANTIGRAVITY,
+    steps: []
+  },
+  {
+    id: 'chat.antigravity-limit-notice',
+    area: 'chat',
+    title: 'Antigravity limit notice menu',
+    source: { overlay: ['components/chat/antigravity-account/AntigravityLimitNotice.tsx'] },
+    blocked: NO_ANTIGRAVITY,
     steps: []
   },
   {

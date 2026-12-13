@@ -244,7 +244,8 @@ export const RUNE_SHELL_SURFACES: ReadonlySet<string> = new Set([
   'settings.remote-access-setup',
   'phone.journey-mobile-back-stack-tail',
   'phone.journey-mobile-toast-dock-clearance',
-  'phone.journey-text-field-zoom'
+  'phone.journey-text-field-zoom',
+  'phone.journey-viewport-cutoff'
 ])
 
 const RUNE_UNIT_BY_AREA: Record<AreaId, string> = {
