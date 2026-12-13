@@ -1592,6 +1592,13 @@ impl State {
         self.sync.revisions.contains_key(&shared)
     }
 
+    /// A test state past its boot reads: `shared` counts as read at `revision`, the way the
+    /// answer of the boot read leaves it.
+    #[cfg(test)]
+    pub(crate) fn mark_shared_read(&mut self, shared: Shared, revision: u64) {
+        self.sync.revisions.insert(shared, revision);
+    }
+
     /// A remember is waiting, or a newer write is queued behind one on the wire.
     pub(crate) fn auth_methods_held(&self) -> bool {
         self.sync.auth_methods_pending || self.sync.queued.contains_key(&Shared::AcpAuthMethods)
