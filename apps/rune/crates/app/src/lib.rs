@@ -460,6 +460,8 @@ mod subagent_tick;
 mod subagent_tick_tests;
 mod policy_off;
 mod policy_off_view;
+#[cfg(test)]
+mod first_run_sign_in_tests;
 mod sync;
 mod sync_unread;
 #[cfg(test)]
