@@ -284,10 +284,11 @@ pub fn context_ring<S: 'static>(t: &'static Tokens, key: &str, usage: &UsageView
             .child(text(name.to_owned()).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).grow(1.0))
             .child(text(token_count(n)).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground))
     };
-    // `RollingText`: the digits roll to their new value on the 400 ms curve of the ring and bar.
+    // `RollingText`: the digits roll to their new value on the 400 ms curve of the ring and bar;
+    // reduced motion lands the value at once (`motion-reduce:transition-none`).
     let kit = theme::kit(&t.family, t.dark);
     let rolling = |name: String, label: String, ink: rune::Color| {
-        rune_kit::RollingText::new(name, label).font(sans(12.0, 400.0, 16.0)).color(ink).duration(0.4).build(kit)
+        rune_kit::RollingText::new(name, label).font(sans(12.0, 400.0, 16.0)).color(ink).duration(0.4).reduced_motion(crate::base::shimmer_text::reduced_motion()).build(kit)
     };
     let card = col()
         .key(format!("{key}-context-card"))
