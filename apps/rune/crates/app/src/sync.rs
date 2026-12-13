@@ -69,6 +69,8 @@ pub(crate) enum Pending {
     ReadDiffMode,
     /// This device's automation suggestion snoozes.
     ReadSnoozes,
+    /// This device's seen record of chats' changed files (`changes-seen`).
+    ReadChangesSeen,
     /// Mention recents for one `(project, cwd)` partition; `legacy` reads the unscoped key.
     ReadMentionRecents { partition: String, legacy: bool },
     /// A composer's saved draft (`chat-draft/…`, `last-launch-draft/…`) and its read sequence.
@@ -929,6 +931,10 @@ impl State {
             Pending::ReadDiffMode => match result {
                 Ok(reply) => self.diff_mode_loaded(stored_value(reply)),
                 Err(e) => self.diff_mode_unread(&e.code),
+            },
+            Pending::ReadChangesSeen => match result {
+                Ok(reply) => self.changes_seen_loaded(stored_value(reply)),
+                Err(e) => self.changes_seen_unread(&e.code),
             },
             Pending::ReadSnoozes => match result {
                 Ok(reply) => self.snoozes_loaded(stored_value(reply)),
