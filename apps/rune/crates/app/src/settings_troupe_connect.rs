@@ -528,6 +528,8 @@ impl State {
                             self.troupe_connect.model.host_status = Some(status);
                             // A sheet already on Sign in with GitHub draws the QR once the link exists.
                             self.remote_access_sync_github_qr();
+                            // Linking or the relay can give Pair without GitHub its route (H3).
+                            self.device_trust_reconcile();
                             if first_status {
                                 // This computer and the encrypted-relay row draw only now.
                                 self.settings_row_arrived();

@@ -438,3 +438,36 @@ fn search_for_the_old_switch_lands_on_let_my_devices_make_changes() {
     let hits = model::settings::search::search("tunnel", &index);
     assert_eq!(hits[0].entry.page, PAGE);
 }
+
+#[test]
+fn add_a_device_opens_on_github_with_the_connect_app_origin() {
+    // React's sheet opens on the recommended way, with the QR ready when the link exists.
+    let mut rt = page(|s| {
+        signed_in(s);
+        linked(s, true);
+        s.troupe_connect.model.meta = Some(model::connect::ConnectMetaReply {
+            connect_public_url: "https://connect.example.org".into(),
+            app_public_url: "https://app.example.org/".into(),
+            issuer_public_spki: String::new(),
+            default_max_hosts: 3,
+            pro_max_hosts: 10,
+            dev_auth_enabled: false,
+        });
+    });
+    tap(&mut rt, anchor::ADD_DEVICE);
+    assert_eq!(rt.state.remote_access.choice, Some(AddChoice::Github));
+    let id = rt.state.troupe_connect.model.host_status.as_ref().unwrap().host_id.clone();
+    assert_eq!(rt.state.remote_access_host_link(), Some(format!("https://app.example.org/c/{id}")));
+    assert!(rt.state.remote_access.github_qr.is_some(), "the QR is built on open");
+}
+
+#[test]
+fn a_signed_in_account_at_its_limit_shows_the_limit_before_any_link_request() {
+    // React derives the limit from the loaded entitlement when there is no quota error yet.
+    let rt = page(|s| {
+        signed_in(s);
+        s.troupe_connect.model.entitlement = Some(ConnectEntitlement { plan: "free".into(), max_hosts: 3, active_hosts: 3 });
+    });
+    assert!(status_title(&rt).ends_with("isn't linked"), "{}", status_title(&rt));
+    assert!(shows(&rt, "You've linked 3 of 3 computers."));
+}

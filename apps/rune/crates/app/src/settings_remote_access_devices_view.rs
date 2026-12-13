@@ -483,6 +483,12 @@ pub(crate) fn add_device_sheet(s: &State, t: &'static Tokens, phone: bool, layer
     let mut pair_body = vec![muted(t, fill("addDevice.pair.description", &[("name", &name)]))];
     if let Some((reason, cause)) = blocked {
         let mut line = row().key("remote-access-pair-blocked-conflict").gap(6.0).items_center().flex_wrap().child(muted(t, reason));
+        if reason == crate::settings_remote_access::SERVER_CONFIG_FAILED {
+            line = line.child(
+                crate::settings_remote_access_view::link(t, "Try again", "remote-access-pair-config-retry")
+                    .on_press(|s: &mut State| s.load_server_config()),
+            );
+        }
         if let Some(cause) = cause {
             line = line.child(
                 crate::settings_remote_access_view::link(t, copy("conflict.change"), "remote-access-pair-blocked-change").on_press(move |s: &mut State| {

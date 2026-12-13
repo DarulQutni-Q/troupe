@@ -251,6 +251,8 @@ impl State {
             // so the Web address row never shows or copies the old URL.
             if let Some(status) = self.about.tunnel.status.as_mut() { status["tunnel"] = Value::Null; }
             self.about.tunnel.generation += 1;
+            // In flight like a load: no second save starts before the new status lands.
+            self.about.tunnel.loading = true;
             self.about_send(AboutFetch::TunnelStatus, post("/server/tunnel/status", json!({})));
         }
         if tag == AboutFetch::TunnelStatus {

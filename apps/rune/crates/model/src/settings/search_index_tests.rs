@@ -3,6 +3,15 @@
 use super::{APP, PROJECT, app, project};
 use crate::settings::search::{Entry, Runtime, search};
 
+/// React's `REMOTE_ACCESS_PAGE_ID`, read from `remote-access-copy.ts` (not assumed).
+fn react_remote_access_page_id() -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../../src/renderer/components/settings/remote-access/remote-access-copy.ts");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let rest = text.split("export const REMOTE_ACCESS_PAGE_ID = '").nth(1).expect("REMOTE_ACCESS_PAGE_ID");
+    rest.split('\'').next().unwrap_or_default().to_owned()
+}
+
 /// `(categoryId, label, description, keywords)` of each entry in the TS array after `marker`.
 fn react_entries(file: &str, marker: &str) -> Vec<(String, String, String, Vec<String>)> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src/renderer/pages").join(file);
@@ -19,7 +28,7 @@ fn react_entries(file: &str, marker: &str) -> Vec<(String, String, String, Vec<S
             return crate::remote_access::copy(key.split('\'').next().unwrap_or_default()).to_owned();
         }
         if rest.starts_with("REMOTE_ACCESS_PAGE_ID") {
-            return "remote-access".to_owned();
+            return react_remote_access_page_id();
         }
         if !rest.starts_with('\'') {
             return String::new();

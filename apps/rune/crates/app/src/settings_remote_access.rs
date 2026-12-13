@@ -17,6 +17,11 @@ pub const PAGE: &str = remote_access::PAGE;
 pub const ADVANCED: &str = remote_access::anchor::ADVANCED;
 /// Overlay key of the Add a device sheet.
 pub const ADD_DEVICE: &str = "remote-access-add-device-sheet";
+/// The hosted Troupe web app (React `DEFAULT_APP_URL`).
+const DEFAULT_APP_URL: &str = "https://app.usetroupe.dev";
+/// Why Pair without GitHub waits on a web client whose server settings did not load; the sheet
+/// offers Try again (React's `ServerQrPanel` cannot mount without them either).
+pub(crate) const SERVER_CONFIG_FAILED: &str = "Could not load the server settings.";
 /// The page reads its sources again this often while it is open (D13: no Refresh button).
 pub const REFRESH_SECS: f64 = 30.0;
 /// How long a "Change" link's neutral ring stays on the control it focused.
@@ -171,6 +176,8 @@ impl State {
         self.remote_access.sheet_open = true;
         self.remote_access.choice = None;
         self.overlays.open(ADD_DEVICE);
+        // React's sheet opens on the recommended way, Sign in with GitHub.
+        self.remote_access_choose(AddChoice::Github);
     }
 
     /// Pick a way in. Pairing mints its code through device trust, which owns the panel; a
@@ -202,7 +209,16 @@ impl State {
     /// once this computer is linked.
     pub(crate) fn remote_access_host_link(&self) -> Option<String> {
         let status = self.troupe_connect.model.host_status.as_ref().filter(|s| s.linked)?;
-        Some(format!("https://{}", remote_access::fill("addDevice.github.link", &[("hostId", &status.host_id)])))
+        // The Connect server's advertised web app origin, else the hosted one (React `appUrl`).
+        let app = self
+            .troupe_connect
+            .model
+            .meta
+            .as_ref()
+            .map(|meta| meta.app_public_url.trim_end_matches('/'))
+            .filter(|url| !url.is_empty())
+            .unwrap_or(DEFAULT_APP_URL);
+        Some(format!("{app}/c/{}", status.host_id))
     }
 
     /// The sheet's Copy: the host link on the clipboard.
@@ -245,6 +261,9 @@ impl State {
             // A server whose `/server/config` this client reads (or is reading) pairs as the old
             // Connect another device card did; a shared-live client needs full control.
             let config = self.about.config.is_some() || matches!(self.about.load, crate::settings_server::Load::Loading);
+            if self.first_run.standalone_server && matches!(self.about.load, crate::settings_server::Load::Failed) {
+                return Some((SERVER_CONFIG_FAILED, None));
+            }
             let view_only = self.device_trust.list.current_device_access == Some(troupe_protocol::ws::DeviceAccess::ViewOnly);
             let can_pair = !view_only && (self.first_run.standalone_server || config || self.remote_access_web_device_may_pair());
             if !can_pair {
@@ -313,7 +332,14 @@ impl State {
             signed_in: m.session.is_some(),
             linked: status.is_some_and(|s| s.linked),
             relay_connected: status.is_some_and(|s| s.relay_connected),
-            limit: m.quota_exceeded.as_ref().map(|q| (q.active_hosts, q.max_hosts)),
+            // A quota error, else (React) a signed-in, unlinked account already at its limit.
+            limit: m.quota_exceeded.as_ref().map(|q| (q.active_hosts, q.max_hosts)).or_else(|| {
+                let linked = status.is_some_and(|s| s.linked);
+                m.entitlement
+                    .as_ref()
+                    .filter(|e| m.session.is_some() && !linked && e.active_hosts >= e.max_hosts)
+                    .map(|e| (e.active_hosts, e.max_hosts))
+            }),
             writes: self.troupe_connect.notice_host_writes == Some(true),
             web_url,
         })
