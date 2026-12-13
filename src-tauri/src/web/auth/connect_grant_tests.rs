@@ -792,7 +792,7 @@ fn linked_host() -> LinkedHost {
 
 impl LinkedHost {
     fn grant_payload(&self, client: &EcdsaKeyPair, client_spki: &str, github_user_id: u64) -> (Challenge, serde_json::Value) {
-        let mut ch = Challenge::new(self.dir.path().to_path_buf(), "ws").unwrap();
+        let ch = Challenge::new(self.dir.path().to_path_buf(), "ws").unwrap();
         let nonce = ch.payload()["nonce"].as_str().unwrap().to_string();
         let now_ms = crate::web::auth::challenge::now();
         let grant = mint_grant(
@@ -823,7 +823,7 @@ impl LinkedHost {
     }
 
     fn credential_payload(&self, client: &EcdsaKeyPair, client_spki: &str, credential: &str) -> (Challenge, serde_json::Value) {
-        let mut ch = Challenge::new(self.dir.path().to_path_buf(), "ws").unwrap();
+        let ch = Challenge::new(self.dir.path().to_path_buf(), "ws").unwrap();
         let nonce = ch.payload()["nonce"].as_str().unwrap().to_string();
         let signature = sign_fixed(client, &transcript(&self.host_id, "ws", &nonce, credential, client_spki));
         let payload = json!({
