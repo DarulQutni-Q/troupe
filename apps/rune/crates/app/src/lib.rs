@@ -469,6 +469,8 @@ mod ssh;
 mod ssh_files_view;
 mod ssh_form;
 mod ssh_hosts_view;
+mod ssh_keys;
+mod ssh_keys_view;
 mod ssh_view;
 #[cfg(test)]
 mod subagent_panel_tests;
@@ -497,6 +499,7 @@ mod tool_strip;
 mod strip_qr;
 mod remote_access_popover;
 mod remote_access_popover_view;
+mod shell_ticks;
 #[cfg(test)]
 mod connection_tests;
 #[cfg(test)]
@@ -1071,6 +1074,8 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= connection_changed;
     let (qr_changed, next_qr) = state.strip_qr_tick();
     changed |= qr_changed;
+    let (shell_changed, next_shell) = state.shell_ticks(now, tx);
+    changed |= shell_changed;
     state.refocus_after_close(tx);
     state.focus_new_terminal(tx);
     changed |= state.blink_flipped();
@@ -1264,6 +1269,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         next_connection,
         next_parked,
         next_qr,
+        next_shell,
     ];
     for due in waits.into_iter().flatten() {
         tx.wake_at(due);
