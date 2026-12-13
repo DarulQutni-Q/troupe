@@ -46,7 +46,6 @@ pub async fn install(
 ) -> Result<(), String> {
     let Some(binary) = launch::find() else {
         tracing::info!(
-            target: "termul::web::hosted_browser",
             "browser host off: no Chrome, Edge or Chromium found; install one or set {}",
             launch::PATH_VAR
         );
@@ -54,7 +53,6 @@ pub async fn install(
     };
     if options.no_sandbox {
         tracing::warn!(
-            target: "termul::web::hosted_browser",
             "Chromium runs without its sandbox ({}); a compromised tab is not contained by it",
             no_sandbox_because.unwrap_or(NO_SANDBOX_FLAG)
         );
@@ -115,7 +113,6 @@ pub async fn install(
     profile_control.attach(host.profile_control());
     browser_automation::set_browser_host(host);
     tracing::info!(
-        target: "termul::web::hosted_browser",
         internal = ?internal,
         no_sandbox = options.no_sandbox,
         "browser host registered"
@@ -188,7 +185,6 @@ pub async fn conformance_host(
     ));
     if let Err(error) = source.browser_for("conformance", &DataStore::Global).await {
         tracing::warn!(
-            target: "termul::web::hosted_browser",
             %error,
             "chromium conformance prewarm failed"
         );
