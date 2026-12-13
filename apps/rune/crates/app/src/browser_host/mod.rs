@@ -11,6 +11,7 @@ mod offline;
 mod replies;
 mod start_page;
 mod state;
+mod tab_mark;
 mod view;
 
 use client::ws::Command;
@@ -795,5 +796,7 @@ mod annotate_keys_tests;
 mod controls_tests;
 #[cfg(test)]
 mod offline_tests;
+#[cfg(test)]
+mod tab_mark_tests;
 #[cfg(test)]
 mod tests;

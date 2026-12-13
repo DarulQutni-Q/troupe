@@ -1422,6 +1422,9 @@ impl State {
                     self.kill_terminal_process(&terminal_id)
                 }
                 ui::workspace::Request::ReloadChat { session_id } => self.reload_chat(&session_id),
+                ui::workspace::Request::StopBrowserAgent { session_id } => {
+                    self.stop_browser_agent(session_id)
+                }
                 ui::workspace::Request::SaveAndCloseBulk { token, tabs } => {
                     self.save_and_close_bulk(token, tabs)
                 }
