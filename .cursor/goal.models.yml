@@ -1,0 +1,33 @@
+# Goal Mode — model pool and role defaults
+# Method 1 (UI): open .cursor/agents/goal-*.md → model field → Cursor dropdown
+# Method 2: change defaults below; agents without model in frontmatter inherit from here
+
+models:
+  # Project model pool — pick in agent dropdown
+  available:
+    - id: gpt-5.3-codex-high
+      label: Codex 5.3 High
+      for: [intake, master_plan, phase_plan]
+
+    - id: composer-2.5[fast=false]
+      label: Composer 2.5
+      for: [execute, verify]
+
+    - id: composer-2.5-fast
+      label: Composer 2.5 Fast
+      for: [execute]
+
+    - id: gpt-5.6-sol-medium
+      label: GPT-5.6 Sol Medium
+      for: [intake, master_plan, phase_plan, verify]
+
+  # Group defaults (fallback)
+  planning: gpt-5.3-codex-high
+  coding: composer-2.5[fast=false]
+
+  # Per-step overrides (override planning/coding)
+  intake: gpt-5.3-codex-high
+  master_plan: gpt-5.3-codex-high
+  phase_plan: gpt-5.3-codex-high
+  execute: composer-2.5[fast=false]
+  verify: composer-2.5[fast=false]
