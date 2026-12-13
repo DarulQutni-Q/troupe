@@ -659,7 +659,7 @@ fn without_a_host_the_browser_tool_is_advertised_fail_closed() {
                 "ok": false,
                 "code": "capability_unavailable",
                 "reason": "no_automation_host",
-                "message": "browser automation is only available on the desktop app"
+                "message": "browser automation is unavailable: no Chrome, Edge or Chromium was found, or the server was started with --no-browser-host"
             }),
             "{result}"
         );

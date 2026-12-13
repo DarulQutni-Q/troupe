@@ -168,10 +168,13 @@ screencast. The R11 perf lane proves the choice. `browser-idle` must stay under
 The Chromium sandbox stays on. Chromium refuses to run as root with its
 sandbox, and R0 measured that this host also blocks unprivileged user
 namespaces. So the host refuses to launch as root unless the operator passes
-`--browser-host-no-sandbox`, which is logged as a warning on every launch. A
-standalone server running as root leaves the default-on host off (one info
-line) unless that switch or `--browser-host` is given. Rune desktop
-(`--desktop`) passes it implicitly when it runs as root. On an ordinary user
+`--browser-host-no-sandbox`. A standalone server running as root leaves the
+default-on host off (one info line) unless that switch or `--browser-host` is
+given; `--browser-host` alone as root registers the host but logs a startup
+warning that every tab will fail until `--browser-host-no-sandbox` is passed.
+Rune desktop (`--desktop`) runs without the sandbox implicitly when it runs as
+root. Whenever Chromium runs without its sandbox, the server logs a warning at
+startup naming why: desktop mode as root, or the explicit switch. On an ordinary user
 account the sandbox works and no flag is needed.
 
 ### Idle lifecycle

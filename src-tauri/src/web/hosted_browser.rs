@@ -24,7 +24,7 @@ use crate::browser_automation::engine::chromium::{launch, ChromiumEngine, Tabs};
 use crate::browser_automation::hosted::HostedSurface;
 use crate::browser_automation::{self, DesktopBrowserHost, HostServices};
 use crate::browser_host::BrowserHost;
-use crate::web::desktop_mode::BrowserHostOptions;
+use crate::web::desktop_mode::{BrowserHostOptions, NO_SANDBOX_FLAG};
 use crate::web::{EventSink, ProjectRegistry, WsRelaySink};
 
 /// State-dir folder of everything the browser host writes.
@@ -38,6 +38,7 @@ const ROOT_DIR: &str = "browser-host";
 /// The perimeter could not bind, or the permission rendezvous is missing.
 pub async fn install(
     options: BrowserHostOptions,
+    no_sandbox_because: Option<&str>,
     state_dir: &Path,
     relay: &Arc<WsRelaySink>,
     persistence: &Arc<SessionPersistence>,
@@ -51,6 +52,13 @@ pub async fn install(
         );
         return Ok(());
     };
+    if options.no_sandbox {
+        tracing::warn!(
+            target: "termul::web::hosted_browser",
+            "Chromium runs without its sandbox ({}); a compromised tab is not contained by it",
+            no_sandbox_because.unwrap_or(NO_SANDBOX_FLAG)
+        );
+    }
     let internal = if options.allow_internal {
         InternalAddresses::Allow
     } else {

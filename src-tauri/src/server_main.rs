@@ -666,9 +666,17 @@ fn main() -> ExitCode {
         if let Some(reason) = launch.browser_host_off {
             info!("troupe-server: browser host off ({reason})");
         }
+        if launch.browser_host_tabs_will_fail {
+            warn!(
+                "troupe-server: --browser-host as root without --browser-host-no-sandbox: \
+                 every browser tab will fail, since Chromium refuses its sandbox as root; \
+                 pass --browser-host-no-sandbox or run the server as another user"
+            );
+        }
         if let Some(options) = launch.browser_host {
             if let Err(error) = termul_manager_lib::web::hosted_browser::install(
                 options,
+                launch.browser_host_no_sandbox_because,
                 &data_paths.state_dir,
                 &ws_relay,
                 &persistence,

@@ -30,6 +30,8 @@ fn no_launch_flags_leaves_the_arguments_untouched() {
             parent_pid: None,
             browser_host: Some(SANDBOXED_EXTERNAL),
             browser_host_off: None,
+            browser_host_no_sandbox_because: None,
+            browser_host_tabs_will_fail: false,
         }
     );
     assert_eq!(rest, args(&["--host", "127.0.0.1", "--port", "8190"]));
@@ -57,6 +59,8 @@ fn desktop_and_parent_pid_are_taken_off_the_arguments() {
                 allow_internal: true,
             }),
             browser_host_off: None,
+            browser_host_no_sandbox_because: None,
+            browser_host_tabs_will_fail: false,
         }
     );
     assert_eq!(rest, args(&["--host", "127.0.0.1", "--port", "8190"]));
@@ -247,6 +251,11 @@ fn rune_desktop_gets_the_browser_host_with_internal_access_and_no_sandbox_as_roo
         })
     );
     assert_eq!(flags.browser_host_off, None);
+    assert_eq!(
+        flags.browser_host_no_sandbox_because,
+        Some("desktop mode runs as root")
+    );
+    assert!(!flags.browser_host_tabs_will_fail);
 }
 
 #[test]
@@ -269,8 +278,25 @@ fn a_standalone_root_server_needs_the_no_sandbox_switch_or_an_explicit_ask() {
             allow_internal: false,
         })
     );
+    assert_eq!(
+        flags.browser_host_no_sandbox_because,
+        Some("--browser-host-no-sandbox was given")
+    );
+    assert!(!flags.browser_host_tabs_will_fail);
     let (flags, _) = LaunchFlags::take_with(args(&["--browser-host"]), root).unwrap();
     assert_eq!(flags.browser_host, Some(SANDBOXED_EXTERNAL));
+    assert_eq!(flags.browser_host_no_sandbox_because, None);
+    assert!(flags.browser_host_tabs_will_fail);
+}
+
+#[test]
+fn a_sandboxed_host_has_no_sandbox_warning_and_working_tabs() {
+    let (flags, _) = take(&["--desktop"]).unwrap();
+    assert_eq!(flags.browser_host_no_sandbox_because, None);
+    assert!(!flags.browser_host_tabs_will_fail);
+    let (flags, _) = take(&["--no-browser-host", "--browser-host-no-sandbox"]).unwrap();
+    assert_eq!(flags.browser_host, None);
+    assert_eq!(flags.browser_host_no_sandbox_because, None);
 }
 
 #[test]

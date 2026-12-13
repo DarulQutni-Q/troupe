@@ -37,7 +37,18 @@ pub struct LaunchFlags {
     pub browser_host: Option<BrowserHostOptions>,
     /// Why the browser host is off, for the one startup log line.
     pub browser_host_off: Option<&'static str>,
+    /// Why Chromium runs without its sandbox, for the startup warning.
+    /// `Some` exactly when the host is on with `no_sandbox`.
+    pub browser_host_no_sandbox_because: Option<&'static str>,
+    /// `--browser-host` asked for the host as root without
+    /// `--browser-host-no-sandbox`: it registers, but every tab fails.
+    pub browser_host_tabs_will_fail: bool,
 }
+
+/// `browser_host_no_sandbox_because` for desktop mode as root.
+pub const NO_SANDBOX_DESKTOP_ROOT: &str = "desktop mode runs as root";
+/// `browser_host_no_sandbox_because` for the explicit switch.
+pub const NO_SANDBOX_FLAG: &str = "--browser-host-no-sandbox was given";
 
 /// The `--browser-host-*` switches.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -155,6 +166,13 @@ impl LaunchFlags {
                 rest.push(arg);
             }
         }
+        let no_sandbox_because = if browser.no_sandbox {
+            Some(NO_SANDBOX_FLAG)
+        } else if flags.desktop && env.is_root {
+            Some(NO_SANDBOX_DESKTOP_ROOT)
+        } else {
+            None
+        };
         if flags.desktop {
             browser.allow_internal = true;
             browser.no_sandbox |= env.is_root;
@@ -172,6 +190,8 @@ impl LaunchFlags {
         };
         if flags.browser_host_off.is_none() {
             flags.browser_host = Some(browser);
+            flags.browser_host_no_sandbox_because = no_sandbox_because;
+            flags.browser_host_tabs_will_fail = env.is_root && !browser.no_sandbox;
         }
         Ok((flags, rest))
     }

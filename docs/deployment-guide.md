@@ -120,9 +120,10 @@ The opt-in self-updater selects its manifest key from the architecture the binar
 
 `troupe-server` serves the agent `browser` tool and the browser pane from a headless Chrome, Edge or Chromium on the host, on by default. It looks in the standard install paths and on `PATH` (`TROUPE_CHROMIUM_PATH` picks a binary). Without a browser it logs one info line and starts without the host; the tool then answers `capability_unavailable`. Chromium is only started when a tab is opened, so startup is not slower.
 
-- Turn it off with `--no-browser-host` or `TROUPE_BROWSER_HOST=0`. `--browser-host` is still accepted and does nothing extra.
+- Turn it off with `--no-browser-host` or `TROUPE_BROWSER_HOST=0`. `--browser-host` is still accepted: it beats `TROUPE_BROWSER_HOST=0`, and as root it turns the host on without `--browser-host-no-sandbox` (a startup warning then says every tab will fail until that switch is given). `--no-browser-host` beats both.
 - Tabs cannot reach loopback or private networks unless `--browser-host-allow-internal` is given. Rune desktop (`--desktop`) allows them, since it runs on the user's own machine.
-- Chromium refuses its sandbox as root. A server running as root leaves the host off unless `--browser-host-no-sandbox` is given; Rune desktop passes it implicitly as root.
+- Chromium refuses its sandbox as root. A server running as root leaves the host off unless `--browser-host-no-sandbox` is given; Rune desktop passes it implicitly as root. Whenever Chromium runs without its sandbox, a warning is logged at startup.
+- On Windows the browser host is now on by default too. It drives Chromium over a loopback CDP port, which other local users' processes could attach to. On shared Windows machines, start the server with `--no-browser-host`.
 
 #### Connect QR
 
