@@ -70,6 +70,9 @@ mod mcp_oauth;
 #[cfg(test)]
 mod mcp_tests;
 mod older;
+pub mod older_chat;
+#[cfg(test)]
+mod older_chat_tests;
 mod older_band;
 #[cfg(test)]
 mod older_tests;

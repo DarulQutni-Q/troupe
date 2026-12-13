@@ -38,7 +38,11 @@ pub fn composer(s: &State, t: &'static Tokens, host: &Host, place: Place) -> El 
         Host::Launcher(id) => s.composer.launching.as_ref().map(|l| &l.project_id == id),
         Host::Chat(_) => None,
     };
-    let placeholder = if stopped.is_some() && !codex {
+    // An older chat opens read-only (`olderReadOnly`): its composer is off and says why.
+    let older = matches!(host, Host::Chat(id) if s.chat.acp.is_older_chat(id));
+    let placeholder = if older {
+        model::acp::older_chat::OLDER_READ_ONLY
+    } else if stopped.is_some() && !codex {
         "Resume the chat to send a message"
     } else if let Some(own) = launching {
         if own { crate::launch::STARTING } else { crate::launch::STARTING_ELSEWHERE }
@@ -73,7 +77,7 @@ pub fn composer(s: &State, t: &'static Tokens, host: &Host, place: Place) -> El 
                 // A clean stop keeps its field: the first keystroke resumes it.
                 // An empty chat starting again elsewhere keeps the draft it sent until the new chat
                 // takes its tab: edits made meanwhile would be lost.
-                Host::Chat(id) => !s.chat.loaded.contains(id) || (closed && !s.resumable_stop(id)) || s.restart_pending(id),
+                Host::Chat(id) => !s.chat.loaded.contains(id) || older || (closed && !s.resumable_stop(id)) || s.restart_pending(id),
             },
         placeholder: placeholder.to_owned(),
         agent: s.agent_label(host),
