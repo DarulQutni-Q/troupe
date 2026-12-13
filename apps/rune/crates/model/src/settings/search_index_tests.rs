@@ -3,6 +3,15 @@
 use super::{APP, PROJECT, app, project};
 use crate::settings::search::{Entry, Runtime, search};
 
+/// React's `REMOTE_ACCESS_PAGE_ID`, read from `remote-access-copy.ts` (not assumed).
+fn react_remote_access_page_id() -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../../src/renderer/components/settings/remote-access/remote-access-copy.ts");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let rest = text.split("export const REMOTE_ACCESS_PAGE_ID = '").nth(1).expect("REMOTE_ACCESS_PAGE_ID");
+    rest.split('\'').next().unwrap_or_default().to_owned()
+}
+
 /// `(categoryId, label, description, keywords)` of each entry in the TS array after `marker`.
 fn react_entries(file: &str, marker: &str) -> Vec<(String, String, String, Vec<String>)> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src/renderer/pages").join(file);
@@ -10,12 +19,21 @@ fn react_entries(file: &str, marker: &str) -> Vec<(String, String, String, Vec<S
     let list = text.split(marker).nth(1).expect("the index");
     let list = list.split("\n]").next().expect("its end");
     let quoted = |s: &str| -> Vec<String> { s.split('\'').skip(1).step_by(2).map(str::to_owned).collect() };
+    // A value is a quoted string (on its line or the next), `C['key']` from
+    // `remote-access-copy.ts` (mirrored as `remote_access::copy`), or `REMOTE_ACCESS_PAGE_ID`.
     let field = |block: &str, name: &str| -> String {
-        block
-            .lines()
-            .find_map(|l| l.trim().strip_prefix(name))
-            .map(|rest| quoted(rest).into_iter().next().unwrap_or_default())
-            .unwrap_or_default()
+        let Some(at) = block.find(name) else { return String::new() };
+        let rest = block[at + name.len()..].trim_start();
+        if let Some(key) = rest.strip_prefix("C['") {
+            return crate::remote_access::copy(key.split('\'').next().unwrap_or_default()).to_owned();
+        }
+        if rest.starts_with("REMOTE_ACCESS_PAGE_ID") {
+            return react_remote_access_page_id();
+        }
+        if !rest.starts_with('\'') {
+            return String::new();
+        }
+        quoted(rest).into_iter().next().unwrap_or_default()
     };
     list.split("categoryId:")
         .skip(1)
@@ -38,26 +56,10 @@ fn ours(index: &[Entry]) -> Vec<(String, String, String, Vec<String>)> {
         .collect()
 }
 
-/// Rows the React Remote access page (#2852) adds to or removes from the index. React's rows
-/// name their copy keys (`C['…']`, `REMOTE_ACCESS_PAGE_ID`), which this parser reads as a key or
-/// an empty page id. The Rune Remote access page (#2847) replaces these rows and checks them in full.
-fn remote_access_row(entry: &(String, String, String, Vec<String>)) -> bool {
-    let (page, label, ..) = entry;
-    page.is_empty()
-        || page == "remote-access"
-        || page == "troupe-connect"
-        || (page == "about"
-            && ["Paired devices", "Connect another device", "Tunnel address", "about.whoCanConnect", "Who can connect"]
-                .contains(&label.as_str()))
-}
-
 #[test]
 fn the_app_index_is_reacts() {
-    let others = |v: Vec<_>| v.into_iter().filter(|e| !remote_access_row(e)).collect::<Vec<_>>();
-    assert_eq!(
-        others(ours(&APP)),
-        others(react_entries("app-preferences/search-index.ts", "APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = ["))
-    );
+    // React's Remote access page (#2852) is in: every row, Remote access included, matches.
+    assert_eq!(ours(&APP), react_entries("app-preferences/search-index.ts", "APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = ["));
 }
 
 #[test]
@@ -73,16 +75,34 @@ fn each_runtime_lists_only_the_rows_it_draws() {
     for only_desktop in ["Check for updates", "Release channel", "Open links in", "Check for updates automatically"] {
         assert!(desktop.contains(&only_desktop) && !web.contains(&only_desktop), "{only_desktop}");
     }
-    for only_web in ["Connect another device", "Tunnel address", "Server", "Server version"] {
+    for only_web in ["Server", "Who can connect", "Server version"] {
         assert!(web.contains(&only_web) && !desktop.contains(&only_web), "{only_web}");
     }
-    // Paired devices and the terminal renderer are still not drawn. The translucent sidebar is macOS desktop only.
-    assert!(!desktop.contains(&"Paired devices") && !web.contains(&"Paired devices"));
+    // The terminal renderer is not drawn. The translucent sidebar is macOS desktop only.
     assert!(!desktop.contains(&"Renderer") && !web.contains(&"Renderer"));
-    // This client draws the Troupe Connect rows (`settings_troupe_connect_view.rs`), so search offers them.
-    for connect in ["Troupe Connect account", "Include this computer in Troupe Connect", "End-to-end encrypted relay only"] {
-        assert!(desktop.contains(&connect) && web.contains(&connect), "{connect}");
+    // Remote access draws every row on both clients (`settings_remote_access_view.rs`, #2840):
+    // Tunnel address, Connect another device and Paired devices left About.
+    for here in [
+        "Remote access status",
+        "Troupe Connect account",
+        "Computer name",
+        "Reachable through Troupe Connect",
+        "Let my devices make changes",
+        "Devices",
+        "Add a device",
+        "Your computers",
+        "End-to-end encrypted only",
+        "Web address",
+        "Troupe Connect server",
+        "Sign in with a GitHub token",
+        "Downloaded repositories folder",
+    ] {
+        assert!(desktop.contains(&here) && web.contains(&here), "{here}");
     }
+    for gone in ["Paired devices", "Connect another device", "Tunnel address", "Include this computer in Troupe Connect"] {
+        assert!(!APP.iter().any(|e| e.label == gone), "{gone} left the index");
+    }
+    assert!(APP.iter().all(|e| e.page != "troupe-connect"), "the old page id is only an alias");
     assert!(!web.contains(&"Translucent sidebar"));
     assert!(super::listed(false, true).iter().any(|e| e.label == "Translucent sidebar"));
     assert!(!super::listed(false, false).iter().any(|e| e.label == "Translucent sidebar"));
@@ -99,6 +119,8 @@ fn rows_inside_a_closed_disclosure_name_it() {
     assert_eq!(reveal("Scrollback"), Some("terminal-advanced"));
     assert_eq!(reveal("Longest one answer"), Some("agents-limits"));
     assert_eq!(reveal("Font size"), None);
+    assert_eq!(reveal("Troupe Connect server"), Some("remote-access-advanced"));
+    assert_eq!(reveal("Web address"), None, "How devices connect is never collapsed");
 }
 
 #[test]

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use client::http::{HttpError, HttpRequest, Method};
 use model::connect::{
-    self, ConnectRemoteRepo, DEFAULT_CONNECT_URL, TroupeConnectModel, normalize_connect_url,
+    ConnectRemoteRepo, DEFAULT_CONNECT_URL, TroupeConnectModel, normalize_connect_url,
 };
 use rune::TextEdit;
 use serde_json::{Value, json};
@@ -19,27 +19,11 @@ use crate::settings_troupe_connect_api::{
 use crate::State;
 use crate::host::Fetch;
 
-pub use crate::settings_troupe_connect_view::page;
-
-pub const PAGE: &str = connect::PAGE;
-pub const ADVANCED_DISCLOSURE: &str = "troupe-connect-advanced";
-
-/// Warning shown while this linked host lets Connect devices only view (React
-/// `CONNECT_VIEW_ONLY_NOTICE`). The notice joins title and body, like the quota warning.
-pub(crate) const VIEW_ONLY_NOTICE_TITLE: &str = "Devices on Troupe Connect can only view";
-pub(crate) const VIEW_ONLY_NOTICE_BODY: &str =
-    "Turn on Allow full control above to let them make changes.";
-
-/// The host-wide "Allow full control" row on this page (React `CONNECT_FULL_CONTROL_ROW`, #2840).
-pub(crate) const FULL_CONTROL_KEY: &str = "troupe-connect-allow-full-control";
-pub(crate) const FULL_CONTROL_LABEL: &str = "Allow full control";
-pub(crate) const FULL_CONTROL_DESCRIPTION: &str =
-    "Let devices on Troupe Connect and remote access prompt agents, run commands, and edit files. Off: view only.";
-/// Why the switch is disabled when the active host is not this desktop, or this
-/// Rune web tab has no host-local credential (React `HOST_REMOTE_WRITES_HOST_ONLY`).
+/// Why "Let my devices make changes" is disabled when the active host is not this desktop, or
+/// this Rune web tab has no host-local credential (React `HOST_REMOTE_WRITES_HOST_ONLY`).
 pub(crate) const FULL_CONTROL_HOST_ONLY: &str =
     "Change this from Troupe on the host computer. Only Troupe running there can change it.";
-/// Host route that changes "Allow full control" while the server runs.
+/// Host route that changes "Let my devices make changes" while the server runs (#2840 H1).
 pub(crate) const HOST_REMOTE_WRITES_PATH: &str = "/server/remote-writes";
 
 pub(crate) const CROSS_HOST_INTENT_TTL_S: f64 = 120.0;
@@ -67,7 +51,7 @@ pub enum ConnectFetch {
     NoticePolicy,
     /// `/server/tunnel/status` for the view-only notice's host remote-writes setting.
     NoticeHostWrites,
-    /// `POST /server/remote-writes`: the "Allow full control" switch.
+    /// `POST /server/remote-writes`: "Let my devices make changes" (Remote access > Devices).
     SetHostWrites,
 }
 
@@ -165,10 +149,15 @@ pub struct TroupeConnectUi {
     /// The host's remote-writes setting (`/server/tunnel/status` `remoteWrites`) for the
     /// view-only notice; `None` until read or when unreadable, which hides the notice.
     pub notice_host_writes: Option<bool>,
-    /// "Allow full control" is being changed on the host.
+    /// "Let my devices make changes" is being changed on the host.
     pub full_control_saving: bool,
-    /// The host refused or failed the last "Allow full control" change.
+    /// The host refused or failed the last "Let my devices make changes" change.
     pub full_control_error: Option<String>,
+    /// Reads of the host's remote-writes setting sent and not yet answered.
+    pub(crate) host_writes_reads: u32,
+    /// Of those, how many were sent before the last change the host confirmed: their answers
+    /// are older than it and must not undo the switch.
+    pub(crate) stale_host_writes_reads: u32,
     pub(crate) remote_device_auth: Option<client::DeviceAuth>,
     pub(crate) orig_local_config: Option<client::Config>,
     pub(crate) orig_local_host_id: Option<String>,
@@ -212,6 +201,8 @@ impl Default for TroupeConnectUi {
             sign_out_unconfirmed: false,
             notice_host_writes: None,
             full_control_saving: false,
+            host_writes_reads: 0,
+            stale_host_writes_reads: 0,
             full_control_error: None,
             remote_device_auth: None,
             orig_local_config: None,
@@ -226,22 +217,7 @@ impl Default for TroupeConnectUi {
 }
 
 impl State {
-    /// Whether Settings > Troupe Connect warns that Connect devices can only view: this host
-    /// is linked, the administrator policy is unrestricted (view-only and off show their own
-    /// admin text), and the host's remote-writes setting is known to be off. The setting is
-    /// the host's (`/server/tunnel/status` `remoteWrites`, React `useHostRemoteWrites`), never
-    /// this client's write admission, which a localhost owner always has. Unresolved hides it.
-    pub(crate) fn troupe_connect_view_only_notice(&self) -> bool {
-        let linked = self.troupe_connect.model.host_status.as_ref().is_some_and(|status| status.linked);
-        linked
-            && self.device_trust_policy() == model::device_trust::RemotePolicy::Unrestricted
-            && self.troupe_connect.notice_host_writes == Some(false)
-    }
-
-    /// The "Allow full control" switch: ask the host to change its remote-writes setting live
-    /// (`POST /server/remote-writes`, host-local only). Refused here while the administrator
-    /// policy is not unrestricted or a change is already out.
-    /// Whether this client can change "Allow full control": the active host is
+    /// Whether this client can change "Let my devices make changes": the active host is
     /// this desktop's own server, or this Rune web tab holds its host-local
     /// credential. The host refuses `/server/remote-writes` without it.
     pub(crate) fn full_control_changeable(&self) -> bool {
@@ -253,9 +229,13 @@ impl State {
             .is_some()
     }
 
+    /// Remote access's "Let my devices make changes": ask the host to change its remote-writes
+    /// setting live (`POST /server/remote-writes`, host-local only). Refused here when this
+    /// client is not the host, while the administrator policy is not unrestricted, or while a
+    /// change is already out.
     pub(crate) fn troupe_connect_set_full_control(&mut self, allow: bool) {
         if !self.full_control_changeable() {
-            log::info!("[troupe-connect] Allow full control not changed: the active host is not this desktop");
+            log::info!("[troupe-connect] Let my devices make changes not changed: the active host is not this desktop");
             return;
         }
         if self.device_trust_policy() != model::device_trust::RemotePolicy::Unrestricted
@@ -263,7 +243,7 @@ impl State {
         {
             return;
         }
-        log::info!("[troupe-connect] changing Allow full control (allow={allow})");
+        log::info!("[troupe-connect] changing Let my devices make changes (allow={allow})");
         self.troupe_connect.full_control_saving = true;
         self.troupe_connect.full_control_error = None;
         self.troupe_connect_send(
@@ -292,9 +272,33 @@ impl State {
         );
     }
 
+    /// A read of the host's remote-writes setting goes out (only one that reaches a host is
+    /// answered, so only those count).
+    pub(crate) fn host_writes_read_sent(&mut self) {
+        if self.host.is_some() {
+            self.troupe_connect.host_writes_reads += 1;
+        }
+    }
+
+    /// A read of the host's remote-writes setting came back. False when its answer must not be
+    /// applied: a change is being saved, or the read went out before the last confirmed change.
+    pub(crate) fn host_writes_read_fresh(&mut self) -> bool {
+        let tc = &mut self.troupe_connect;
+        tc.host_writes_reads = tc.host_writes_reads.saturating_sub(1);
+        if tc.stale_host_writes_reads > 0 {
+            tc.stale_host_writes_reads -= 1;
+            log::info!("[troupe-connect] ignored a remote-writes read older than the last change");
+            return false;
+        }
+        !tc.full_control_saving
+    }
+
     pub(crate) fn troupe_connect_send(&mut self, tag: ConnectFetch, request: HttpRequest) {
         #[cfg(test)]
         self.troupe_connect.sent.push((tag.clone(), request.clone()));
+        if tag == ConnectFetch::NoticeHostWrites {
+            self.host_writes_read_sent();
+        }
         if let Some(host) = &mut self.host {
             host.request(request, Fetch::TroupeConnect(tag));
         }
@@ -522,6 +526,10 @@ impl State {
                             }
                             let first_status = self.troupe_connect.model.host_status.is_none();
                             self.troupe_connect.model.host_status = Some(status);
+                            // A sheet already on Sign in with GitHub draws the QR once the link exists.
+                            self.remote_access_sync_github_qr();
+                            // Linking or the relay can give Pair without GitHub its route (H3).
+                            self.device_trust_reconcile();
                             if first_status {
                                 // This computer and the encrypted-relay row draw only now.
                                 self.settings_row_arrived();
@@ -563,6 +571,9 @@ impl State {
                 }
             }
             ConnectFetch::NoticeHostWrites => {
+                if !self.host_writes_read_fresh() {
+                    return;
+                }
                 let writes = result.as_ref().ok().and_then(|data| data["remoteWrites"].as_bool());
                 if writes.is_none() {
                     log::warn!("[troupe-connect] host remote-writes setting unreadable");
@@ -573,8 +584,10 @@ impl State {
                 self.troupe_connect.full_control_saving = false;
                 match result {
                     Ok(data) => {
+                        // Reads already on their way answer for the setting before this change.
+                        self.troupe_connect.stale_host_writes_reads = self.troupe_connect.host_writes_reads;
                         let writes = data["remoteWrites"].as_bool();
-                        log::info!("[troupe-connect] Allow full control changed (allow={writes:?})");
+                        log::info!("[troupe-connect] Let my devices make changes changed (allow={writes:?})");
                         self.troupe_connect.notice_host_writes = writes;
                         if let Some(writes) = writes {
                             self.about.allow_writes = writes;
@@ -582,7 +595,7 @@ impl State {
                         }
                     }
                     Err(error) => {
-                        log::warn!("[troupe-connect] changing Allow full control failed");
+                        log::warn!("[troupe-connect] changing Let my devices make changes failed");
                         self.troupe_connect.full_control_error = Some(match error {
                             HttpError::Refused { message, .. } => message,
                             other => other.to_string(),
