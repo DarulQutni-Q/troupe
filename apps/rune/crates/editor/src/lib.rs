@@ -21,6 +21,7 @@ pub mod fold;
 pub mod highlight;
 pub mod matching;
 mod history;
+mod indent;
 mod lines;
 mod motion;
 mod recut;
@@ -36,6 +37,8 @@ mod find_tests;
 mod fold_tests;
 #[cfg(test)]
 mod highlight_tests;
+#[cfg(test)]
+mod indent_tests;
 #[cfg(test)]
 mod lines_tests;
 #[cfg(test)]
@@ -112,6 +115,11 @@ pub enum Command {
     DeleteLines,
     /// Alt-l: select the whole selected lines.
     SelectLine,
+    /// Mod-Alt-\\: auto-indent the selected lines by their brackets, in a language with brace
+    /// blocks (JS, TS, JSON, CSS, Rust); nothing in the others.
+    IndentSelection(Option<&'static str>),
+    /// Mod-Enter: a new indented line below the caret's line.
+    InsertBlankLine,
     /// Shift-Mod-\\: the caret to the bracket matching the one beside it.
     MatchBracket(matching::Lex),
 }
@@ -221,6 +229,8 @@ impl Editor {
             Command::CopyLines { down } => self.copy_lines(down, now),
             Command::DeleteLines => self.delete_lines(now),
             Command::SelectLine => self.select_lines(),
+            Command::IndentSelection(lang) => self.indent_selection(lang, now),
+            Command::InsertBlankLine => self.insert_blank_line(now),
             Command::MatchBracket(lex) => self.match_bracket(lex),
             Command::Undo => {
                 if let Some((text, sel)) = self.history.undo(&self.text, self.sel) {

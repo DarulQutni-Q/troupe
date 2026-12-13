@@ -47,6 +47,8 @@ impl Editors {
             // Settings shortcut instead of putting a comma in the buffer.
             Key::Text(_) if key.is_command_chord() => return Outcome::Ignored,
             Key::Text(t) if !(m.cmd || m.ctrl) => Command::Insert(t.clone()),
+            // Mod-Enter is `insertBlankLine`; Shift-Enter and Enter keep the line's indent.
+            Key::Enter if (m.cmd || m.ctrl) && !m.alt => Command::InsertBlankLine,
             Key::Enter => Command::Newline,
             Key::Backspace if word => Command::DeleteWordBackward,
             Key::Backspace => Command::Backspace,
@@ -192,7 +194,7 @@ fn alt_command(path: &str, key: &KeyEvent) -> Option<Command> {
 }
 
 /// The Mod bindings of `defaultKeymap` the buffer runs itself: Mod-/ toggles the line comment,
-/// Mod-[ and Mod-] indent less and more, Shift-Mod-k deletes the line, Shift-Mod-\ jumps to the
+/// Mod-[ and Mod-] indent less and more, Shift-Mod-k deletes the line, Mod-Alt-\\ auto-indents the selection, Shift-Mod-\ jumps to the
 /// matching bracket, and Ctrl-l selects the line on macOS. `Mod` is the chord's `cmd`.
 fn chord_command(path: &str, c: char, m: rune::Mods) -> Option<Command> {
     match (c, m.shift, m.alt) {
@@ -200,6 +202,7 @@ fn chord_command(path: &str, c: char, m: rune::Mods) -> Option<Command> {
         ('[', false, false) => Some(Command::Outdent),
         (']', false, false) => Some(Command::Indent),
         ('k', true, false) => Some(Command::DeleteLines),
+        ('\\', false, true) => Some(Command::IndentSelection(troupe_editor::highlight::language_for_path(path))),
         ('\\' | '|', true, false) => {
             let lang = troupe_editor::highlight::bracket_language(path);
             Some(Command::MatchBracket(troupe_editor::matching::Lex::for_language(lang)))

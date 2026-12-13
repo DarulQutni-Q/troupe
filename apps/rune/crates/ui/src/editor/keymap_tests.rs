@@ -124,3 +124,29 @@ fn a_locked_buffer_still_selects_and_jumps_but_does_not_edit() {
     press(&mut e, path, Key::Command('/'), mods(false, true, false));
     assert_eq!(text(&e, path), "f(a)\nb");
 }
+
+#[test]
+fn mod_alt_backslash_auto_indents_the_selected_lines_by_their_brackets() {
+    let path = "/p/a.rs";
+    let mut e = loaded(path, "fn f() {\nlet a = 1;\n}\n", 0);
+    press(&mut e, path, Key::Command('a'), mods(false, true, false));
+    assert_eq!(press(&mut e, path, Key::Command('\\'), mods(false, true, true)), Outcome::Handled);
+    assert_eq!(text(&e, path), "fn f() {\n  let a = 1;\n}\n");
+    // A language with no brace blocks keeps its text.
+    let path = "/p/a.py";
+    let mut e = loaded(path, "a:\nb\n", 0);
+    press(&mut e, path, Key::Command('a'), mods(false, true, false));
+    press(&mut e, path, Key::Command('\\'), mods(false, true, true));
+    assert_eq!(text(&e, path), "a:\nb\n");
+}
+
+#[test]
+fn mod_enter_opens_a_blank_line_below_and_enter_still_splits_the_line() {
+    let path = "/p/a.rs";
+    let mut e = loaded(path, "  ab\nc", 3);
+    assert_eq!(press(&mut e, path, Key::Enter, mods(false, true, false)), Outcome::Handled);
+    assert_eq!(text(&e, path), "  ab\n  \nc", "below the line, whatever the column");
+    let mut e = loaded(path, "  ab", 3);
+    press(&mut e, path, Key::Enter, Mods::default());
+    assert_eq!(text(&e, path), "  a\n  b", "Enter splits the line and keeps its indent");
+}
