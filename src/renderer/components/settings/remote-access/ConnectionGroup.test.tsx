@@ -1,6 +1,11 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { ConnectionGroup, type ConnectionGroupProps, webAddressFromDraft } from './ConnectionGroup'
+import {
+  ConnectionGroup,
+  type ConnectionGroupProps,
+  webAddressDirty,
+  webAddressFromDraft
+} from './ConnectionGroup'
 
 vi.mock('@/lib/log-api', () => ({ logFrontendError: vi.fn(() => Promise.resolve()) }))
 
@@ -89,6 +94,11 @@ describe('Remote access > How devices connect', () => {
     expect(onChange).toHaveBeenCalledWith(true)
   })
 
+  it('shows a Same Wi-Fi failure even after the row went away', () => {
+    renderGroup({ lan: null, lanError: 'port in use' })
+    expect(screen.getByRole('alert')).toHaveTextContent('port in use')
+  })
+
   it('saves a changed address with the restart caption', async () => {
     const props = renderGroup({
       currentMode: 'external',
@@ -107,6 +117,25 @@ describe('Remote access > How devices connect', () => {
         url: 'https://new.example.com'
       })
     )
+  })
+})
+
+describe('webAddressDirty', () => {
+  const base = {
+    mode: 'quick' as const,
+    tunnelId: '',
+    credentialsFile: '',
+    hostname: '',
+    url: ''
+  }
+  it('ignores fields the selected mode does not use', () => {
+    expect(webAddressDirty({ ...base, url: 'https://left.example.com' }, base)).toBe(false)
+    expect(webAddressDirty({ ...base, mode: 'external', url: 'https://a.example' }, base)).toBe(
+      true
+    )
+    const ext = { ...base, mode: 'external' as const, url: 'https://a.example' }
+    expect(webAddressDirty({ ...ext, tunnelId: 'abc' }, ext)).toBe(false)
+    expect(webAddressDirty({ ...ext, url: 'https://b.example' }, ext)).toBe(true)
   })
 })
 

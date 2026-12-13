@@ -2,6 +2,7 @@ import type { ConnectTunnelChoice, TunnelMode } from '@shared/types/ipc.types'
 import { useEffect, useRef, useState } from 'react'
 import { Check, Copy, Globe, Lock } from '@/components/icons'
 import { SettingsCard, SettingsGroup } from '@/components/settings/SettingsGroup'
+import { SettingsNotice } from '@/components/settings/SettingsNotice'
 import { settingsDescriptionId } from '@/components/settings/SettingsRow'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -91,6 +92,27 @@ function draftFrom(mode: WebAddressMode, saved: TunnelMode | null): WebAddressDr
   }
 }
 
+/**
+ * Whether `draft` differs from `base` in what it would save: the mode, plus
+ * only the fields that mode uses. A leftover URL typed under another mode
+ * doesn't make the row dirty.
+ */
+export function webAddressDirty(draft: WebAddressDraft, base: WebAddressDraft): boolean {
+  if (draft.mode !== base.mode) return true
+  switch (draft.mode) {
+    case 'external':
+      return draft.url !== base.url
+    case 'named':
+      return (
+        draft.tunnelId !== base.tunnelId ||
+        draft.credentialsFile !== base.credentialsFile ||
+        draft.hostname !== base.hostname
+      )
+    default:
+      return false
+  }
+}
+
 export interface ConnectionGroupProps {
   name: string
   signedIn: boolean
@@ -117,9 +139,18 @@ export interface ConnectionGroupProps {
   loadError: string | null
   onRetry: () => void
   onSaveWebAddress: (value: TunnelMode | null) => Promise<void>
-  /** Same Wi-Fi, when the host reports a LAN listener. */
   /** Desktop while remote access runs; `url` is the LAN address while Same Wi-Fi is on. */
-  lan: { url: string | null; on: boolean; saving: boolean; onChange: (on: boolean) => void } | null
+  lan: {
+    url: string | null
+    on: boolean
+    saving: boolean
+    onChange: (on: boolean) => void
+  } | null
+  /**
+   * Why the last Same Wi-Fi change failed, a failed restore included; shown
+   * even when that left remote access off. Cleared when it is tried again.
+   */
+  lanError?: string | null
   onFocus: (anchorId: string) => void
 }
 
@@ -149,8 +180,7 @@ export function ConnectionGroup(props: ConnectionGroupProps): React.JSX.Element 
     setError(null)
     setDraft((d) => ({ ...d, ...patch }))
   }
-  const dirty =
-    JSON.stringify(draft) !== JSON.stringify(draftFrom(props.currentMode, props.savedTunnel))
+  const dirty = webAddressDirty(draft, draftFrom(props.currentMode, props.savedTunnel))
 
   const save = async (): Promise<void> => {
     const parsed = webAddressFromDraft(draft)
@@ -430,6 +460,13 @@ export function ConnectionGroup(props: ConnectionGroupProps): React.JSX.Element 
               disabled={props.adminOff || props.lan.saving}
               onCheckedChange={props.lan.onChange}
             />
+          </div>
+        )}
+        {props.lanError && (
+          <div className="px-4 pb-3">
+            <SettingsNotice tone="danger" role="alert">
+              {props.lanError}
+            </SettingsNotice>
           </div>
         )}
       </SettingsCard>

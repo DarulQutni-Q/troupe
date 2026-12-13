@@ -56,17 +56,29 @@ function log(level: 'info' | 'warn', message: string): void {
  * access always runs with a web address, so Off stops it, Same Wi-Fi included.
  *
  * Runs under the shared desktop lock, so it reads the write level the last
- * "Let my devices make changes" change left. When the new settings fail to
- * start, the previous listener is started again; a failed restore is named.
+ * "Let my devices make changes" change left. A bind-only change (Same Wi-Fi)
+ * that finds remote access stopped by the time it runs does nothing: it never
+ * starts remote access again after Off. When the new settings fail to start,
+ * the previous listener is started again with `previousTunnelMode` (the
+ * persisted selection captured before the change, since a start reply may not
+ * carry it); a failed restore is named.
  */
-export function restartDesktopRemote(next: {
-  tunnelMode?: TunnelMode | null
-  bindMode?: RemoteBindMode
-}): Promise<void> {
+export function restartDesktopRemote(
+  next: {
+    tunnelMode?: TunnelMode | null
+    bindMode?: RemoteBindMode
+  },
+  previousTunnelMode?: TunnelMode | null
+): Promise<void> {
   return withDesktopRemoteLock(async () => {
     const store = useRemoteStatusStore.getState()
     const current = store.status
+    if (next.tunnelMode === undefined && !current?.running) {
+      log('info', 'Same Wi-Fi change skipped: remote access is off')
+      return
+    }
     const allowWrites = current?.running ? current.allowWrites : store.allowWritesChoice
+    const restoreTunnel = previousTunnelMode ?? current?.tunnelMode ?? undefined
     if (current?.running) {
       const stopped = await remoteServerApi.stop()
       if (!stopped.success) throw new Error(stopped.error)
@@ -75,7 +87,7 @@ export function restartDesktopRemote(next: {
     if (next.tunnelMode === null) return
     const started = await remoteServerApi.start({
       bindMode: next.bindMode ?? current?.bindMode ?? undefined,
-      tunnelMode: next.tunnelMode ?? current?.tunnelMode ?? undefined,
+      tunnelMode: next.tunnelMode ?? restoreTunnel,
       allowWrites
     })
     if (!started.success) {
@@ -83,7 +95,7 @@ export function restartDesktopRemote(next: {
         log('warn', 'new remote access settings failed; restoring the previous listener')
         const restored = await remoteServerApi.start({
           bindMode: current.bindMode ?? undefined,
-          tunnelMode: current.tunnelMode ?? undefined,
+          tunnelMode: restoreTunnel,
           allowWrites
         })
         if (restored.success) {
@@ -150,6 +162,7 @@ export function RemoteAccessSettings({
   const [savingName, setSavingName] = useState(false)
   const [savingE2ee, setSavingE2ee] = useState(false)
   const [savingLan, setSavingLan] = useState(false)
+  const [lanError, setLanError] = useState<string | null>(null)
 
   const signedIn = session !== null
   const account = useAccountState({ signedIn, loading, hasError: Boolean(error) })
@@ -241,7 +254,7 @@ export function RemoteAccessSettings({
   const saveWebAddress = async (value: TunnelMode | null): Promise<void> => {
     log('info', `saving web address (${value?.mode ?? 'off'})`)
     try {
-      if (isDesktop) await restartDesktopRemote({ tunnelMode: value })
+      if (isDesktop) await restartDesktopRemote({ tunnelMode: value }, tunnel.saved)
       else if (value) await tunnel.save(value)
     } catch (err) {
       log('warn', 'saving web address failed')
@@ -251,11 +264,13 @@ export function RemoteAccessSettings({
 
   const setLan = async (on: boolean): Promise<void> => {
     setSavingLan(true)
+    setLanError(null)
     log('info', `Same Wi-Fi -> ${on}`)
     try {
-      await restartDesktopRemote({ bindMode: on ? 'all' : 'localhost' })
-    } catch {
+      await restartDesktopRemote({ bindMode: on ? 'all' : 'localhost' }, tunnel.saved)
+    } catch (err) {
       log('warn', 'changing Same Wi-Fi failed')
+      setLanError(err instanceof Error ? err.message : String(err))
     } finally {
       setSavingLan(false)
     }
@@ -431,6 +446,7 @@ export function RemoteAccessSettings({
           loadError={tunnel.error}
           onRetry={tunnel.retry}
           onSaveWebAddress={saveWebAddress}
+          lanError={lanError}
           lan={
             isDesktop && remoteStatus?.running
               ? {

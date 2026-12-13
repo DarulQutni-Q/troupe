@@ -12,26 +12,34 @@ import {
 } from './RemoteAccessSettings'
 import { statusCardState } from './StatusCard'
 
-const { tauriRef, remotePolicyRef, hostWritesRef, tunnelRef, setWritesMock, remoteApi } =
-  vi.hoisted(() => ({
-    remoteApi: { start: vi.fn(), stop: vi.fn() },
-    tauriRef: { current: false },
-    remotePolicyRef: {
-      current: 'unrestricted' as 'unrestricted' | 'view-only' | 'off' | 'unresolved'
-    },
-    hostWritesRef: { current: false as boolean | null },
-    tunnelRef: {
-      current: {
-        saved: { mode: 'quick' as const },
-        shareUrl: null as string | null,
-        publicUrl: null as string | null,
-        connectTunnel: null,
-        loading: false,
-        error: null as string | null
-      }
-    },
-    setWritesMock: vi.fn(async (_allow: boolean) => {})
-  }))
+const {
+  tauriRef,
+  remotePolicyRef,
+  hostWritesRef,
+  tunnelRef,
+  setWritesMock,
+  remoteApi,
+  remoteStatusRef
+} = vi.hoisted(() => ({
+  remoteApi: { start: vi.fn(), stop: vi.fn() },
+  remoteStatusRef: { current: null as unknown },
+  tauriRef: { current: false },
+  remotePolicyRef: {
+    current: 'unrestricted' as 'unrestricted' | 'view-only' | 'off' | 'unresolved'
+  },
+  hostWritesRef: { current: false as boolean | null },
+  tunnelRef: {
+    current: {
+      saved: { mode: 'quick' as const },
+      shareUrl: null as string | null,
+      publicUrl: null as string | null,
+      connectTunnel: null,
+      loading: false,
+      error: null as string | null
+    }
+  },
+  setWritesMock: vi.fn(async (_allow: boolean) => {})
+}))
 
 vi.mock('@/lib/tauri-runtime', async () => {
   const actual = await vi.importActual<typeof import('@/lib/tauri-runtime')>('@/lib/tauri-runtime')
@@ -67,7 +75,7 @@ vi.mock('@/stores/remote-status-store', async () => {
   const actual = await vi.importActual<typeof import('@/stores/remote-status-store')>(
     '@/stores/remote-status-store'
   )
-  return { ...actual, useRemoteStatus: () => null }
+  return { ...actual, useRemoteStatus: () => remoteStatusRef.current }
 })
 vi.mock('@/lib/tauri-remote-api', () => ({ remoteServerApi: remoteApi }))
 vi.mock('@/lib/log-api', () => ({ logFrontendError: vi.fn(() => Promise.resolve()) }))
@@ -505,6 +513,32 @@ describe('restartDesktopRemote', () => {
     useRemoteStatusStore.setState({ status: RUNNING, allowWritesChoice: true })
   })
 
+  it('a queued Same Wi-Fi change does nothing once remote access is off', async () => {
+    useRemoteStatusStore.setState({ status: STOPPED })
+    await restartDesktopRemote({ bindMode: 'all' })
+    expect(remoteApi.stop).not.toHaveBeenCalled()
+    expect(remoteApi.start).not.toHaveBeenCalled()
+  })
+
+  it('restores the tunnel selection captured before the change when status lacks it', async () => {
+    const { tunnelMode: _drop, ...noMode } = RUNNING
+    useRemoteStatusStore.setState({ status: noMode })
+    remoteApi.start
+      .mockResolvedValueOnce({ success: false, error: 'tunnel timed out' })
+      .mockResolvedValueOnce({ success: true, data: RUNNING })
+    await expect(
+      restartDesktopRemote(
+        { tunnelMode: { mode: 'quick' } },
+        { mode: 'external', url: 'https://old.example.com' }
+      )
+    ).rejects.toThrow('tunnel timed out')
+    expect(remoteApi.start).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        tunnelMode: { mode: 'external', url: 'https://old.example.com' }
+      })
+    )
+  })
+
   it('starts the previous listener again when the new address fails', async () => {
     remoteApi.start
       .mockResolvedValueOnce({ success: false, error: 'tunnel timed out' })
@@ -551,5 +585,28 @@ describe('restartDesktopRemote', () => {
     expect(remoteApi.start).toHaveBeenCalledWith(
       expect.objectContaining({ bindMode: 'localhost', allowWrites: false })
     )
+  })
+
+  it('shows a Same Wi-Fi failure on the page and clears it on the next try', async () => {
+    tauriRef.current = true
+    remoteStatusRef.current = RUNNING
+    remoteApi.start
+      .mockResolvedValueOnce({ success: false, error: 'port in use' })
+      .mockResolvedValueOnce({ success: false, error: 'still busy' })
+    try {
+      render(<RemoteAccessSettings />)
+      fireEvent.click(screen.getByRole('switch', { name: 'Same Wi-Fi' }))
+      expect(await screen.findByText(/port in use.*still busy/)).toBeInTheDocument()
+      useRemoteStatusStore.setState({ status: RUNNING })
+      remoteApi.start.mockResolvedValue({
+        success: true,
+        data: { ...RUNNING, bindMode: 'localhost' }
+      })
+      fireEvent.click(screen.getByRole('switch', { name: 'Same Wi-Fi' }))
+      await waitFor(() => expect(screen.queryByText(/port in use/)).toBeNull())
+    } finally {
+      tauriRef.current = false
+      remoteStatusRef.current = null
+    }
   })
 })
