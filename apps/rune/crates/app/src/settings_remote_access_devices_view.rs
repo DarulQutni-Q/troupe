@@ -196,11 +196,20 @@ fn device_row(s: &State, t: &'static Tokens, device: &DevicePublic, layer: &mut 
     let now_ms = s.device_trust_now_ms();
     let is_current = s.device_trust.list.current_device_id.as_deref() == Some(id.as_str());
     let busy = s.device_trust.list.is_busy(&id);
-    let legacy = is_compat_device(device) || device.requires_token_rotation;
+    // An old access link (legacy token) offers Pair again; it or a device whose token needs
+    // rotating carries the rotate warning (React `DevicesGroup`).
+    let legacy = is_compat_device(device);
+    let rotate = legacy || device.requires_token_rotation;
     let rel = format_device_last_seen_with(device.last_seen, now_ms, |ms| crate::ids::short_date_with_year(ms as f64));
     let last_seen = fill("devices.lastSeen", &[("rel", &rel)]);
     let meta = if legacy {
-        format!("{} · {} · {last_seen}", device.platform, copy("devices.legacy.meta"))
+        // A legacy token keeps whatever access it was granted, Make changes included.
+        let access = if device.access == DeviceAccess::FullControl {
+            copy("devices.access.makeChanges")
+        } else {
+            copy("devices.access.viewOnly")
+        };
+        format!("{} · {} · {access} · {last_seen}", device.platform, copy("devices.legacy.meta"))
     } else {
         let login = s.remote_access_login();
         let joined = joined_label(device.origin == DeviceOrigin::Connect, login.as_deref());
@@ -211,6 +220,15 @@ fn device_row(s: &State, t: &'static Tokens, device: &DevicePublic, layer: &mut 
         title = title.child(tag(t, format!("device-this-{id}"), copy("devices.thisDevice")));
     }
     let mut words = col().grow(1.0).min_w(0.0).gap(2.0).child(title).child(muted(t, meta).key(format!("remote-access-device-meta-{id}")));
+    if rotate {
+        words = words.child(
+            text(copy("devices.legacy.rotate"))
+                .key(format!("remote-access-device-rotate-{id}"))
+                .font(sans(12.0, 400.0, 16.0))
+                .color(c.warning)
+                .wrap(),
+        );
+    }
     // A device asking to make changes shows its error on its Row B request instead (React).
     if let Some((_, message)) =
         s.device_trust.list.action_error.as_ref().filter(|(err_id, _)| *err_id == id && !device.changes_requested)

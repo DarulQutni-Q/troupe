@@ -2180,7 +2180,10 @@ fn change_access_is_not_offered_for_a_legacy_compatibility_device() {
         json!([compat, approved_device("dev-viewer", "Pocket Phone", "view-only", now_ms)]),
     );
     // #2840: an old access link shows Pair again instead of a dead-end control.
-    assert!(shows(&rt, "iOS · Old access link · View only · Last seen 3m ago"));
+    // A legacy token keeps the access it was granted (React `deviceMetaLine`), with the rotate warning.
+    assert!(shows(&rt, "iOS · Old access link · Make changes · Last seen 3m ago"));
+    assert!(shows(&rt, "Uses the server token. Rotate it to stop this device from joining again."));
+    assert!(!present(&rt, "remote-access-device-rotate-dev-viewer"));
     assert!(present(&rt, "remote-access-pair-again-dev-compat"));
     assert!(!present(&rt, "device-access-dev-compat-make-changes"));
     assert!(!present(&rt, "remote-access-pair-again-dev-viewer"));
