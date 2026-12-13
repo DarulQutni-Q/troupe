@@ -17,6 +17,7 @@ pub mod routes;
 pub mod template_scope;
 pub mod tool_arguments;
 pub mod run;
+pub mod suggestions;
 pub mod types;
 
 pub use types::*;
