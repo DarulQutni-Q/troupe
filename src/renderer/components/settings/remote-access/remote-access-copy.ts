@@ -138,7 +138,11 @@ export const REMOTE_ACCESS_COPY = {
   'devices.remove.confirm': 'Remove {device}? It will need to sign in or pair again.',
   'devices.remove.confirmSelf':
     'Remove {device}? This is the device you are using. It disconnects now and needs to sign in or pair again from another device.',
-  'devices.legacy.meta': 'Old access link · View only',
+  'devices.legacy.meta': 'Old access link',
+  'devices.legacy.rotate':
+    'Uses the server token. Rotate it to stop this device from joining again.',
+  'devices.remove.confirmLegacy':
+    'Remove {device}? It uses the server token, so it can join again until you rotate that token.',
   'devices.legacy.pairAgain': 'Pair again',
   'devices.lower.confirm':
     "Change this device to View only? You'll lose full control here, including managing devices. Only another device that can make changes can undo this.",
@@ -191,6 +195,9 @@ export const REMOTE_ACCESS_COPY = {
   'connection.webAddress.restartCaption': 'Saving restarts the address. Open devices reconnect.',
   'connection.lan': 'Same Wi-Fi',
   'connection.lan.description': 'Devices on this network can connect at {lanUrl}.',
+  'connection.lan.descriptionOff': 'Let devices on this network connect directly.',
+  'connection.restoreFailed':
+    "The new settings didn't start ({error}), and the previous ones couldn't start again ({restore}). Remote access is off.",
 
   // Section 4 of the spec: conflicts shown in place
   'conflict.change': 'Change',

@@ -52,6 +52,24 @@ pub fn clean_display_name(raw: &str) -> Option<String> {
     (!cleaned.is_empty()).then_some(cleaned)
 }
 
+/// Sidecar lock that serializes identity read-modify-writes across processes
+/// (#2852 review): an offline `devices reset` and a CLI link rename must not
+/// interleave, or the rename would write back the keys the reset replaced.
+/// The data file is replaced by rename, so the lock lives in its own file.
+const IDENTITY_LOCK_FILE: &str = "identity.json.lock";
+
+/// Hold the identity lock until the returned file is dropped. Blocks while
+/// another process (or handle) holds it.
+fn lock_identity(remote: &Path) -> Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(remote.join(IDENTITY_LOCK_FILE))?;
+    file.lock()?;
+    Ok(file)
+}
+
 impl HostIdentity {
     fn generate(name: &str, generation: u64, id: String) -> Result<Self> {
         let rng = SystemRandom::new();
@@ -144,7 +162,9 @@ impl HostIdentity {
     /// paired devices keep trusting the host. An empty name is refused.
     pub fn rename(dir: &Path, name: &str) -> Result<Self> {
         let name = clean_display_name(name).ok_or(Error::Corrupt)?;
-        let path = persistence::remote(dir)?.join("identity.json");
+        let remote = persistence::remote(dir)?;
+        let _guard = lock_identity(&remote)?;
+        let path = remote.join("identity.json");
         let mut value = Self::read_validated(&path)?;
         if value.display_name == name {
             return Ok(value);
@@ -156,7 +176,9 @@ impl HostIdentity {
     }
 
     pub fn reset(dir: &Path) -> Result<Self> {
-        let path = persistence::remote(dir)?.join("identity.json");
+        let remote = persistence::remote(dir)?;
+        let _guard = lock_identity(&remote)?;
+        let path = remote.join("identity.json");
         let old = Self::read_validated(&path)?;
         let value = Self::generate(
             &old.display_name,

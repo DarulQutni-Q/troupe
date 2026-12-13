@@ -49,6 +49,7 @@ import { SettingsRow } from '@/components/settings/SettingsRow'
 import { ServerSetupWizard } from '@/components/setup/ServerSetupWizard'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
+import { hostLocalCredential } from '@/lib/host-local-credential'
 import { logFrontendError } from '@/lib/log-api'
 import { isTauriContext, retryServerRemotePolicy } from '@/lib/tauri-runtime'
 import { cn } from '@/lib/utils'
@@ -67,6 +68,10 @@ function ServerSectionInner(): React.JSX.Element {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
+  // Remote access changes "Let my devices make changes" live, but only with
+  // the host-local credential. A browser without it (a localhost owner that
+  // opened the page directly) keeps the restart-based switch here.
+  const [canChangeWritesLive] = useState(() => hostLocalCredential() !== undefined)
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: attempt intentionally re-runs the load (Try again button)
   useEffect(() => {
@@ -135,7 +140,11 @@ function ServerSectionInner(): React.JSX.Element {
               </Button>
             </div>
           ) : config ? (
-            <ServerSetupWizard mode="reconfigure" initial={config} hideRemoteWrites />
+            <ServerSetupWizard
+              mode="reconfigure"
+              initial={config}
+              hideRemoteWrites={canChangeWritesLive}
+            />
           ) : null}
         </div>
         <SettingsCard>

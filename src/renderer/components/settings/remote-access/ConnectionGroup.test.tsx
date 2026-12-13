@@ -79,6 +79,16 @@ describe('Remote access > How devices connect', () => {
     ).toBeInTheDocument()
   })
 
+  it('keeps Same Wi-Fi visible while it is off, so it can be turned back on', () => {
+    const onChange = vi.fn()
+    renderGroup({ lan: { url: null, on: false, saving: false, onChange } })
+    const lan = screen.getByRole('switch', { name: 'Same Wi-Fi' })
+    expect(lan).toHaveAttribute('aria-checked', 'false')
+    expect(screen.getByText('Let devices on this network connect directly.')).toBeInTheDocument()
+    fireEvent.click(lan)
+    expect(onChange).toHaveBeenCalledWith(true)
+  })
+
   it('saves a changed address with the restart caption', async () => {
     const props = renderGroup({
       currentMode: 'external',

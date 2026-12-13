@@ -118,7 +118,8 @@ export interface ConnectionGroupProps {
   onRetry: () => void
   onSaveWebAddress: (value: TunnelMode | null) => Promise<void>
   /** Same Wi-Fi, when the host reports a LAN listener. */
-  lan: { url: string; on: boolean; saving: boolean; onChange: (on: boolean) => void } | null
+  /** Desktop while remote access runs; `url` is the LAN address while Same Wi-Fi is on. */
+  lan: { url: string | null; on: boolean; saving: boolean; onChange: (on: boolean) => void } | null
   onFocus: (anchorId: string) => void
 }
 
@@ -417,7 +418,9 @@ export function ConnectionGroup(props: ConnectionGroupProps): React.JSX.Element 
                 id={settingsDescriptionId(LAN_SWITCH_ID)}
                 className="mt-0.5 text-xs leading-4 text-muted-foreground"
               >
-                {fillCopy('connection.lan.description', { lanUrl: props.lan.url })}
+                {props.lan.url
+                  ? fillCopy('connection.lan.description', { lanUrl: props.lan.url })
+                  : REMOTE_ACCESS_COPY['connection.lan.descriptionOff']}
               </p>
             </div>
             <Switch

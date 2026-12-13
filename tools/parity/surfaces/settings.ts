@@ -406,5 +406,27 @@ export const SETTINGS: Surface[] = [
     source: { overlay: ['components/settings/provider/CodexSignInDialog.tsx'] },
     blocked: 'starts a real Codex sign-in, which needs the codex CLI and the network',
     steps: []
+  },
+  // Remote access (#2840): Add a device, and the two device confirms.
+  prefDialog(
+    'remote-access-add-device',
+    'Remote access: Add a device sheet',
+    'components/settings/remote-access/AddDeviceSheet.tsx',
+    'Remote access',
+    'Add a device',
+    ['Sign in with GitHub on the device', 'Pair without GitHub']
+  ),
+  {
+    id: 'settings.remote-access-device-confirms',
+    area: 'settings',
+    title: 'Remote access: remove a device, and lower This device to View only',
+    source: {
+      overlay: [
+        'components/settings/remote-access/DevicesGroup.tsx',
+        'components/settings/remote-access/DevicesGroup.tsx'
+      ]
+    },
+    blocked: 'needs an approved paired device; the seeded host has none',
+    steps: []
   }
 ]

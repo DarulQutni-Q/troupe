@@ -1,29 +1,37 @@
 import type { ConnectLinkStatus } from '@shared/types/generated/protocol'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { withDesktopRemoteLock } from '@/hooks/use-host-remote-writes'
 import type { FleetHostRecord } from '@/lib/troupe-connect/client'
 import { useTroupeConnectStore } from '@/lib/troupe-connect/store'
-import { REMOTE_ACCESS_REFRESH_MS, RemoteAccessSettings } from './RemoteAccessSettings'
+import { useRemoteStatusStore } from '@/stores/remote-status-store'
+import {
+  REMOTE_ACCESS_REFRESH_MS,
+  RemoteAccessSettings,
+  restartDesktopRemote
+} from './RemoteAccessSettings'
 import { statusCardState } from './StatusCard'
 
-const { tauriRef, remotePolicyRef, hostWritesRef, tunnelRef, setWritesMock } = vi.hoisted(() => ({
-  tauriRef: { current: false },
-  remotePolicyRef: {
-    current: 'unrestricted' as 'unrestricted' | 'view-only' | 'off' | 'unresolved'
-  },
-  hostWritesRef: { current: false as boolean | null },
-  tunnelRef: {
-    current: {
-      saved: { mode: 'quick' as const },
-      shareUrl: null as string | null,
-      publicUrl: null as string | null,
-      connectTunnel: null,
-      loading: false,
-      error: null as string | null
-    }
-  },
-  setWritesMock: vi.fn(async (_allow: boolean) => {})
-}))
+const { tauriRef, remotePolicyRef, hostWritesRef, tunnelRef, setWritesMock, remoteApi } =
+  vi.hoisted(() => ({
+    remoteApi: { start: vi.fn(), stop: vi.fn() },
+    tauriRef: { current: false },
+    remotePolicyRef: {
+      current: 'unrestricted' as 'unrestricted' | 'view-only' | 'off' | 'unresolved'
+    },
+    hostWritesRef: { current: false as boolean | null },
+    tunnelRef: {
+      current: {
+        saved: { mode: 'quick' as const },
+        shareUrl: null as string | null,
+        publicUrl: null as string | null,
+        connectTunnel: null,
+        loading: false,
+        error: null as string | null
+      }
+    },
+    setWritesMock: vi.fn(async (_allow: boolean) => {})
+  }))
 
 vi.mock('@/lib/tauri-runtime', async () => {
   const actual = await vi.importActual<typeof import('@/lib/tauri-runtime')>('@/lib/tauri-runtime')
@@ -38,7 +46,12 @@ vi.mock('@/hooks/use-server-remote-policy', async () => {
 vi.mock('@/hooks/use-server-admits-remote-writes', () => ({
   useServerAdmitsRemoteWrites: () => true
 }))
-vi.mock('@/hooks/use-host-remote-writes', () => ({
+vi.mock('@/hooks/use-host-remote-writes', async () => ({
+  withDesktopRemoteLock: (
+    await vi.importActual<typeof import('@/hooks/use-host-remote-writes')>(
+      '@/hooks/use-host-remote-writes'
+    )
+  ).withDesktopRemoteLock,
   useHostRemoteWrites: () => hostWritesRef.current,
   useSetHostRemoteWrites: () => ({
     saving: false,
@@ -56,6 +69,7 @@ vi.mock('@/stores/remote-status-store', async () => {
   )
   return { ...actual, useRemoteStatus: () => null }
 })
+vi.mock('@/lib/tauri-remote-api', () => ({ remoteServerApi: remoteApi }))
 vi.mock('@/lib/log-api', () => ({ logFrontendError: vi.fn(() => Promise.resolve()) }))
 vi.mock('@/lib/host-context', async () => {
   const actual = await vi.importActual<typeof import('@/lib/host-context')>('@/lib/host-context')
@@ -468,5 +482,74 @@ describe('statusCardState', () => {
     [{ adminOff: true }, 'admin-off']
   ] as const)('%o -> %s', (patch, expected) => {
     expect(statusCardState({ ...base, ...patch })).toBe(expected)
+  })
+})
+
+describe('restartDesktopRemote', () => {
+  const RUNNING = {
+    running: true,
+    url: 'http://127.0.0.1:5123',
+    port: 5123,
+    bindMode: 'all' as const,
+    bindHost: '0.0.0.0',
+    tunnelUrl: 'https://old.example.com',
+    tunnelMode: { mode: 'external' as const, url: 'https://old.example.com' },
+    allowWrites: true,
+    remotePolicy: 'unrestricted' as const
+  }
+  const STOPPED = { ...RUNNING, running: false, url: null, port: null, tunnelUrl: null }
+  beforeEach(() => {
+    remoteApi.start.mockReset()
+    remoteApi.stop.mockReset()
+    remoteApi.stop.mockResolvedValue({ success: true, data: STOPPED })
+    useRemoteStatusStore.setState({ status: RUNNING, allowWritesChoice: true })
+  })
+
+  it('starts the previous listener again when the new address fails', async () => {
+    remoteApi.start
+      .mockResolvedValueOnce({ success: false, error: 'tunnel timed out' })
+      .mockResolvedValueOnce({ success: true, data: RUNNING })
+    await expect(restartDesktopRemote({ tunnelMode: { mode: 'quick' } })).rejects.toThrow(
+      'tunnel timed out'
+    )
+    expect(remoteApi.start).toHaveBeenLastCalledWith({
+      bindMode: 'all',
+      tunnelMode: { mode: 'external', url: 'https://old.example.com' },
+      allowWrites: true
+    })
+    expect(useRemoteStatusStore.getState().status?.running).toBe(true)
+  })
+
+  it('names both failures when the previous listener cannot start again', async () => {
+    remoteApi.start
+      .mockResolvedValueOnce({ success: false, error: 'tunnel timed out' })
+      .mockResolvedValueOnce({ success: false, error: 'port in use' })
+    await expect(restartDesktopRemote({ tunnelMode: { mode: 'quick' } })).rejects.toThrow(
+      /tunnel timed out.*port in use.*Remote access is off/
+    )
+    expect(useRemoteStatusStore.getState().status?.running).toBe(false)
+  })
+
+  it('waits for an earlier write-level change and restarts at the level it left', async () => {
+    remoteApi.start.mockImplementation(async (opts: { allowWrites?: boolean }) => ({
+      success: true,
+      data: { ...RUNNING, allowWrites: Boolean(opts.allowWrites) }
+    }))
+    let release!: () => void
+    const writesOff = withDesktopRemoteLock(async () => {
+      await new Promise<void>((resolve) => {
+        release = resolve
+      })
+      useRemoteStatusStore.setState({ status: { ...RUNNING, allowWrites: false } })
+    })
+    const restart = restartDesktopRemote({ bindMode: 'localhost' })
+    await Promise.resolve()
+    expect(remoteApi.stop).not.toHaveBeenCalled()
+    release()
+    await writesOff
+    await restart
+    expect(remoteApi.start).toHaveBeenCalledWith(
+      expect.objectContaining({ bindMode: 'localhost', allowWrites: false })
+    )
   })
 })

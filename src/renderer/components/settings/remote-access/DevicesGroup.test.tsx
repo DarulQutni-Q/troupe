@@ -216,6 +216,27 @@ describe('Remote access > Devices', () => {
     expect(props.onAddDevice).toHaveBeenCalled()
   })
 
+  it('warns that a legacy device can join again until the server token is rotated', async () => {
+    renderGroup(fakeTransport([LEGACY]))
+    const row = await screen.findByTestId(`device-row-${LEGACY.id}`)
+    expect(
+      within(row).getByText(
+        'Uses the server token. Rotate it to stop this device from joining again.'
+      )
+    ).toBeInTheDocument()
+    fireEvent.pointerDown(within(row).getByRole('button', { name: 'More for Kitchen iPad' }), {
+      button: 0,
+      ctrlKey: false
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove' }))
+    const dialog = screen.getByRole('alertdialog')
+    expect(
+      within(dialog).getByText(
+        'It uses the server token, so it can join again until you rotate that token.'
+      )
+    ).toBeInTheDocument()
+  })
+
   it('removes a device only after the confirm, in the spec words', async () => {
     const transport = fakeTransport([TABLET])
     renderGroup(transport)
@@ -424,5 +445,9 @@ describe('deviceMetaLine', () => {
     expect(deviceMetaLine(LAPTOP, 'ana-dev')).toMatch(/^macOS · Signed in as @ana-dev · Last seen /)
     expect(deviceMetaLine(TABLET, 'ana-dev')).toMatch(/^iPadOS · Paired with a code · Last seen /)
     expect(deviceMetaLine(LEGACY, 'ana-dev')).toMatch(/^iPadOS · Old access link · View only · /)
+    // A legacy token keeps full control when it had it; the row says so.
+    expect(deviceMetaLine({ ...LEGACY, access: 'full-control' }, 'ana-dev')).toMatch(
+      /^iPadOS · Old access link · Make changes · /
+    )
   })
 })

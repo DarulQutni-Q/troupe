@@ -97,6 +97,7 @@ describe('ServerSection', () => {
   })
 
   it('loads the current config and hosts the reconfigure wizard without the writes switch or QR (#2840)', async () => {
+    window.sessionStorage.setItem('troupe.hostLocalToken', 'host-local-proof')
     render(<ServerSection />)
 
     await waitFor(() =>
@@ -110,6 +111,16 @@ describe('ServerSection', () => {
     expect(screen.queryByText('Tunnel address')).toBeNull()
     expect(screen.queryByTestId('server-qr')).toBeNull()
     expect(createPairingMock).not.toHaveBeenCalled()
+  })
+
+  it('keeps the writes switch for a browser that cannot change it live in Remote access', async () => {
+    render(<ServerSection />)
+    await waitFor(() =>
+      expect(screen.getByRole('form', { name: 'Server settings' })).toBeInTheDocument()
+    )
+    expect(
+      screen.getByRole('switch', { name: 'Let other devices make changes' })
+    ).toBeInTheDocument()
   })
 
   it('links to Remote access with the Who can connect row', async () => {

@@ -161,3 +161,18 @@ fn shared_auth_renames_in_memory_and_migrates_the_legacy_name() {
     assert_eq!(auth.host().display_name, "studio-mac");
     assert_eq!(HostIdentity::load_existing(dir.path()).unwrap().display_name, "studio-mac");
 }
+
+#[test]
+fn rename_waits_for_a_held_identity_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    HostIdentity::load_or_create(dir.path(), "HOME").unwrap();
+    let remote = dir.path().join("remote");
+    let held = super::lock_identity(&remote).unwrap();
+    let path = dir.path().to_path_buf();
+    let renamer = std::thread::spawn(move || HostIdentity::rename(&path, "studio-mac").unwrap());
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(!renamer.is_finished(), "rename must wait for the lock");
+    assert_eq!(HostIdentity::load_existing(dir.path()).unwrap().display_name, "HOME");
+    drop(held);
+    assert_eq!(renamer.join().unwrap().display_name, "studio-mac");
+}

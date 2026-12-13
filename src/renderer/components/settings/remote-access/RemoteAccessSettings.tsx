@@ -3,7 +3,11 @@ import { useEffect, useState } from 'react'
 import { SettingsSection, useSettingsSectionVisible } from '@/components/settings/SettingsLayout'
 import { SettingsNotice } from '@/components/settings/SettingsNotice'
 import { DEVICE_TRUST_COPY } from '@/hooks/use-device-trust'
-import { useHostRemoteWrites, useSetHostRemoteWrites } from '@/hooks/use-host-remote-writes'
+import {
+  useHostRemoteWrites,
+  useSetHostRemoteWrites,
+  withDesktopRemoteLock
+} from '@/hooks/use-host-remote-writes'
 import { useServerAdmitsRemoteWrites } from '@/hooks/use-server-admits-remote-writes'
 import { useServerRemotePolicy } from '@/hooks/use-server-remote-policy'
 import { useTunnelAddress } from '@/hooks/use-tunnel-address'
@@ -23,6 +27,7 @@ import { ComputersGroup } from './ComputersGroup'
 import { ConnectionGroup } from './ConnectionGroup'
 import { DevicesGroup } from './DevicesGroup'
 import {
+  fillCopy,
   REMOTE_ACCESS_ANCHORS,
   REMOTE_ACCESS_COPY,
   REMOTE_ACCESS_PAGE_ID
@@ -47,29 +52,55 @@ function log(level: 'info' | 'warn', message: string): void {
 
 /**
  * Desktop: stop running remote access, then start it again with `next`. A
- * `null` tunnel mode leaves it stopped (Web address: Off).
+ * `null` tunnel mode leaves it stopped (Web address: Off): desktop remote
+ * access always runs with a web address, so Off stops it, Same Wi-Fi included.
+ *
+ * Runs under the shared desktop lock, so it reads the write level the last
+ * "Let my devices make changes" change left. When the new settings fail to
+ * start, the previous listener is started again; a failed restore is named.
  */
-async function restartDesktopRemote(next: {
+export function restartDesktopRemote(next: {
   tunnelMode?: TunnelMode | null
   bindMode?: RemoteBindMode
 }): Promise<void> {
-  const store = useRemoteStatusStore.getState()
-  const current = store.status
-  const allowWrites = current?.running ? current.allowWrites : store.allowWritesChoice
-  if (current?.running) {
-    const stopped = await remoteServerApi.stop()
-    if (!stopped.success) throw new Error(stopped.error)
-    store.setStatus(stopped.data)
-  }
-  if (next.tunnelMode === null) return
-  const started = await remoteServerApi.start({
-    bindMode: next.bindMode ?? current?.bindMode ?? undefined,
-    tunnelMode: next.tunnelMode ?? current?.tunnelMode ?? undefined,
-    allowWrites
+  return withDesktopRemoteLock(async () => {
+    const store = useRemoteStatusStore.getState()
+    const current = store.status
+    const allowWrites = current?.running ? current.allowWrites : store.allowWritesChoice
+    if (current?.running) {
+      const stopped = await remoteServerApi.stop()
+      if (!stopped.success) throw new Error(stopped.error)
+      store.setStatus(stopped.data)
+    }
+    if (next.tunnelMode === null) return
+    const started = await remoteServerApi.start({
+      bindMode: next.bindMode ?? current?.bindMode ?? undefined,
+      tunnelMode: next.tunnelMode ?? current?.tunnelMode ?? undefined,
+      allowWrites
+    })
+    if (!started.success) {
+      if (current?.running) {
+        log('warn', 'new remote access settings failed; restoring the previous listener')
+        const restored = await remoteServerApi.start({
+          bindMode: current.bindMode ?? undefined,
+          tunnelMode: current.tunnelMode ?? undefined,
+          allowWrites
+        })
+        if (restored.success) {
+          store.setStatus(restored.data)
+          window.dispatchEvent(new Event('troupe:tunnel-address-changed'))
+        } else {
+          log('warn', 'restoring the previous remote access listener failed')
+          throw new Error(
+            fillCopy('connection.restoreFailed', { error: started.error, restore: restored.error })
+          )
+        }
+      }
+      throw new Error(started.error)
+    }
+    store.setStatus(started.data)
+    window.dispatchEvent(new Event('troupe:tunnel-address-changed'))
   })
-  if (!started.success) throw new Error(started.error)
-  store.setStatus(started.data)
-  window.dispatchEvent(new Event('troupe:tunnel-address-changed'))
 }
 
 export interface RemoteAccessSettingsProps {
@@ -401,10 +432,10 @@ export function RemoteAccessSettings({
           onRetry={tunnel.retry}
           onSaveWebAddress={saveWebAddress}
           lan={
-            lanOn && remoteStatus?.url
+            isDesktop && remoteStatus?.running
               ? {
-                  url: remoteStatus.url,
-                  on: true,
+                  url: lanOn ? remoteStatus.url : null,
+                  on: lanOn,
                   saving: savingLan,
                   onChange: (on) => void setLan(on)
                 }

@@ -49,7 +49,12 @@ export interface DevicesGroupProps {
 export function deviceMetaLine(device: DevicePublic, login: string | null): string {
   const seen = fillCopy('devices.lastSeen', { rel: formatDeviceLastSeen(device.lastSeen) })
   if (isCompatDevice(device)) {
-    return `${device.platform} · ${REMOTE_ACCESS_COPY['devices.legacy.meta']} · ${seen}`
+    // A legacy token keeps whatever access it was granted, Make changes included.
+    const access =
+      device.access === 'full-control'
+        ? REMOTE_ACCESS_COPY['devices.access.makeChanges']
+        : REMOTE_ACCESS_COPY['devices.access.viewOnly']
+    return `${device.platform} · ${REMOTE_ACCESS_COPY['devices.legacy.meta']} · ${access} · ${seen}`
   }
   const joined =
     device.origin === 'connect' && login
@@ -170,7 +175,9 @@ export function DevicesGroup(props: DevicesGroupProps): React.JSX.Element {
     fillCopy(
       removeTarget !== null && removeTarget.id === currentDeviceId
         ? 'devices.remove.confirmSelf'
-        : 'devices.remove.confirm',
+        : removeTarget !== null && isCompatDevice(removeTarget)
+          ? 'devices.remove.confirmLegacy'
+          : 'devices.remove.confirm',
       { device: removeTarget?.name ?? '' }
     )
   )
@@ -377,6 +384,11 @@ export function DevicesGroup(props: DevicesGroupProps): React.JSX.Element {
                     <p className="mt-0.5 text-xs leading-4 text-muted-foreground">
                       {deviceMetaLine(device, props.login)}
                     </p>
+                    {(legacy || device.requiresTokenRotation) && (
+                      <p className="mt-0.5 text-xs leading-4 text-warning">
+                        {REMOTE_ACCESS_COPY['devices.legacy.rotate']}
+                      </p>
+                    )}
                     {actionError?.deviceId === device.id &&
                       !lowerTarget &&
                       !removeTarget &&
