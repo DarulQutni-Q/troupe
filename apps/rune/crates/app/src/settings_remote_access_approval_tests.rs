@@ -245,3 +245,71 @@ fn dismiss_closes_the_notice_and_this_devices_own_enrollment_raises_none() {
     redraw(&mut rt);
     assert!(!shows(&rt, "Couldn't revoke"));
 }
+
+/// Fleet Open on another computer, as `troupe_connect_open_host` does before connecting.
+fn open_another_computer(rt: &mut Runtime<State>) {
+    rt.update_if(|s, _| {
+        s.overlays.close(crate::settings_view::APP);
+        s.reset_for_host_switch();
+        true
+    });
+    redraw(rt);
+}
+
+#[test]
+fn opening_another_computer_mid_change_lets_its_setting_load() {
+    let mut rt = page(|_| {});
+    read_reply(&mut rt, json!({ "requireDeviceApproval": false }));
+    tap(&mut rt, "remote-access-device-approval-switch");
+    assert_eq!(
+        rt.state
+            .troupe_connect
+            .sent
+            .last()
+            .map(|(tag, _)| tag.clone()),
+        Some(ConnectFetch::SetDeviceApproval)
+    );
+
+    open_another_computer(&mut rt);
+    rt.update_if(|s, _| {
+        s.open_settings(Some(PAGE));
+        true
+    });
+    redraw(&mut rt);
+    read_reply(&mut rt, json!({ "requireDeviceApproval": true }));
+    assert_eq!(
+        required(&rt),
+        Some(true),
+        "the new computer's setting shows"
+    );
+    tap(&mut rt, "remote-access-device-approval-switch");
+    let (tag, req) = rt.state.troupe_connect.sent.last().unwrap().clone();
+    assert_eq!(tag, ConnectFetch::SetDeviceApproval);
+    assert_eq!(req.body, Some(json!({ "requireApproval": false })));
+}
+
+#[test]
+fn opening_another_computer_closes_the_last_computers_notices() {
+    let mut rt = page(|_| {});
+    enrolled(&mut rt, "dev-new", "Pixel 9");
+    let toast = rt
+        .state
+        .toasts
+        .visible()
+        .iter()
+        .find(|t| t.title == "New device signed in")
+        .expect("the notice")
+        .id;
+
+    open_another_computer(&mut rt);
+    assert!(!shows(&rt, "New device signed in"));
+    // A Revoke press already queued for the old notice reaches nothing.
+    rt.update_if(move |s, _| {
+        s.run_device_enrolled_revoke(toast);
+        true
+    });
+    assert!(
+        calls_of(&rt, WsRequestType::DevicesRevoke).is_empty(),
+        "no devices.revoke through the new computer's connection"
+    );
+}
