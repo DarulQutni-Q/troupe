@@ -382,7 +382,7 @@ impl Engine {
                 };
                 let result = executor::walk(&scope).await;
                 // A parked run keeps its worktree; the resume reuses it.
-                if matches!(result, WalkResult::Settled(_)) {
+                if !matches!(result, WalkResult::Parked { .. }) {
                     dir.release().await;
                 }
                 result
@@ -400,6 +400,13 @@ impl Engine {
                 ) {
                     log::error!("[Automation] settle of run {} failed: {error}", run.id);
                 }
+                self.release_active(&run);
+            }
+            WalkResult::HostStopped => {
+                if let Err(error) = self.store.settle_host_stopped(&run.id, self.now_ms()) {
+                    log::error!("[Automation] settle of run {} failed: {error}", run.id);
+                }
+                log::info!("[Automation] run {} failed: the host stopped mid-run", run.id);
                 self.release_active(&run);
             }
             WalkResult::Parked { wait_until } => {
