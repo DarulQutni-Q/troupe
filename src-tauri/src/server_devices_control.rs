@@ -20,6 +20,7 @@ use crate::web::auth::devices::{
     approve_device_as_operator, emit_device_access_changed, list_devices, reject_device, revoke_device, set_device_access_and_wake,
     ManagementError,
 };
+use crate::web::auth::device_approval::approve_device_by_code;
 use crate::web::auth::principal::RemoteAuth;
 use crate::web::auth::registry::Access;
 use crate::web::capabilities;
@@ -27,7 +28,7 @@ use crate::web::fs_api::IpcBody;
 use crate::web::ws::AppState;
 
 /// Exact HTTP control paths. The outer bearer gate deliberately lets these
-/// five routes through so the handlers can apply the stronger owner-only
+/// routes through so the handlers can apply the stronger owner-only
 /// host-local proof themselves; unknown `/server/devices/*` paths stay behind
 /// the ordinary gate and fall through to the static 404/fallback only after
 /// authentication.
@@ -37,6 +38,8 @@ pub(crate) const CONTROL_PATHS: &[&str] = &[
     "/server/devices/reject",
     "/server/devices/revoke",
     "/server/devices/access",
+    "/server/devices/approve-code",
+    "/server/devices/approval",
 ];
 
 pub(crate) fn is_control_path(path: &str) -> bool {
@@ -133,6 +136,23 @@ pub(crate) struct ServerDeviceApproveBody {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ServerDeviceApproveCodeBody {
+    /// The six digits the waiting device shows.
+    approval_code: String,
+    /// Omitted access keeps a pending device's requested access and gives a
+    /// request to make changes full control.
+    #[serde(default)]
+    access: Option<DeviceAccess>,
+}
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ServerDeviceApprovalSetting {
+    require_approval: bool,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ServerDeviceAccessBody {
     device_id: String,
     access: DeviceAccess,
@@ -208,16 +228,73 @@ pub(crate) async fn control_devices_approve(
         body.access.map(registry_access),
     ) {
         Ok(device) => {
-            auth.emit_device_management_event(
-                "device.approved",
-                serde_json::to_value(DeviceApprovedEvent {
-                    device_id: device.id.clone(),
-                    access: device.access,
-                })
-                .expect("device approved event serializes"),
-            );
+            emit_device_approved(&auth, &device);
             Json(ipc_ok(device)).into_response()
         }
+        Err(error) => management_refusal(error),
+    }
+}
+
+fn emit_device_approved(auth: &RemoteAuth, device: &troupe_protocol::ws::DevicePublic) {
+    auth.emit_device_management_event(
+        "device.approved",
+        serde_json::to_value(DeviceApprovedEvent {
+            device_id: device.id.clone(),
+            access: device.access,
+        })
+        .expect("device approved event serializes"),
+    );
+}
+
+/// `POST /server/devices/approve-code`: approve the one waiting device whose
+/// open code matches, checked exactly as `devices.approve` checks it. Two
+/// devices showing the same code are refused; the owner approves by id.
+pub(crate) async fn control_devices_approve_code(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(body): Json<ServerDeviceApproveCodeBody>,
+) -> Response {
+    let auth = match control_admission(peer, &headers, &state) {
+        Ok(auth) => auth,
+        Err(response) => return *response,
+    };
+    match approve_device_by_code(&auth, &body.approval_code, body.access.map(registry_access)) {
+        Ok(device) => {
+            emit_device_approved(&auth, &device);
+            Json(ipc_ok(device)).into_response()
+        }
+        Err(error) => management_refusal(error),
+    }
+}
+
+/// `GET /server/devices/approval`: whether new devices wait for the owner.
+pub(crate) async fn control_devices_approval_get(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    let auth = match control_admission(peer, &headers, &state) {
+        Ok(auth) => auth,
+        Err(response) => return *response,
+    };
+    Json(ipc_ok(ServerDeviceApprovalSetting { require_approval: auth.require_approval() })).into_response()
+}
+
+/// `POST /server/devices/approval`: change "Require approval for new
+/// devices", the same service as `POST /server/device-approval`.
+pub(crate) async fn control_devices_approval_post(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(body): Json<ServerDeviceApprovalSetting>,
+) -> Response {
+    let auth = match control_admission(peer, &headers, &state) {
+        Ok(auth) => auth,
+        Err(response) => return *response,
+    };
+    match auth.set_require_approval(body.require_approval) {
+        Ok(require_approval) => Json(ipc_ok(ServerDeviceApprovalSetting { require_approval })).into_response(),
         Err(error) => management_refusal(error),
     }
 }

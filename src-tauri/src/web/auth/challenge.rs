@@ -159,15 +159,21 @@ impl Challenge {
             }
             (device, Some(credential), approval_code)
         } else if payload.get("connectGrant").is_some() {
-            let (device, credential, approval_code, notify) =
-                self.verify_connect_grant(payload, now(), legacy_access)?;
+            let enrolled = self.verify_connect_grant(payload, now(), legacy_access)?;
+            let device = enrolled.device;
             // A new device, or a new code for this computer to compare. A
             // retry or an open request keeping its code tells nobody again.
-            if notify {
+            if enrolled.created || enrolled.fresh_code {
                 self.auth
-                    .emit_device_paired(&device, approval_code.clone(), false);
+                    .emit_device_paired(&device, enrolled.approval_code.clone(), false);
             }
-            (device, Some(credential), approval_code)
+            if enrolled.created {
+                self.auth.emit_device_enrolled(&device);
+            }
+            if enrolled.upgraded {
+                self.auth.emit_device_approved(&device);
+            }
+            (device, Some(enrolled.credential), enrolled.approval_code)
         } else if payload.get("token").is_some() {
             let (device, credential, created) = self.verify_legacy_token(payload, now(), legacy_token, legacy_access)?;
             if created {
@@ -177,6 +183,8 @@ impl Challenge {
         } else {
             let auth = std::sync::Arc::clone(&self.auth);
             let device = auth.with_registry(|registry| self.verify(payload, registry, now()))?;
+            // A stored credential never raises access: only a freshly verified
+            // owner grant (the `connectGrant` branch) can.
             (device, None, None)
         };
         let reply = DeviceAuthenticateReply {
@@ -290,7 +298,7 @@ impl Challenge {
         p: &Value,
         time: u64,
         access: Access,
-    ) -> Result<(Device, String, Option<String>, bool), Error> {
+    ) -> Result<super::connect_grant::ConnectEnrollment, Error> {
         if self.carrier == "http" {
             return Err(Error::InvalidSecret);
         }
@@ -319,12 +327,7 @@ impl Challenge {
             self.policy,
         )?;
         log::info!("Remote Troupe Connect grant accepted");
-        Ok((
-            enrolled.device,
-            enrolled.credential,
-            enrolled.approval_code,
-            enrolled.created || enrolled.fresh_code,
-        ))
+        Ok(enrolled)
     }
 }
 

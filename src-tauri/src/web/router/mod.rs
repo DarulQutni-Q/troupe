@@ -69,7 +69,7 @@ use gate::maybe_gate_api;
 pub(crate) use gate::requires_token;
 use host_routes::{agent_idle_window, health_check, set_agent_idle_window};
 use crate::web::release_notes_api::release_notes;
-use server_config::{server_config_get, server_config_post, server_tunnel_share, server_tunnel_status, server_tunnel_post, server_remote_writes_post};
+use server_config::{server_config_get, server_config_post, server_tunnel_share, server_tunnel_status, server_tunnel_post, server_remote_writes_post, server_device_approval_post};
 
 /// Build the ACP web-server Axum router (serves the web client + WS + health).
 ///
@@ -449,10 +449,13 @@ pub fn router(
         r = r.route("/server/devices/reject", post(crate::server_devices::control_devices_reject));
         r = r.route("/server/devices/revoke", post(crate::server_devices::control_devices_revoke));
         r = r.route("/server/devices/access", post(crate::server_devices::control_devices_access));
+        r = r.route("/server/devices/approve-code", post(crate::server_devices::control_devices_approve_code));
+        r = r.route("/server/devices/approval", get(crate::server_devices::control_devices_approval_get).post(crate::server_devices::control_devices_approval_post));
         r = r.route("/server/tunnel", post(server_tunnel_post));
         r = r.route("/server/tunnel/status", post(server_tunnel_status));
         r = r.route("/server/tunnel/share", post(server_tunnel_share));
         r = r.route("/server/remote-writes", post(server_remote_writes_post));
+        r = r.route("/server/device-approval", post(server_device_approval_post));
     }
     // Static fallback: disk ServeDir in dev (dist-web/ on disk) or the embedded
     // bundle in release. `/health` + `/ws` are registered above so the static
@@ -730,10 +733,13 @@ pub fn router_with_static(
         r = r.route("/server/devices/reject", post(crate::server_devices::control_devices_reject));
         r = r.route("/server/devices/revoke", post(crate::server_devices::control_devices_revoke));
         r = r.route("/server/devices/access", post(crate::server_devices::control_devices_access));
+        r = r.route("/server/devices/approve-code", post(crate::server_devices::control_devices_approve_code));
+        r = r.route("/server/devices/approval", get(crate::server_devices::control_devices_approval_get).post(crate::server_devices::control_devices_approval_post));
         r = r.route("/server/tunnel", post(server_tunnel_post));
         r = r.route("/server/tunnel/status", post(server_tunnel_status));
         r = r.route("/server/tunnel/share", post(server_tunnel_share));
         r = r.route("/server/remote-writes", post(server_remote_writes_post));
+        r = r.route("/server/device-approval", post(server_device_approval_post));
     }
     let r = r.fallback_service(assets::static_service_from(static_dir));
     // PWA parity with `router`: mark the unversioned shell/PWA files no-cache

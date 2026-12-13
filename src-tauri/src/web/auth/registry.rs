@@ -106,16 +106,26 @@ pub struct DeviceRegistry {
     pub host_id: String,
     pub identity_generation: u64,
     pub devices: Vec<Device>,
+    /// Ids of Troupe Connect devices that enrolled view-only only because the
+    /// access ceiling (remote writes or policy) was view-only then, while
+    /// approval was not required. The owner never chose their access, so a
+    /// later freshly verified owner grant may raise them to the ceiling. Any
+    /// owner decision about the device removes its id. A registry written
+    /// before this field existed holds none: every older view-only device
+    /// counts as owner-settled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ceiling_capped_devices: Vec<String>,
 }
 impl Default for DeviceRegistry {
     fn default() -> Self {
-        Self { host_id: String::new(), version: 1, require_approval: false, identity_generation: 0, devices: vec![] }
+        Self { host_id: String::new(), version: 1, require_approval: false, identity_generation: 0, devices: vec![], ceiling_capped_devices: vec![] }
     }
 }
 impl DeviceRegistry {
     fn for_identity_generation(mut self, generation: u64, host_id: &str) -> Self {
         if self.identity_generation != generation || self.host_id != host_id {
             self.devices.clear();
+            self.ceiling_capped_devices.clear();
             self.host_id = host_id.to_string();
             self.identity_generation = generation;
         }
@@ -193,7 +203,7 @@ impl DeviceRegistry {
         self.change(dir, |s| { s.devices.retain(|d| d.id != device.id); s.devices.push(device); Ok(()) })
     }
     pub fn revoke(&mut self, dir: &Path, id: &str) -> Result<()> {
-        self.change(dir, |s| { s.device(id)?.revoked = true; Ok(()) })
+        self.change(dir, |s| { s.device(id)?.revoked = true; s.settle_ceiling_cap(id); Ok(()) })
     }
     pub fn approve(&mut self, dir: &Path, id: &str, access: Access) -> Result<()> {
         self.change(dir, |s| {
@@ -201,6 +211,7 @@ impl DeviceRegistry {
             d.approval = Approval::Approved;
             d.access = access;
             d.approval_code_hash = None;
+            s.settle_ceiling_cap(id);
             Ok(())
         })
     }
@@ -214,19 +225,38 @@ impl DeviceRegistry {
             if matches!(d.approval, Approval::Approved) {
                 d.approval_code_hash = None;
             }
+            s.settle_ceiling_cap(id);
             Ok(())
         })
     }
     /// Open (`Some(hash)`) or close (`None`) an approved device's request to
     /// make changes. Approval state and access are untouched.
+    /// Closing a request is the owner declining it, an owner decision.
     pub fn set_change_request(&mut self, dir: &Path, id: &str, code_hash: Option<String>) -> Result<()> {
-        self.change(dir, |s| { s.device(id)?.approval_code_hash = code_hash; Ok(()) })
+        self.change(dir, |s| {
+            let closing = code_hash.is_none();
+            s.device(id)?.approval_code_hash = code_hash;
+            if closing {
+                s.settle_ceiling_cap(id);
+            }
+            Ok(())
+        })
+    }
+    /// Change "Require approval for new devices", reconciled like every other
+    /// registry write when the directory sync fails after the rename.
+    pub fn set_require_approval(&mut self, dir: &Path, require: bool) -> Result<()> {
+        self.change(dir, |s| { s.require_approval = require; Ok(()) })
+    }
+    /// The owner decided this device's access: it no longer follows the ceiling.
+    fn settle_ceiling_cap(&mut self, id: &str) {
+        self.ceiling_capped_devices.retain(|known| known != id);
     }
     pub fn reject(&mut self, dir: &Path, id: &str) -> Result<()> {
         self.change(dir, |s| {
             let d = s.device(id)?;
             d.approval = Approval::Rejected;
             d.approval_code_hash = None;
+            s.settle_ceiling_cap(id);
             Ok(())
         })
     }

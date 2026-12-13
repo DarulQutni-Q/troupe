@@ -616,6 +616,20 @@ pub static ROUTES: &[ApiRoute] = &[
         .ipc::<troupe_protocol::ws::DevicePublic>()
         .host_local()
         .describe("Standalone only; requires direct-loopback mutual HMAC challenge-response headers (`x-troupe-control-client-nonce`, `x-troupe-control-server-nonce`, `x-troupe-control-client-proof`). The raw host-local credential is never transmitted. Only approved, non-revoked devices change; full control is refused while administrator policy caps remote access at view-only. Live sockets of the device reconnect with the new access."),
+    ApiRoute::post("/server/devices/approve-code", Tag::ServerAdmin, "Approve the waiting device that shows a code")
+        .json::<crate::server_devices_control::ServerDeviceApproveCodeBody>()
+        .ipc::<troupe_protocol::ws::DevicePublic>()
+        .host_local()
+        .describe("Standalone only; requires direct-loopback mutual HMAC challenge-response headers (`x-troupe-control-client-nonce`, `x-troupe-control-server-nonce`, `x-troupe-control-client-proof`). The raw host-local credential is never transmitted. Approves the one pending device, or the one device asking to make changes, whose open six-digit code matches, checked like `devices.approve`. No match answers `DEVICE_APPROVAL_CODE_INVALID`; two matches answer `DEVICE_APPROVAL_CODE_AMBIGUOUS`."),
+    ApiRoute::get("/server/devices/approval", Tag::ServerAdmin, "Read Require approval for new devices")
+        .ipc::<crate::server_devices_control::ServerDeviceApprovalSetting>()
+        .host_local()
+        .describe("Standalone only; requires direct-loopback mutual HMAC challenge-response headers (`x-troupe-control-client-nonce`, `x-troupe-control-server-nonce`, `x-troupe-control-client-proof`). The raw host-local credential is never transmitted."),
+    ApiRoute::post("/server/devices/approval", Tag::ServerAdmin, "Change Require approval for new devices")
+        .json::<crate::server_devices_control::ServerDeviceApprovalSetting>()
+        .ipc::<crate::server_devices_control::ServerDeviceApprovalSetting>()
+        .host_local()
+        .describe("Standalone only; requires direct-loopback mutual HMAC challenge-response headers (`x-troupe-control-client-nonce`, `x-troupe-control-server-nonce`, `x-troupe-control-client-proof`). The raw host-local credential is never transmitted. Off: a device signed in to the owner's Troupe Connect account gets full access at once. On: new devices wait for approval."),
     ApiRoute::post("/server/tunnel", Tag::ServerAdmin, "Save and start the public tunnel")
         .json::<crate::remote::TunnelMode>()
         .ipc::<crate::web::listeners_api::ListenersStatus>()
@@ -627,6 +641,10 @@ pub static ROUTES: &[ApiRoute] = &[
         .json::<crate::web::router::server_config::RemoteWritesBody>()
         .ipc::<crate::web::router::server_config::TunnelStatusRead>()
         .describe("Standalone only. Sets whether remote and Troupe Connect devices may make changes, live and saved for the next start. Requires the host-local credential from a direct loopback connection, like tunnel administration; administrator policy can refuse the change. Answers the non-secret tunnel status with the new `remoteWrites`."),
+    ApiRoute::post("/server/device-approval", Tag::ServerAdmin, "Change Require approval for new devices")
+        .json::<crate::web::router::server_config::DeviceApprovalSetting>()
+        .ipc::<crate::web::router::server_config::DeviceApprovalSetting>()
+        .describe("Standalone only. Off: a device signed in to the owner's Troupe Connect account gets full access at once. On: new devices wait for approval. Live and saved. Requires the host-local credential from a direct loopback connection, like `POST /server/remote-writes`; administrator policy can refuse the change."),
     ApiRoute::post("/server/tunnel/status", Tag::ServerAdmin, "Read the public tunnel state")
         .ipc::<crate::web::router::server_config::TunnelStatusRead>()
         .describe("Standalone only. Returns the selected mode, the bare public URL without any bearer-token fragment, and whether the tunnel is running. Any read-authorized client may poll it."),

@@ -746,6 +746,7 @@ async fn handle(
                     ctx.capability_policy.peer,
                     ctx.capability_policy.flags,
                     ctx.capability_policy.remote_policy,
+                    ctx.capability_policy.proxied,
                 );
                 let (device, reply) = ctx.challenge.as_mut().ok_or(("AUTH_UNAVAILABLE", "Challenge unavailable".into()))?
                     .authenticate_with_legacy_token(&payload, legacy_token, legacy_access)
@@ -795,6 +796,7 @@ async fn handle(
                             ctx.capability_policy.peer,
                             ctx.capability_policy.flags,
                             ctx.capability_policy.remote_policy,
+                            ctx.capability_policy.proxied,
                         ),
                         crate::web::auth::challenge::now(),
                         ctx.capability_policy.remote_policy,

@@ -638,6 +638,9 @@ pub(crate) struct ConnectEnrollment {
     /// A new approval code was issued (this computer should hear about it).
     /// `false` when a retry or an open request hands back its current code.
     pub(crate) fresh_code: bool,
+    /// An existing account device left view-only for full access
+    /// ([`super::device_approval::upgrades_to_full_access`]).
+    pub(crate) upgraded: bool,
 }
 
 /// Save `next` and adopt it. On a reported write error, re-read the registry:
@@ -770,7 +773,9 @@ impl RemoteAuth {
                 return Err(PairingError::NotApproved);
             }
             let existing_row = &registry.devices[index];
-            if let Some(cached) = cache.get(&cache_key).cloned() {
+            let upgrade =
+                super::device_approval::upgrades_to_full_access(&registry, existing_row, &access);
+            if let Some(cached) = cache.get(&cache_key).cloned().filter(|_| !upgrade) {
                 let fresh = now >= cached.issued_at_ms
                     && now.saturating_sub(cached.issued_at_ms) <= CONNECT_RETRY_TTL_MS;
                 let cred_matches = cached.device_id == existing_row.id
@@ -796,6 +801,7 @@ impl RemoteAuth {
                         approval_code,
                         created: false,
                         fresh_code: false,
+                        upgraded: false,
                     });
                 }
             }
@@ -805,6 +811,12 @@ impl RemoteAuth {
             let existing = &mut next.devices[index];
             existing.last_seen = now;
             existing.credential_hash = cred_hash.clone();
+            if upgrade {
+                existing.access = Access::FullControl;
+                existing.approval_code_hash = None;
+                let id = existing.id.clone();
+                next.ceiling_capped_devices.retain(|known| known != &id);
+            }
             // An open request to make changes keeps the code the owner may be
             // comparing (see `change_requests`); a pending enrollment, or a
             // request whose code this host no longer holds, gets a new one.
@@ -836,6 +848,12 @@ impl RemoteAuth {
             {
                 self.change_requests.lock().record_issued(&updated.id, code, now);
             }
+            if upgrade {
+                log::info!(
+                    "Troupe Connect device {} given full access on sign-in: approval is not required",
+                    crate::web::ws::ClientIdentity::log_label(&updated.id)
+                );
+            }
             let cred_plain = credential.expose().to_string();
             cache.insert(
                 cache_key,
@@ -854,6 +872,7 @@ impl RemoteAuth {
                 approval_code,
                 created: false,
                 fresh_code,
+                upgraded: upgrade,
             });
         }
 
@@ -864,24 +883,14 @@ impl RemoteAuth {
         let credential = Credential::generate().map_err(|_| PairingError::Unavailable)?;
         let cred_hash = credential.hash();
         // A host that requires approval keeps the pending flow. Otherwise the
-        // linked owner's device opens view-only at once; when the host lets
-        // devices make changes it also carries a request to make changes,
-        // approved on this computer with the code the device shows. With every
-        // approval slot taken the device still opens view-only and can ask
-        // later with `devices.request_changes`.
+        // device has proven the linked owner's account and gets the ceiling at
+        // once: full control when remote writes and the policy allow it.
         let (approval, access, approval_code, code_hash) = if registry.require_approval {
             let code = random_approval_code()?;
             let hash = approval_code_hash(&code);
             (Approval::Pending, access, Some(code), Some(hash))
-        } else if matches!(access, Access::FullControl) && waiting < MAX_PENDING_DEVICES {
-            let code = random_approval_code()?;
-            let hash = approval_code_hash(&code);
-            (Approval::Approved, Access::ViewOnly, Some(code), Some(hash))
         } else {
-            if matches!(access, Access::FullControl) {
-                log::warn!("Troupe Connect device opens view-only without a request: approval slots are full");
-            }
-            (Approval::Approved, Access::ViewOnly, None, None)
+            (Approval::Approved, access, None, None)
         };
         let device = Device {
             id: uuid::Uuid::new_v4().to_string(),
@@ -900,6 +909,9 @@ impl RemoteAuth {
         };
         let mut next = registry.clone();
         next.devices.push(device.clone());
+        if !registry.require_approval && matches!(device.access, Access::ViewOnly) {
+            next.ceiling_capped_devices.push(device.id.clone());
+        }
         commit_registry(&self.storage_dir, &mut registry, next)?;
         if let (true, Some(code)) = (device.changes_requested(), approval_code.as_deref()) {
             self.change_requests.lock().record_issued(&device.id, code, now);
@@ -917,10 +929,11 @@ impl RemoteAuth {
             },
         );
         log::info!(
-            "Troupe Connect account device enrolled (approval={:?}, access={:?}, changesRequested={})",
+            "Troupe Connect account device {} enrolled (approval={:?}, access={:?}, requireApproval={})",
+            crate::web::ws::ClientIdentity::log_label(&device.id),
             device.approval,
             device.access,
-            device.changes_requested()
+            registry.require_approval
         );
         let fresh_code = approval_code.is_some();
         Ok(ConnectEnrollment {
@@ -929,6 +942,7 @@ impl RemoteAuth {
             approval_code,
             created: true,
             fresh_code,
+            upgraded: false,
         })
     }
 }
