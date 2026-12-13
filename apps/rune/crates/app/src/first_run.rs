@@ -89,6 +89,8 @@ pub struct FirstRun {
     pub policy_off: model::setup::policy_off::PolicyOff,
     pub token: TextEdit,
     pub token_error: Option<Submit>,
+    /// "Sign in with GitHub" was pressed on the token screen: its failure shows there.
+    pub sign_in_pressed: bool,
     pub submitting: bool,
     pub wizard: Wizard,
     pub writes: Writes,
@@ -464,6 +466,7 @@ impl State {
         page::save_token(&token);
         let f = &mut self.first_run;
         f.token_error = None;
+        f.sign_in_pressed = false;
         f.submitting = true;
         f.pending_token = Some(token);
         self.first_run_send(Ask::Projects { submitted: true }, HttpRequest::get("/projects"));

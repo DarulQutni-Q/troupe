@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod agents;
 pub mod policy_off;
+pub mod sign_in;
 pub mod share;
 
 /// The two bind hosts the server accepts.
