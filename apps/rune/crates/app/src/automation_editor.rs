@@ -280,6 +280,13 @@ impl State {
 
     pub fn automation_inspect(&mut self, card: Option<String>) {
         let id = card.as_deref().unwrap_or("");
+        // An agent step opening lists the agents again, as `AgentForm` mounting does.
+        let opening_agent = self.automations.editor.as_ref().filter(|editor| editor.inspected != card).and_then(|editor| {
+            match &editor.draft.doc.graph.node(id)?.spec {
+                NodeSpec::Agent { agent_id, .. } => Some(agent_id.clone()),
+                _ => None,
+            }
+        });
         let mcp = self.automations.editor.as_ref().and_then(|editor| {
             match &editor.draft.doc.graph.node(id)?.spec {
                 NodeSpec::McpTool {
@@ -312,6 +319,10 @@ impl State {
             fields_of(&editor.draft, id)
         };
         editor.inspected = card;
+        if let Some(agent_id) = opening_agent {
+            self.agents_load();
+            self.agent_models_read(&agent_id);
+        }
     }
 
     /// The inspector's text into the draft, as one `update_node` or `set_trigger`.
