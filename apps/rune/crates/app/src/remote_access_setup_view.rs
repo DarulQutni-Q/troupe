@@ -18,7 +18,7 @@ use ui::{Button, ButtonSize, ButtonVariant, Spinner};
 
 use crate::State;
 use crate::remote_access_setup::{Choice, KEY, SignInPhase, Step};
-use crate::settings_remote_access_view::{glyph, link, muted};
+use crate::settings_remote_access_view::{continue_to_github, glyph, link, muted};
 
 /// The QR's side (React `size={128}`).
 const QR_SIDE: f32 = 128.0;
@@ -133,7 +133,12 @@ fn sign_in_step(s: &State, t: &'static Tokens, phone: bool, name: &str) -> El {
                 .build(t)
                 .key("remote-access-setup-cancel-sign-in")
                 .on_press(|s: &mut State| s.remote_access_setup_cancel_sign_in());
-            body = body.child(waiting(t, "remote-access-setup-signing-in", copy("account.signingIn"), Some(cancel)));
+            let actions = row()
+                .gap(8.0)
+                .items_center()
+                .children(continue_to_github(s, t, "remote-access-setup-continue-to-github"))
+                .child(cancel);
+            body = body.child(waiting(t, "remote-access-setup-signing-in", copy("account.signingIn"), Some(actions)));
         }
         SignInPhase::Linking => {
             body = body.child(waiting(t, "remote-access-setup-linking", fill("setup.signIn.linking", &vars), None));

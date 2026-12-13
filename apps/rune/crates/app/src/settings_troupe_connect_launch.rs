@@ -538,16 +538,67 @@ impl State {
         self.launch_spawn();
     }
 
+    /// Open the GitHub sign-in start URL. Native: the system browser. Web: a new tab, which the
+    /// browser blocks once the click's activation is spent (the ticket came back from the
+    /// network after it); then "Continue to GitHub" offers the URL for a tap, and the poll
+    /// keeps running. Continue is offered only for a blocked tab: the Connect worker spends the
+    /// start ticket on its first open, so reopening it after a tab reached GitHub would fail.
+    fn troupe_connect_open_sign_in_url(&mut self, url: &str, tx: &mut Tx) {
+        if cfg!(target_arch = "wasm32") {
+            if !blocked_tab_detectable() {
+                // Without `navigator.userActivation` a blocked open still reports success, which
+                // would leave no tab and no Continue. Keep the unused ticket for a tap instead.
+                log::info!("[troupe-connect] cannot detect a blocked tab; offering Continue to GitHub");
+                self.troupe_connect.oauth_continue_url = Some(url.to_owned());
+                return;
+            }
+            let pending = url.to_owned();
+            let asked = tx.open_url_then(url, move |s: &mut State, result, _tx| {
+                if result.is_err() && s.troupe_connect.oauth_poll.is_some() {
+                    log::info!("[troupe-connect] sign-in tab blocked; offering Continue to GitHub");
+                    s.troupe_connect.oauth_continue_url = Some(pending);
+                }
+            });
+            if asked.is_err() {
+                self.troupe_connect.oauth_continue_url = Some(url.to_owned());
+            }
+            return;
+        }
+        if let Err(err) = tx.open_url(url) {
+            log::warn!("[troupe-connect] failed to open GitHub OAuth sign-in URL in system browser");
+            self.troupe_connect.oauth_poll = None;
+            self.troupe_connect.model.error =
+                Some(format!("Failed to open browser for GitHub sign-in: {err}"));
+        }
+    }
+
+    /// "Continue to GitHub": open the blocked sign-in tab inside this tap's gesture.
+    pub(crate) fn troupe_connect_continue_sign_in(&mut self, tx: &mut Tx) {
+        // Taken at once: an opened tab spends the single-use start ticket, so a second tap could
+        // only replay it. A reported failure puts it back.
+        let Some(url) = self.troupe_connect.oauth_continue_url.take() else {
+            return;
+        };
+        log::info!("[troupe-connect] Continue to GitHub pressed");
+        let pending = url.clone();
+        let asked = tx.open_url_then(&url, move |s: &mut State, result, _tx| {
+            if result.is_err() && s.troupe_connect.oauth_poll.is_some() {
+                log::warn!("[troupe-connect] Continue to GitHub could not open the sign-in tab");
+                s.troupe_connect.oauth_continue_url = Some(pending);
+            }
+        });
+        if let Err(err) = asked {
+            log::warn!("[troupe-connect] Continue to GitHub could not open the sign-in tab");
+            self.troupe_connect.oauth_continue_url = Some(url);
+            self.troupe_connect.model.error = Some(format!("Failed to open browser for GitHub sign-in: {err}"));
+        }
+    }
+
     pub(crate) fn troupe_connect_tick(&mut self, now: f64, tx: &mut Tx) -> (bool, Option<f64>) {
         let mut changed = false;
         if let Some(url) = self.troupe_connect.pending_open_url.take() {
             changed = true;
-            if let Err(err) = tx.open_url(&url) {
-                log::warn!("[troupe-connect] failed to open GitHub OAuth sign-in URL in system browser");
-                self.troupe_connect.oauth_poll = None;
-                self.troupe_connect.model.error =
-                    Some(format!("Failed to open browser for GitHub sign-in: {err}"));
-            }
+            self.troupe_connect_open_sign_in_url(&url, tx);
         }
         let replies = drain_inbox(&self.troupe_connect.inbox);
         if !replies.is_empty() {
@@ -709,4 +760,18 @@ impl State {
         self.troupe_connect_check_waiting_launch();
         (true, None)
     }
+}
+
+/// Whether the browser can tell a blocked `window.open` from an opened one. Pinned Rune reports
+/// success when `navigator.userActivation` is missing (older Safari), blocked or not.
+#[cfg(target_arch = "wasm32")]
+fn blocked_tab_detectable() -> bool {
+    web_sys::window()
+        .and_then(|w| js_sys::Reflect::has(&w.navigator(), &"userActivation".into()).ok())
+        .unwrap_or(false)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn blocked_tab_detectable() -> bool {
+    true
 }

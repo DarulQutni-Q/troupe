@@ -94,6 +94,7 @@ export const REMOTE_ACCESS_COPY = {
   'account.signIn.description': "Free for up to {max} computers. Phones and browsers don't count.",
   'account.signingIn': 'Finish signing in in your browser…',
   'account.cancel': 'Cancel',
+  'account.continueToGithub': 'Continue to GitHub',
   'account.login': '@{login}',
   'account.signOut': 'Sign out',
   'account.error': "Couldn't sign in. Try again.",

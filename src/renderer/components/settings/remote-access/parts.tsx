@@ -2,6 +2,7 @@ import type { RemoteAccessLamp } from '@shared/remote-access/status'
 import { Info } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
+import { useTroupeConnectStore } from '@/lib/troupe-connect/store'
 import { cn } from '@/lib/utils'
 import { REMOTE_ACCESS_COPY } from './remote-access-copy'
 
@@ -82,5 +83,30 @@ export function ConflictReason({
         )}
       </span>
     </p>
+  )
+}
+
+/**
+ * "Continue to GitHub": a web poll sign-in whose tab the browser blocked. A
+ * real link, so the tap that follows opens the GitHub tab inside its gesture.
+ * One tap only: the Connect worker spends the start ticket on its first open,
+ * so the link goes away once the browser has followed it.
+ */
+export function ContinueToGithub({ url }: { url: string | null }): React.JSX.Element | null {
+  if (!url) return null
+  return (
+    <Button asChild variant="secondary" size="xs" className="pointer-coarse:min-h-11">
+      <a
+        href={url}
+        target="_blank"
+        rel="noopener noreferrer"
+        data-testid="continue-to-github"
+        onClick={() => {
+          setTimeout(() => useTroupeConnectStore.setState({ signInContinueUrl: null }), 0)
+        }}
+      >
+        {REMOTE_ACCESS_COPY['account.continueToGithub']}
+      </a>
+    </Button>
   )
 }

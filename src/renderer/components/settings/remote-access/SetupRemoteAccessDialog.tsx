@@ -239,7 +239,7 @@ export function SetupRemoteAccessDialog(props: SetupRemoteAccessDialogProps): Re
       ? 'limit'
       : linkFailed
         ? 'link-error'
-        : signInAttempted && connect.loading && !signedIn
+        : ((signInAttempted && connect.loading) || connect.signingIn) && !signedIn
           ? 'signing-in'
           : signInAttempted && connect.error && !signedIn
             ? 'error'
@@ -348,6 +348,7 @@ export function SetupRemoteAccessDialog(props: SetupRemoteAccessDialogProps): Re
             limitHosts={connect.fleetHosts.filter((h) => h.hostId !== summary.hostId)}
             connectUrl={connect.connectUrl}
             savingConnectUrl={connect.savingConnectUrl}
+            continueUrl={connect.signInContinueUrl}
             onSignIn={signIn}
             onCancelSignIn={() => {
               setSignInAttempted(false)

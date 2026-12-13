@@ -23,6 +23,7 @@ import { useProjectRegistry } from '@/hooks/use-project-registry'
 import { _setInitialDevicePairingForTesting, getInitialDevicePairing } from '@/lib/device-pairing'
 import { postJsonOnce } from '@/lib/ipc/http'
 import { logFrontendError } from '@/lib/log-api'
+import { useTroupeConnectStore } from '@/lib/troupe-connect/store'
 import {
   _resetWebAuthGateForTesting,
   checkWebAuthGate,
@@ -426,6 +427,37 @@ describe('WebTokenGateScreen (component)', () => {
       expect(getWebAuthGateState().status).toBe('ok')
     })
     expect(getWebAuthToken()).toBe('good-token')
+  })
+
+  it('a self-hosted page signs in with the poll flow in a tab opened by the click', async () => {
+    bootUnauthorized()
+    const tab = { opener: window, closed: false, location: { href: 'about:blank' } }
+    const open = vi.spyOn(window, 'open').mockReturnValue(tab as unknown as Window)
+    let finish: (ok: boolean) => void = () => {}
+    const signInViaBrowserTab = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          useTroupeConnectStore.setState({ signInContinueUrl: 'https://connect.test/start' })
+          finish = resolve
+        })
+    )
+    useTroupeConnectStore.setState({ meta: null, signInViaBrowserTab })
+    render(<WebTokenGateScreen />)
+    // Connect meta: no dev auth, the hosted app address (not this page).
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ appPublicUrl: 'https://app.usetroupe.dev', devAuthEnabled: false })
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in with GitHub' }))
+    // Opened in the click itself, before the meta request answered.
+    expect(open).toHaveBeenCalledWith('about:blank', '_blank')
+    await waitFor(() => expect(signInViaBrowserTab).toHaveBeenCalledWith(tab))
+    expect(await screen.findByRole('link', { name: 'Continue to GitHub' })).toHaveAttribute(
+      'href',
+      'https://connect.test/start'
+    )
+    await act(async () => finish(true))
+    await waitFor(() => expect(getWebAuthGateState().status).toBe('ok'))
+    open.mockRestore()
   })
 
   it('requires a non-empty token', async () => {

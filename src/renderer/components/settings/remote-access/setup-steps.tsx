@@ -10,7 +10,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { copyText } from '@/lib/copy-text'
 import type { FleetHostRecord } from '@/lib/troupe-connect/client'
 import { cn } from '@/lib/utils'
-import { InlineLink } from './parts'
+import { ContinueToGithub, InlineLink } from './parts'
 import { fillCopy, REMOTE_ACCESS_COPY } from './remote-access-copy'
 
 /** A muted spinner and one line ("Finish signing in…", "Linking HOME…"). */
@@ -44,6 +44,8 @@ export interface SignInStepProps {
   limitHosts: readonly FleetHostRecord[]
   connectUrl: string
   savingConnectUrl: boolean
+  /** Web poll sign-in whose tab was blocked: the GitHub start URL to open on a tap. */
+  continueUrl?: string | null
   onSignIn: () => void
   onCancelSignIn: () => void
   onRetryLink: () => void
@@ -61,9 +63,12 @@ export function SignInStep(props: SignInStepProps): React.JSX.Element {
       {props.phase === 'signing-in' ? (
         <Waiting
           action={
-            <Button type="button" variant="ghost" size="xs" onClick={props.onCancelSignIn}>
-              {REMOTE_ACCESS_COPY['account.cancel']}
-            </Button>
+            <>
+              <ContinueToGithub url={props.continueUrl ?? null} />
+              <Button type="button" variant="ghost" size="xs" onClick={props.onCancelSignIn}>
+                {REMOTE_ACCESS_COPY['account.cancel']}
+              </Button>
+            </>
           }
         >
           {REMOTE_ACCESS_COPY['account.signingIn']}

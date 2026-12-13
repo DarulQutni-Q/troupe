@@ -164,6 +164,7 @@ impl State {
     pub(crate) fn remote_access_cancel_sign_in(&mut self) {
         log::info!("[remote-access] sign-in cancelled");
         self.troupe_connect.oauth_poll = None;
+        self.troupe_connect.oauth_continue_url = None;
         self.troupe_connect.model.bump_sign_in_generation();
         self.troupe_connect.model.loading = false;
     }

@@ -9,7 +9,9 @@
  *   2. Paste a local server access token manually.
  */
 
-import { type FormEvent, useState } from 'react'
+import { type FormEvent, useRef, useState } from 'react'
+import { ContinueToGithub } from '@/components/settings/remote-access/parts'
+import { REMOTE_ACCESS_COPY } from '@/components/settings/remote-access/remote-access-copy'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
@@ -21,6 +23,11 @@ import {
 } from '@/lib/troupe-connect/client'
 import { isHostedWebClient } from '@/lib/troupe-connect/hosted-mode'
 import { useTroupeConnectStore } from '@/lib/troupe-connect/store'
+import {
+  closeSignInTab,
+  currentPageSignInRoute,
+  openSignInTab
+} from '@/lib/troupe-connect/web-oauth'
 import { satisfyWebAuthWithConnect, submitWebAuthToken, useWebAuthGate } from '@/lib/web-auth-gate'
 
 export function WebTokenGateScreen(): React.JSX.Element {
@@ -28,15 +35,32 @@ export function WebTokenGateScreen(): React.JSX.Element {
   const [token, setToken] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [connectBusy, setConnectBusy] = useState(false)
+  /** Which sign-in attempt owns `connectBusy`: a cancelled poll ends later, quietly. */
+  const attemptRef = useRef(0)
+  /** A poll sign-in is out: its GitHub tab, or the link to open it, is in play. */
+  const [polling, setPolling] = useState(false)
+  const continueUrl = useTroupeConnectStore((s) => s.signInContinueUrl)
 
   const handleConnectSignIn = async (): Promise<void> => {
     if (connectBusy || gate.submitting) return
+    const attempt = ++attemptRef.current
     setConnectBusy(true)
     setError(null)
+    // A page Connect does not redirect back to (a self-hosted server) signs
+    // in with the poll flow. Its GitHub tab opens now, inside the click's
+    // gesture, before anything awaits.
+    let tab =
+      currentPageSignInRoute(useTroupeConnectStore.getState().meta) === 'poll'
+        ? openSignInTab()
+        : null
+    let route: 'redirect' | 'poll' = 'redirect'
     try {
       const connectUrl = useTroupeConnectStore.getState().connectUrl
       const meta = await fetchConnectMeta(connectUrl).catch(() => null)
+      route = currentPageSignInRoute(meta)
       if (meta?.devAuthEnabled) {
+        closeSignInTab(tab)
+        tab = null
         const ok = await useTroupeConnectStore.getState().signInDevOrToken({
           devLogin: 'gnoviawan'
         })
@@ -47,10 +71,27 @@ export function WebTokenGateScreen(): React.JSX.Element {
         setError(useTroupeConnectStore.getState().error ?? 'Could not sign in to Troupe Connect.')
         return
       }
+      if (route === 'poll') {
+        setPolling(true)
+        const ok = await useTroupeConnectStore.getState().signInViaBrowserTab(tab)
+        tab = null
+        if (attempt !== attemptRef.current) return
+        if (ok) {
+          satisfyWebAuthWithConnect()
+          return
+        }
+        const state = useTroupeConnectStore.getState()
+        // Cancelled (no error): back to the buttons quietly.
+        if (state.error) setError(state.error)
+        return
+      }
+      closeSignInTab(tab)
+      tab = null
       if (typeof window !== 'undefined') {
         window.location.assign(buildGithubOAuthStartUrl(connectUrl))
       }
     } catch (err) {
+      closeSignInTab(tab)
       void logFrontendError({
         level: 'warn',
         message: err instanceof Error ? err.message : String(err),
@@ -62,8 +103,18 @@ export function WebTokenGateScreen(): React.JSX.Element {
           : 'Could not reach Troupe Connect. Try again.'
       )
     } finally {
-      setConnectBusy(false)
+      if (attempt === attemptRef.current) {
+        setConnectBusy(false)
+        setPolling(false)
+      }
     }
+  }
+
+  const cancelConnectSignIn = (): void => {
+    ++attemptRef.current
+    useTroupeConnectStore.getState().cancelSignIn()
+    setConnectBusy(false)
+    setPolling(false)
   }
 
   const handleSubmit = async (event: FormEvent): Promise<void> => {
@@ -112,6 +163,19 @@ export function WebTokenGateScreen(): React.JSX.Element {
             {connectBusy ? <Spinner size={16} decorative className="mr-2" /> : null}
             {connectBusy ? 'Signing in…' : 'Sign in with GitHub'}
           </Button>
+          {polling ? (
+            <div className="flex flex-wrap items-center justify-between gap-2" role="status">
+              <span className="text-xs text-muted-foreground">
+                {REMOTE_ACCESS_COPY['account.signingIn']}
+              </span>
+              <span className="flex items-center gap-2">
+                <ContinueToGithub url={continueUrl} />
+                <Button type="button" variant="ghost" size="xs" onClick={cancelConnectSignIn}>
+                  {REMOTE_ACCESS_COPY['account.cancel']}
+                </Button>
+              </span>
+            </div>
+          ) : null}
           {isHostedWebClient() && error ? (
             <p role="alert" className="text-xs text-destructive">
               {error}
