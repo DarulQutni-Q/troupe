@@ -205,6 +205,16 @@ impl State {
         );
     }
 
+    /// Another computer replaces this connection. The last host's setting, its change in
+    /// flight and its notices go with it. Its replies never arrive, and a notice's Revoke
+    /// would reach the new host.
+    pub(crate) fn device_approval_reset_for_host_switch(&mut self) {
+        let approval = std::mem::take(&mut self.remote_access.approval);
+        for toast in approval.notices.into_keys() {
+            self.toasts.dismiss(toast);
+        }
+    }
+
     /// A new-device notice's Dismiss or close.
     pub(crate) fn dismiss_device_enrolled(&mut self, toast: u64) {
         if self.remote_access.approval.notices.remove(&toast).is_some() {
