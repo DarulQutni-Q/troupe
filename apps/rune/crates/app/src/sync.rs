@@ -275,6 +275,8 @@ pub struct Sync {
     written: HashMap<String, Value>,
     /// The workspace revision the last persist saw.
     persisted_revision: u64,
+    /// The browser tabs' pages the last persist saw: a page changes no tree, but its record.
+    persisted_pages: Vec<(String, String)>,
     /// Projects whose stored record failed to read or decode: this session never writes over it.
     unwritable: HashSet<String>,
 }
@@ -1323,6 +1325,14 @@ impl State {
                 "[editor] abandoned bulk close saves: the project switched while they were in flight"
             );
         }
+        // The pages the restored browser tabs were saved at.
+        if let Some(hydrated) = &hydrated {
+            let saved = hydrated.browser_urls.iter().filter(|(_, page)| !page.is_empty());
+            self.browser.restored.extend(saved.map(|(id, page)| (id.clone(), page.clone())));
+            if !hydrated.browser_urls.is_empty() {
+                log::info!("[browser] {} restored browser tabs carry a saved page", self.browser.restored.len());
+            }
+        }
         self.session.workspace.activate(project_id, hydrated);
         self.troupe_connect_check_waiting_launch();
     }
@@ -1462,10 +1472,12 @@ impl State {
                 self.write_workspace_record(project_id, record);
             }
         }
-        if self.session.workspace.revision == self.session.sync.persisted_revision {
+        let pages = self.browser_pages();
+        if self.session.workspace.revision == self.session.sync.persisted_revision && pages == self.session.sync.persisted_pages {
             return;
         }
         self.session.sync.persisted_revision = self.session.workspace.revision;
+        self.session.sync.persisted_pages = pages;
         let (Some(project_id), Some(record)) = (
             self.session.workspace.project().map(str::to_owned),
             self.session.workspace.record(),
@@ -1475,9 +1487,31 @@ impl State {
         self.write_workspace_record(project_id, record);
     }
 
-    fn write_workspace_record(&mut self, project_id: String, record: persistence::Record) {
+    /// The pages of the visible project's browser tabs, which `persistState` stores with them.
+    fn browser_pages(&self) -> Vec<(String, String)> {
+        let mut pages: Vec<(String, String)> = model::workspace::leaves(self.session.workspace.root())
+            .into_iter()
+            .flat_map(|leaf| leaf.tabs.iter())
+            .filter_map(|tab| match tab {
+                model::workspace::Tab::Browser { browser_tab_id, .. } => {
+                    let page = self.browser.session.tabs.get(browser_tab_id)?;
+                    Some((browser_tab_id.clone(), page.url.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        pages.sort();
+        pages
+    }
+
+    fn write_workspace_record(&mut self, project_id: String, mut record: persistence::Record) {
         if self.session.sync.unwritable.contains(&project_id) {
             return;
+        }
+        // The browser session's page of each browser tab (`serializePaneTree`).
+        if let Some(layout) = record.pane_layout.as_mut() {
+            let session = &self.browser.session.tabs;
+            persistence::pane_tree::with_browser_urls(layout, &|id| session.get(id).map(|tab| tab.url.clone()));
         }
         let value = persistence::js_numbers(serde_json::to_value(record).unwrap_or(Value::Null));
         if self.session.sync.written.get(&project_id) == Some(&value) {
