@@ -63,6 +63,8 @@ const prefDialog = (
 const NO_ACCOUNT_ROWS =
   'needs a signed-in Claude or Codex account; the seeded host has only signed-out default rows'
 const NO_MCP_SERVER = 'needs a configured MCP server, which the seeded world does not hold'
+const NO_ANTIGRAVITY =
+  'needs an Antigravity agent signed in with accounts, which the seeded world does not hold'
 
 export const SETTINGS: Surface[] = [
   {
@@ -120,7 +122,13 @@ export const SETTINGS: Surface[] = [
     { text: 'Loading the catalog', gone: true, timeoutMs: 15_000 }
   ]),
   pref('browser', 'Browser', "Browser rules aren't available on this host."),
+  pref(
+    'comu',
+    'Computer Use',
+    'Which desktop apps agents may operate on this machine, virtual cursor settings, and OS permissions.'
+  ),
   pref('troupe-mcp', 'Troupe MCP', 'Let other AI apps use Troupe'),
+  pref('experimental', 'Experimental', 'Early clients and features to try on this device.'),
   {
     ...pref('shortcuts', 'Keyboard shortcuts', 'Reset all'),
     steps: [
@@ -159,10 +167,19 @@ export const SETTINGS: Surface[] = [
         : [])
   ]),
   {
+    id: 'settings.about-export-log',
+    area: 'settings',
+    title: 'About: Export log menu',
+    source: { overlay: ['pages/app-preferences/about-section.tsx'] },
+    reference: 'tauri',
+    blocked: 'Export (Save as…, Save to Downloads) is drawn only in the desktop app',
+    steps: []
+  },
+  {
     id: 'settings.app-updates',
     area: 'settings',
     title: 'App preferences: About, Updates',
-    source: { screen: 'settings', name: 'app:about-updates' },
+    source: { journey: 'about-updates' },
     reference: 'tauri',
     blocked:
       'the version card and Updates are desktop-only (the web client updates with its server)',
@@ -184,6 +201,11 @@ export const SETTINGS: Surface[] = [
     'browser',
     'Browser',
     'Which sites agents may browse in this project without asking.'
+  ),
+  projectPage(
+    'comu',
+    'Computer Use',
+    'Which desktop apps agents may operate in this project without asking.'
   ),
   {
     id: 'settings.project-unsaved',
@@ -389,6 +411,30 @@ export const SETTINGS: Surface[] = [
     title: 'Automatic account switching risk confirm',
     source: { overlay: ['components/settings/provider/account-provider-terms.tsx'] },
     blocked: 'needs two accounts of one provider; the seeded host has only the default row',
+    steps: []
+  },
+  {
+    id: 'settings.antigravity-account-menu',
+    area: 'settings',
+    title: 'Antigravity account actions menu',
+    source: { overlay: ['components/settings/provider/AntigravityAccountActions.tsx'] },
+    blocked: NO_ANTIGRAVITY,
+    steps: []
+  },
+  {
+    id: 'settings.antigravity-remove-account',
+    area: 'settings',
+    title: 'Remove Antigravity account confirm',
+    source: { overlay: ['components/settings/provider/AntigravityProviderSettings.tsx'] },
+    blocked: NO_ANTIGRAVITY,
+    steps: []
+  },
+  {
+    id: 'settings.antigravity-sign-in',
+    area: 'settings',
+    title: 'Antigravity sign-in dialog',
+    source: { overlay: ['components/settings/provider/AntigravitySignInDialog.tsx'] },
+    blocked: 'starts a real Antigravity sign-in, which needs the Antigravity CLI and the network',
     steps: []
   },
   {

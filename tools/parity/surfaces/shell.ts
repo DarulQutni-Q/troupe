@@ -35,6 +35,13 @@ export const SHELL: Surface[] = [
     ]
   },
   {
+    id: 'notes.panel',
+    area: 'side-panel',
+    title: 'Notes side panel',
+    source: { screen: 'side-panel', name: 'notes' },
+    steps: [DASHBOARD, step('b-notes', [click(label('Notes'))], see('Add a note…'))]
+  },
+  {
     id: 'shell.not-found',
     area: 'dialogs',
     title: 'Page not found',
@@ -96,6 +103,11 @@ export const SHELL: Surface[] = [
     'Restarting screen',
     'shows only while the desktop app restarts its server',
     'tauri'
+  ),
+  gate(
+    'RemotePolicyOffScreen',
+    'Remote access turned off by the administrator',
+    'shows only when the server answers a remote device with REMOTE_POLICY_OFF; the matrix client connects over loopback, which the policy never gates'
   ),
   gate(
     'ErrorFallback',
