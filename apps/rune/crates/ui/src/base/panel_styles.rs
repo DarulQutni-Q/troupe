@@ -111,12 +111,48 @@ pub fn pressed_toggle(t: &Tokens, label: impl Into<String>, pressed: bool) -> El
     e
 }
 
-/// The panel text field: the field surface at 12 px (16 px on a coarse pointer).
+/// `BAND_FOCUS_CLASS` (`focus-within:border-focus-ring`): a search band `h` px tall whose bottom
+/// hairline turns `focus-ring` while focus is anywhere inside it (the palette's field), and is
+/// `border` otherwise. `content` lays out in a row with `px` either side, items centred, 8 apart.
+///
+/// Rune can't recolour one border side on focus, so the band draws a 1 px `focus_within_ring`
+/// just inside its own box, over its hairline, and runs 1 px past the clip on its top, left and
+/// right: only the ring's bottom edge shows.
+pub fn focus_band(t: &Tokens, key: &str, h: f32, px: f32, content: Vec<El>) -> El {
+    let c = &t.colors;
+    let band = rune::row()
+        .key(key.to_owned())
+        .pin(Some(-1.0), Some(-1.0), Some(-1.0), Some(0.0))
+        .pl(px + 1.0)
+        .pr(px + 1.0)
+        .pt(1.0)
+        .pb(1.0)
+        .items_center()
+        .gap(8.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], c.border)
+        .focus_within_ring(1.0, -1.0, c.focus_ring)
+        .children(content);
+    rune::el().key(format!("{key}-clip")).w_full().h(h).clip_rounded(0.0).child(band)
+}
+
+/// The panel text field: the field surface at 12 px (16 px on a coarse pointer), 32 px tall
+/// (44 px on a coarse pointer) with its line centred.
+///
+/// The line is centred by `align_y(Align::Center)`, as a web `<input>` centres it, not by
+/// padding, so a caller that gives the field another height (`panel_field(..).h(28.0)`) keeps
+/// it centred too.
 pub fn panel_field(t: &Tokens, edit: &TextEdit, placeholder: &str, coarse: bool) -> El {
+    panel_field_h(t, edit, placeholder, coarse, if coarse { 44.0 } else { 32.0 })
+}
+
+/// [`panel_field`] `h` px tall, its line centred at that height.
+pub fn panel_field_h(t: &Tokens, edit: &TextEdit, placeholder: &str, coarse: bool, h: f32) -> El {
     let c = &t.colors;
     let font = if coarse { sans(16.0, 400.0, 24.0) } else { sans(12.0, 400.0, 16.0) };
     text_input(edit, font)
         .single_line()
+        .align_y(rune::Align::Center)
+        .h(h)
         .label(placeholder.to_owned())
         .placeholder(placeholder.to_owned(), c.muted_foreground)
         .color(c.foreground)
@@ -124,12 +160,17 @@ pub fn panel_field(t: &Tokens, edit: &TextEdit, placeholder: &str, coarse: bool)
         .radius(8.0)
         .fill(c.card)
         .border(1.0, c.border.alpha(0.6))
-        .focus_ring(2.0, -1.0, c.focus_ring)
+        .focus_within_ring(1.0, -1.0, c.focus_ring)
 }
 
 /// A quiet icon button: a muted glyph and a faint foreground wash on hover. Size stays at the
 /// call site ([`panel_icon_button`] is the 28 px one).
 pub fn quiet_icon_button(t: &Tokens, glyph: &'static Icon, label: impl Into<String>, side: f32, glyph_size: f32) -> El {
+    quiet_icon_button_inked(t, glyph, label, side, glyph_size, t.colors.muted_foreground)
+}
+
+/// [`quiet_icon_button`] with its glyph inked `ink` at rest; the hover group still brightens it.
+fn quiet_icon_button_inked(t: &Tokens, glyph: &'static Icon, label: impl Into<String>, side: f32, glyph_size: f32, ink: rune::Color) -> El {
     let c = &t.colors;
     row()
         .role("button")
@@ -142,12 +183,19 @@ pub fn quiet_icon_button(t: &Tokens, glyph: &'static Icon, label: impl Into<Stri
         .hover_group()
         .focusable(true)
         .focus_ring(2.0, 0.0, c.focus_ring)
-        .child(icon(glyph, glyph_size).color(c.muted_foreground).group_color(c.foreground))
+        .child(icon(glyph, glyph_size).color(ink).group_color(c.foreground))
 }
 
 /// The 28 px panel-header icon button with a 14 px glyph.
 pub fn panel_icon_button(t: &Tokens, glyph: &'static Icon, label: impl Into<String>) -> El {
     quiet_icon_button(t, glyph, label, 28.0, 14.0)
+}
+
+/// [`panel_icon_button`] as a toggle: while `on`, the glyph reads `foreground` like React's
+/// `text-foreground` on a pressed panel button; the button itself keeps the quiet look (no fill).
+pub fn panel_icon_toggle(t: &Tokens, glyph: &'static Icon, label: impl Into<String>, on: bool) -> El {
+    let ink = if on { t.colors.foreground } else { t.colors.muted_foreground };
+    quiet_icon_button_inked(t, glyph, label, 28.0, 14.0, ink)
 }
 
 /// The 40 px panel header: a `.label-section` title at the start, `actions` at the end.
@@ -166,3 +214,7 @@ pub fn panel_header(t: &Tokens, title: impl Into<String>, actions: Vec<El>) -> E
         )
         .child(row().children(actions))
 }
+
+#[cfg(test)]
+#[path = "panel_styles_tests.rs"]
+mod tests;

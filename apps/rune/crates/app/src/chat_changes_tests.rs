@@ -114,7 +114,8 @@ fn the_visible_chat_reads_its_folder_and_again_after_its_tools_change() {
     rt.state.chat_changes_tick();
     assert!(rt.state.git.unsent.is_empty(), "nothing changed: no second read");
     rt.state.chat.acp.tool_calls.get_mut(CHAT).unwrap().push(tool("t3", "c.rs"));
-    let due = rt.state.chat_changes_tick().expect("a debounced read");
+    let (_, due) = rt.state.chat_changes_tick();
+    let due = due.expect("a debounced read");
     assert!(rt.state.git.unsent.is_empty());
     rt.state.now = due;
     rt.state.chat_changes_tick();
@@ -288,7 +289,8 @@ fn the_changes_skeleton_waits_400_ms_into_the_first_read() {
     rt.state.git.cache.bump_status_revision();
     assert!(rt.state.chat_changes(CHAT).expect("a view").first_read);
     rt.state.now = 10.0;
-    let due = rt.state.chat_changes_tick().expect("a wake for the skeleton");
+    let (_, due) = rt.state.chat_changes_tick();
+    let due = due.expect("a wake for the skeleton");
     assert!((due - 10.4).abs() < 1e-9, "due {due}");
     assert!(!rt.state.changes_skeleton_shown(CHAT), "no skeleton before 400 ms");
     rt.state.now = 10.39;
@@ -344,4 +346,133 @@ fn a_checklist_item_toggles_in_the_note_body() {
         true
     });
     assert_eq!(rt.state.notes_of(CHAT)[0].comment, "todo\n- [x] ship it", "a prose line is left alone");
+}
+
+/// The reads sent since the last call; writes stay queued.
+fn reads(s: &mut State) -> Vec<String> {
+    let (writes, reads) = std::mem::take(&mut s.git.unsent).into_iter().partition(|(_, r)| r.path == "/git/discard");
+    s.git.unsent = writes;
+    reads.into_iter().map(|(_, r)| r.path).collect()
+}
+
+/// `useGitChangedFiles` reads through the git status store, which holds reads while a write
+/// runs: a turn ending during Unstage all reads the chat's folder once the write settles.
+#[test]
+fn the_chats_folder_read_waits_for_a_git_write_to_settle() {
+    let mut rt = changed_chat();
+    rt.state.status = client::link::Status::Live;
+    rt.state.git.unsent.clear();
+    rt.state.git.mutating = true;
+    rt.state.chat_changes_tick();
+    assert_eq!(reads(&mut rt.state), Vec::<String>::new(), "no first read during the write");
+    rt.state.git.mutating = false;
+    rt.state.chat_changes_tick();
+    assert!(reads(&mut rt.state).iter().any(|p| p == "/git/status"));
+    // The debounced read after the turn's tools change waits as well.
+    rt.state.chat.acp.tool_calls.get_mut(CHAT).unwrap().push(tool("t3", "c.rs"));
+    let (_, due) = rt.state.chat_changes_tick();
+    rt.state.now = due.expect("a debounced read");
+    rt.state.git.mutating = true;
+    rt.state.chat_changes_tick();
+    assert_eq!(reads(&mut rt.state), Vec::<String>::new(), "no debounced read during the write");
+    rt.state.git.mutating = false;
+    rt.state.chat_changes_tick();
+    assert!(reads(&mut rt.state).iter().any(|p| p == "/git/status"));
+}
+
+/// Discard all is a git write like the panel's: it marks one running until it settles, so
+/// no read slips in between its files, and it waits for another write to end first.
+#[test]
+fn discard_all_marks_a_git_write_until_it_settles() {
+    let mut rt = changed_chat();
+    rt.state.status = client::link::Status::Live;
+    rt.state.chat_changes_tick();
+    rt.state.git.unsent.clear();
+    // A write on the chat's own repository holds it.
+    rt.state.git.mutating = true;
+    rt.state.git.busy_roots.insert(model::workspace::normalize_path("/work"));
+    rt.state.discard_chat_changes(CHAT);
+    assert!(rt.state.git.unsent.is_empty(), "no discard while another write runs");
+    rt.state.git.mutating = false;
+    rt.state.git.busy_roots.clear();
+    rt.state.discard_chat_changes(CHAT);
+    assert!(rt.state.git.mutating, "the discard marks a write as running");
+    rt.state.chat.acp.tool_calls.get_mut(CHAT).unwrap().push(tool("t3", "c.rs"));
+    let (_, due) = rt.state.chat_changes_tick();
+    rt.state.now = due.expect("a debounced read");
+    rt.state.chat_changes_tick();
+    assert_eq!(reads(&mut rt.state), Vec::<String>::new(), "no read during the discard");
+    let discards: Vec<_> = rt.state.git.unsent.drain(..).collect();
+    assert!(!discards.is_empty(), "a discard write goes out");
+    for (task, _) in discards {
+        rt.state.git_replied(task, Ok(serde_json::Value::Null));
+    }
+    while let Some((task, _)) = rt.state.git.unsent.first().cloned() {
+        rt.state.git.unsent.remove(0);
+        rt.state.git_replied(task, Ok(serde_json::Value::Null));
+    }
+    assert!(!rt.state.git.mutating, "the settle clears it");
+    assert_eq!(rt.state.chat.changes.phase(CHAT), ui::chat::changes::Phase::Idle);
+}
+
+/// A git write in flight holds the rail's Discard all with the reason (issue #2728): the click
+/// cannot land on the driver's silent refusal, and the ask opens once the write settles.
+#[test]
+fn a_git_write_holds_the_chats_discard_all_with_a_reason() {
+    let mut rt = changed_chat();
+    tap(&mut rt, &format!("{KEY}-segment"));
+    let all = format!("{KEY}-discard-all");
+    assert!(present(&rt, &all), "the panel offers Discard all");
+    rt.update_if(|s, _| {
+        s.git.mutating = true;
+        s.git.busy_roots.insert(model::workspace::normalize_path("/work"));
+        true
+    });
+    rt.frame(0.016);
+    rt.frame(0.016);
+    let button = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(all.as_str()) && !e.exiting)
+        .expect("the discard button");
+    assert_eq!(button.help.as_deref(), Some("Wait for the Git write to finish"));
+    tap(&mut rt, &all);
+    assert_eq!(rt.state.chat.changes.phase(CHAT), ui::chat::changes::Phase::Idle, "the click opens no confirm");
+    rt.update_if(|s, _| {
+        s.git.mutating = false;
+        s.git.busy_roots.clear();
+        true
+    });
+    rt.frame(0.016);
+    rt.frame(0.016);
+    tap(&mut rt, &all);
+    assert_eq!(rt.state.chat.changes.phase(CHAT), ui::chat::changes::Phase::Confirm, "the write settles and the ask opens");
+}
+
+/// A write in another project's folder is another repository's business: Rune's "Wait for the
+/// Git write to finish" reason must not appear for this chat (#2751).
+#[test]
+fn a_git_write_in_another_repo_leaves_the_chats_discard_alone() {
+    let mut rt = changed_chat();
+    tap(&mut rt, &format!("{KEY}-segment"));
+    let all = format!("{KEY}-discard-all");
+    rt.update_if(|s, _| {
+        s.git.mutating = true;
+        s.git.busy_roots.insert(model::workspace::normalize_path("/elsewhere"));
+        true
+    });
+    rt.frame(0.016);
+    rt.frame(0.016);
+    let button = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(all.as_str()) && !e.exiting)
+        .expect("the discard button");
+    assert_eq!(button.help, None, "no Rune-only reason for another repository's write");
+    tap(&mut rt, &all);
+    assert_eq!(
+        rt.state.chat.changes.phase(CHAT),
+        ui::chat::changes::Phase::Confirm,
+        "the ask opens although another repository is writing"
+    );
 }

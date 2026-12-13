@@ -3,7 +3,7 @@ use rune::{Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
 use troupe_protocol::ws::WsRequestType;
 
-use super::{KEY, rows};
+use super::{KEY, glyph, rows};
 use crate::State;
 use crate::tests::{present, read_reply, runtime_at, tap};
 
@@ -269,6 +269,27 @@ fn a_query_finds_the_active_projects_chats_and_quick_chats_above_the_commands() 
     assert_eq!(ids_shown(&rt).first().map(String::as_str), Some("Chats/chat:c-new"), "the model line is searched too");
 }
 
+
+#[test]
+fn a_chat_row_names_its_agent_branch_and_parent_chat() {
+    let mut rt = desktop();
+    with_chats(&mut rt);
+    rt.update_if(|s, _| {
+        s.composer.agents = vec![crate::composer::AgentConfig { id: "cfg-a".into(), name: "Claude".into(), raw: Value::Null }];
+        s.composer.namespaces.insert("c-new".into(), "config:cfg-a".into());
+        if let Some(chat) = s.chats.list.iter_mut().find(|chat| chat.session_id == "c-new") {
+            chat.worktree_path = Some("/w/alpha-wt".into());
+            chat.worktree_branch = Some("feature/login".into());
+            chat.started_by = Some("c-old".into());
+        }
+        s.palette.query = rune::TextEdit::new("redirect");
+        true
+    });
+    let rows = super::shown(&rt.state);
+    let row = rows.iter().find(|(_, row)| row.id == "chat:c-new").map(|(_, row)| row).expect("the chat row");
+    assert_eq!(row.description.as_deref(), Some("Claude · feature/login · Started by Fix the login form"));
+}
+
 #[test]
 fn picking_a_chat_opens_it_and_saves_no_recent_command() {
     let mut rt = desktop();
@@ -304,4 +325,18 @@ fn the_phone_palette_searches_quick_chats_but_not_project_chats() {
     let shown = ids_shown(&rt);
     assert_eq!(shown.first().map(String::as_str), Some("Quick chats/quick-chat:q-1"), "{shown:?}");
     assert!(!shown.iter().any(|id| id.starts_with("Chats/")));
+}
+
+/// #2788 items 1a and 11: React's palette says "Report a bug" and "Launch agent", and its three
+/// agent commands wear the plain `Bot` glyph rather than the first agent's own icon.
+#[test]
+fn the_palette_agent_commands_use_sentence_case_and_the_bot_glyph() {
+    let rt = desktop();
+    let rows = rows(&rt.state, false);
+    let label = |id: &str| rows.iter().find(|r| r.id == id).map(|r| r.label.as_str());
+    assert_eq!(label("report-bug"), Some("Report a bug"));
+    assert_eq!(label("launch-agent"), Some("Launch agent"));
+    for id in ["new-chat", "new-quick-chat", "launch-agent"] {
+        assert_eq!(glyph(id).name, "Bot", "{id} wears the plain Bot glyph, as React's CommandPalette does");
+    }
 }

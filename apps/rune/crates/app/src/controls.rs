@@ -2,6 +2,7 @@
 //! send (`set_mode`, `set_model`, `set_config_option`), the saved picks a model pick reads
 //! first, and the wait for the agent to advertise its options again after a model switch.
 
+use client::CallId;
 use model::acp::{Effect, Event, RunId};
 use serde_json::{Value, json};
 use troupe_protocol::ws::{WsError, WsRequestType};
@@ -105,7 +106,8 @@ impl State {
             Ok(reply) => stored_value(reply).filter(Value::is_object).unwrap_or_else(|| json!({})),
             Err(e) => {
                 log::warn!("[chat] reading the saved composer picks of {config_id} failed, not saving yet: {}", e.code);
-                self.chat.saved_picks.insert(config_id, SavedPicks::Unread(queued));
+                self.chat.saved_picks.insert(config_id.clone(), SavedPicks::Unread(queued));
+                self.launch_saved_picks_landed(&config_id);
                 return;
             }
         };
@@ -116,6 +118,7 @@ impl State {
             self.write(&composer_options_key(&config_id), merged, Pending::Write(composer_options_key(&config_id)));
         }
         self.launch_isolation_read(&config_id);
+        self.launch_saved_picks_landed(&config_id);
     }
 
     /// Runs a control effect; any other effect comes back.
@@ -148,7 +151,12 @@ impl State {
     }
 
     /// The host's answer to a set command.
-    pub(crate) fn control_settled(&mut self, effect: Effect, result: Result<Option<Value>, WsError>) {
+    pub(crate) fn control_settled(&mut self, call: CallId, effect: Effect, result: Result<Option<Value>, WsError>) {
+        self.selector_set_settled(call, &result);
+        if let Effect::SetConfigOption { session_id, config_id, .. } = &effect {
+            let (session_id, config_id) = (session_id.clone(), config_id.clone());
+            self.settle_optimistic(call, &session_id, &config_id);
+        }
         match result {
             Ok(reply) => {
                 let options = reply.and_then(|r| r.as_array().cloned());
@@ -258,13 +266,15 @@ impl State {
     pub(crate) fn usage_view(&self, host: &Host) -> Option<UsageView> {
         let Host::Chat(id) = host else { return None };
         let usage = self.chat.acp.session_usage.get(id)?;
-        let wrote = self.chat.acp.messages.get(id).is_some_and(|m| m.iter().any(|m| m.role == model::acp::types::Role::User));
+        // `messages.some((m) => m.role === 'user' && !m.subagentUpdate)`: a host wake is not the user writing.
+        let wrote = self.chat.acp.messages.get(id).is_some_and(|m| m.iter().any(model::acp::subagent_update::is_user_turn));
         wrote.then(|| UsageView {
             used: usage.used,
             size: usage.size,
             baseline: usage.baseline_used,
             open: self.draft(host).is_some_and(|d| d.usage_open),
             compact: self.ring_compact_view(id),
+            cost: model::reported_cost::reported(usage.cost.as_ref()),
         })
     }
 

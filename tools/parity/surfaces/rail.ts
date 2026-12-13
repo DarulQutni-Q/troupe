@@ -2,6 +2,7 @@ import type { Surface } from '../types'
 import { ensureProject } from '../world'
 import {
   AGENT_PICKED,
+  CHAT_TITLE,
   click,
   css,
   DASHBOARD,
@@ -25,7 +26,26 @@ const switchWorktree = [
 const NO_GROUP =
   'needs a project group, which the seeded world does not hold (seeding groups is a follow-up)'
 
+const POP_OUT = {
+  id: 'rail.pop-out',
+  area: 'rail',
+  title: 'Open a chat in its own window',
+  source: { journey: 'thread-window' },
+  steps: [
+    DASHBOARD,
+    step(
+      'b-menu',
+      [
+        hover(txt(CHAT_TITLE, false)),
+        click(label('More actions for How does the web client decide which routes rend…'))
+      ],
+      see('Open in new window', 'Copy chat ID')
+    )
+  ]
+} satisfies Surface
+
 export const RAIL: Surface[] = [
+  POP_OUT,
   {
     id: 'rail.project-list',
     area: 'rail',
@@ -96,7 +116,7 @@ export const RAIL: Surface[] = [
       step(
         'b-confirm',
         [betaMenu, click(label('Delete', 'menuitem'))],
-        see('Delete Project', 'Are you sure you want to delete "beta"?')
+        see('Delete project', 'Delete "beta"?')
       )
     ]
   },
@@ -127,7 +147,7 @@ export const RAIL: Surface[] = [
       step(
         'c-modal',
         [click(txt('New project', false))],
-        see('Create New Project', 'Root Directory')
+        see('Create new project', 'Root directory')
       )
     ]
   },
@@ -138,7 +158,7 @@ export const RAIL: Surface[] = [
     source: { overlay: ['components/NewProjectModal.tsx'] },
     steps: [
       DASHBOARD,
-      step('b-modal', [addMenu, click(id('header-new-project'))], see('Create New Project'))
+      step('b-modal', [addMenu, click(id('header-new-project'))], see('Create new project'))
     ]
   },
   {
@@ -148,7 +168,7 @@ export const RAIL: Surface[] = [
     source: { overlay: ['components/DirectoryPicker.tsx'] },
     steps: [
       DASHBOARD,
-      step('b-modal', [addMenu, click(id('header-new-project'))], see('Create New Project')),
+      step('b-modal', [addMenu, click(id('header-new-project'))], see('Create new project')),
       step('c-picker', [click(txt('Browse'))], see('Select'))
     ]
   },
@@ -159,7 +179,7 @@ export const RAIL: Surface[] = [
     source: { overlay: ['components/NewGroupModal.tsx'] },
     steps: [
       DASHBOARD,
-      step('b-modal', [addMenu, click(id('header-new-group'))], see('Create New Group'))
+      step('b-modal', [addMenu, click(id('header-new-group'))], see('Create new group'))
     ]
   },
   {

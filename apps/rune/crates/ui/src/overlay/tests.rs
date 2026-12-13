@@ -140,6 +140,19 @@ fn history_sentinels_follow_the_stack_and_tell_back_presses_from_our_own() {
 }
 
 #[test]
+fn history_sentinels_mark_their_own_back_step_so_a_router_ignores_its_stale_url() {
+    let mut h = HistorySentinels::default();
+    assert_eq!(h.reconcile(1), Some(HistoryStep::Push(1..2)));
+    // A palette pick closes the palette: our back step lands under the sentinel.
+    assert_eq!(h.reconcile(0), Some(HistoryStep::Back(1)));
+    h.popstate(0);
+    assert!(h.last_pop_was_own(), "our own step: the URL it lands on predates the pick");
+    // The user's Back is not ours.
+    h.popstate(0);
+    assert!(!h.last_pop_was_own());
+}
+
+#[test]
 fn history_sentinels_close_one_overlay_per_entry_and_undo_a_forward() {
     let mut h = HistorySentinels::default();
     assert_eq!(h.reconcile(3), Some(HistoryStep::Push(1..4)));
@@ -262,4 +275,191 @@ fn a_toast_can_stay_longer_or_shorter_than_the_default() {
     assert!(!toasts.expire(toast::DURATION + 0.1), "the undo toast outlives the default");
     assert!(toasts.expire(5.1));
     assert!(toasts.visible().is_empty());
+}
+
+#[test]
+fn a_hovered_stack_keeps_the_time_its_toasts_had_left() {
+    let mut toasts = Toasts::default();
+    toasts.push(0.0, ToastKind::Message, "Saved", None);
+    toasts.hold(Hold::Pointer, true, 1.0);
+    assert!(toasts.paused());
+    assert_eq!(toasts.next_expiry(), None, "no clock is due while the pointer rests on the stack");
+    assert!(!toasts.expire(30.0), "a toast does not leave under the pointer");
+    assert_eq!(toasts.visible().len(), 1);
+    toasts.hold(Hold::Pointer, false, 30.0);
+    assert!(!toasts.paused());
+    assert_eq!(toasts.visible()[0].until, Some(33.0), "3 of its 4 seconds were left at 1.0");
+    assert!(!toasts.expire(32.9));
+    assert!(toasts.expire(33.1));
+    assert!(toasts.visible().is_empty());
+}
+
+#[test]
+fn a_hidden_page_holds_the_stack_and_showing_it_releases_it() {
+    let mut toasts = Toasts::default();
+    let id = toasts.push(0.0, ToastKind::Message, "Saved", None);
+    toasts.hold(Hold::Hidden, true, 2.0);
+    assert!(!toasts.expire(60.0));
+    assert_eq!(toasts.next_expiry(), None);
+    // A toast raised while the page is away starts once it shows, with its whole time.
+    let fresh = toasts.push(30.0, ToastKind::Message, "Pushed in the background", None);
+    assert_eq!(toasts.visible().iter().find(|t| t.id == fresh).and_then(|t| t.until), None);
+    toasts.hold(Hold::Hidden, false, 60.0);
+    let until = |id: u64| toasts.visible().iter().find(|t| t.id == id).and_then(|t| t.until);
+    assert_eq!(until(id), Some(62.0), "the first toast had 2 seconds left at 2.0");
+    assert_eq!(until(fresh), Some(64.0), "the background toast gets its full four seconds on show");
+    assert!(toasts.expire(62.1));
+    assert!(!toasts.expire(63.9));
+    assert!(toasts.expire(64.1));
+}
+
+#[test]
+fn one_reason_releasing_leaves_the_toasts_held_by_the_other() {
+    let mut toasts = Toasts::default();
+    toasts.push(0.0, ToastKind::Message, "Saved", None);
+    toasts.hold(Hold::Pointer, true, 1.0);
+    toasts.hold(Hold::Hidden, true, 2.0);
+    toasts.hold(Hold::Pointer, false, 3.0);
+    assert!(toasts.paused(), "the hidden page still holds it");
+    assert!(!toasts.expire(20.0));
+    toasts.hold(Hold::Hidden, false, 20.0);
+    assert_eq!(toasts.visible()[0].until, Some(23.0), "held from 1.0 to 20.0");
+}
+
+#[test]
+fn select_wrap_options_bounds_listbox_to_trigger_and_wraps_while_default_stays_single_line() {
+    const LONG: &str = "Use the incremental workspace-scoped migration pipeline with automatic rollback checkpoints and narrow viewport checks";
+
+    #[derive(Default)]
+    struct SelState {
+        wrap_open: bool,
+        compact_open: bool,
+        picked: Option<usize>,
+    }
+
+    fn sel_view(s: &SelState, _cx: &mut Cx<SelState>) -> El {
+        let t = theme::tokens("termul", true);
+        let mut layer = Vec::new();
+        let wrapped = Select::new("wrapped", &["Short", LONG])
+            .value(s.picked)
+            .label("Wrapped")
+            .wrap_options(true)
+            .open(s.wrap_open)
+            .on_open(|s: &mut SelState| s.wrap_open = !s.wrap_open)
+            .on_pick(|s: &mut SelState, i| {
+                s.picked = Some(i);
+                s.wrap_open = false;
+            })
+            .on_close(|s: &mut SelState| s.wrap_open = false)
+            .build(t, &mut layer)
+            .w_full();
+        let compact = Select::new("compact", &["Short", LONG])
+            .value(Some(0))
+            .label("Compact")
+            .width(224.0)
+            .open(s.compact_open)
+            .on_open(|s: &mut SelState| s.compact_open = !s.compact_open)
+            .on_pick(|s: &mut SelState, _| s.compact_open = false)
+            .on_close(|s: &mut SelState| s.compact_open = false)
+            .build(t, &mut layer);
+        root(col().w_full().padding(16.0).gap(12.0).child(wrapped).child(compact), layer)
+    }
+
+    let mut rt = Runtime::new(SelState::default(), sel_view, (360.0, 480.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    let rect_of = |rt: &Runtime<SelState>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+            .unwrap_or_else(|| panic!("missing element {key}"))
+            .rect
+    };
+
+    // Open wrapping select: listbox matches trigger width (328px) and wraps LONG onto multiple lines.
+    let (x, y) = rt.find("wrapped-trigger").expect("wrapped trigger");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+
+    let trigger = rect_of(&rt, "wrapped-trigger");
+    let listbox = rect_of(&rt, "wrapped-listbox");
+    let wrapped_opt = rect_of(&rt, "option1");
+    assert!((listbox[2] - trigger[2]).abs() <= 2.0, "wrapped listbox ({listbox:?}) should match trigger ({trigger:?})");
+    assert!(listbox[0] >= 8.0 && listbox[0] + listbox[2] <= 352.0, "listbox must fit inside 360px window: {listbox:?}");
+    assert!(wrapped_opt[3] > 40.0, "wrapped option should grow past single-line 32px height: {wrapped_opt:?}");
+
+    // Clicking the wrapped option picks it and closes the listbox.
+    let (ox, oy) = rt.find("option1").expect("wrapped option");
+    rt.pointer_down(ox, oy);
+    rt.pointer_up(ox, oy);
+    rt.frame(0.016);
+    assert_eq!(rt.state.picked, Some(1));
+    assert!(!rt.state.wrap_open);
+
+    // Default compact Select keeps single-line 32px option rows.
+    let (cx, cy) = rt.find("compact-trigger").expect("compact trigger");
+    rt.pointer_down(cx, cy);
+    rt.pointer_up(cx, cy);
+    rt.frame(0.016);
+    let compact_opt = rect_of(&rt, "option1");
+    assert!(compact_opt[3] <= 33.0, "default compact option stays single-line (<=32px): {compact_opt:?}");
+}
+
+const LONG_LABEL: &str = "Attach the selected files to this chat";
+
+/// A menu with one long-labelled row, `width` wide or sized to its rows.
+fn long_label_view(width: &Option<f32>, _cx: &mut Cx<Option<f32>>) -> El {
+    let t = theme::tokens("termul", true);
+    let mut layer = Vec::new();
+    let opener = Button::new("New tab").build(t).key("opener");
+    let mut menu = Menu::new("long-label").item(MenuItem::new(LONG_LABEL).shortcut("Ctrl+Shift+Alt+T")).open(true);
+    if let Some(w) = *width {
+        menu = menu.width(w);
+    }
+    root(col().padding(20.0).child(menu.build(t, &mut layer, opener)), layer)
+}
+
+/// The menu's rect, its row label's element and its shortcut's rect.
+fn long_label_menu(width: Option<f32>) -> ([f32; 4], rune::ElementInfo, [f32; 4]) {
+    let mut rt = Runtime::new(width, long_label_view, (800.0, 600.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    let elements = rt.elements();
+    let find = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap_or_else(|| panic!("no {key}"));
+    let menu = elements.iter().find(|e| e.role == "menu" && !e.exiting).expect("the open menu").rect;
+    let item = find("long-label-item0");
+    let in_row = |words: &str| {
+        elements
+            .iter()
+            .find(|e| e.path.starts_with(&item.path) && e.path != item.path && e.text.as_deref() == Some(words))
+            .unwrap_or_else(|| panic!("no \"{words}\" in the row"))
+            .clone()
+    };
+    (menu, in_row(LONG_LABEL), in_row("Ctrl+Shift+Alt+T").rect)
+}
+
+/// A menu that sizes to its rows grows to hold a row's whole label beside its shortcut, as
+/// React's `min-w-8` menu does, instead of reading "Attach the sel…".
+#[test]
+fn a_menu_sized_to_its_rows_keeps_a_rows_whole_label() {
+    let (menu, label, shortcut) = long_label_menu(None);
+    let natural = label.text_size.expect("the label is laid out")[0];
+    assert!(!label.text_cut, "the label is not cut");
+    assert!(label.rect[2] >= natural - 0.5, "the whole label is drawn: {} >= {natural}", label.rect[2]);
+    assert!(label.rect[0] + label.rect[2] <= shortcut[0], "the label ends before its shortcut: {:?} {shortcut:?}", label.rect);
+    assert!(shortcut[0] + shortcut[2] <= menu[0] + menu[2], "the shortcut ends inside the menu: {shortcut:?} in {menu:?}");
+}
+
+/// A menu given a fixed width (the composer's 240 px worktree and branch menus, the rail's
+/// 192 px "Move to group") cuts a row's long label with "…" inside its edge, and never paints
+/// it past the menu.
+#[test]
+fn a_fixed_width_menu_cuts_a_long_label_inside_its_edge() {
+    let (menu, label, shortcut) = long_label_menu(Some(160.0));
+    assert_eq!(menu[2], 160.0, "the menu keeps its width: {menu:?}");
+    assert!(label.text_cut, "the long label is cut with an ellipsis");
+    assert!(label.rect[0] + label.rect[2] <= shortcut[0], "the label ends before its shortcut: {:?} {shortcut:?}", label.rect);
+    assert!(shortcut[0] + shortcut[2] <= menu[0] + menu[2], "the shortcut ends inside the menu: {shortcut:?} in {menu:?}");
 }

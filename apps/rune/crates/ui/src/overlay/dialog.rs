@@ -27,6 +27,8 @@ pub struct Dialog {
     key: String,
     kind: DialogKind,
     title: String,
+    title_icon: Option<El>,
+    eyebrow: Option<El>,
     description: Option<String>,
     body: Vec<El>,
     footer: Vec<El>,
@@ -41,6 +43,8 @@ impl Dialog {
             key: key.into(),
             kind: DialogKind::Dialog,
             title: title.into(),
+            title_icon: None,
+            eyebrow: None,
             description: None,
             body: Vec::new(),
             footer: Vec::new(),
@@ -51,6 +55,16 @@ impl Dialog {
     }
     pub fn kind(mut self, kind: DialogKind) -> Self {
         self.kind = kind;
+        self
+    }
+    /// A glyph before the title, as `DialogTitle`'s flex row carries (the bug report's).
+    pub fn title_icon(mut self, icon: El) -> Self {
+        self.title_icon = Some(icon);
+        self
+    }
+    /// A line above the title (a step line such as "Step 1 of 3"). It keeps clear of the ✕.
+    pub fn eyebrow(mut self, e: El) -> Self {
+        self.eyebrow = Some(e);
         self
     }
     pub fn description(mut self, d: impl Into<String>) -> Self {
@@ -90,11 +104,17 @@ impl Dialog {
         } else {
             (0.9, c.card, 18.0, -0.45, 6.0, "dialog")
         };
-        let mut header = col()
-            .key("header")
-            .w_full()
-            .gap(gap)
-            .child(text(self.title.clone()).key("title").font(sans(18.0, 600.0, title_line).tracking(tracking)).color(c.foreground).wrap());
+        let title = text(self.title.clone()).key("title").font(sans(18.0, 600.0, title_line).tracking(tracking)).color(c.foreground).wrap();
+        let title = if let Some(glyph) = self.title_icon {
+            row().key("title-row").items_center().gap(8.0).child(glyph).child(title)
+        } else {
+            title
+        };
+        let mut header = col().key("header").w_full().gap(gap);
+        if let Some(eyebrow) = self.eyebrow {
+            header = header.child(row().key("eyebrow").w_full().pr(32.0).child(eyebrow));
+        }
+        header = header.child(title);
         if let Some(d) = &self.description {
             header = header.child(text(d.clone()).key("description").font(sans(14.0, 400.0, 20.0)).color(c.muted_foreground).wrap());
         }
@@ -130,7 +150,7 @@ impl Dialog {
             );
             panel = panel.child(row().key("corner").absolute(0.0, 17.0).w_full().pr(17.0).justify_end().child(button));
         }
-        let panel = close.modal(shadows(panel, &t.shadows.elevation_lg));
+        let panel = close.surface(shadows(panel, &t.shadows.elevation_lg));
         layer.push(scrim(format!("{}-scrim", self.key), c.overlay.alpha(wash)));
         layer.push(col().key(format!("{}-layer", self.key)).absolute(0.0, 0.0).w_full().h_full().padding(16.0).center().child(panel));
     }
@@ -297,7 +317,7 @@ impl ConfirmDialog {
             .clip_rounded(8.0)
             .child(lead)
             .child(footer);
-        let card = cancel.modal(shadows(card, &t.shadows.elevation_2xl));
+        let card = cancel.surface(shadows(card, &t.shadows.elevation_2xl));
         layer.push(scrim(format!("{}-scrim", self.key), c.overlay.alpha(0.6)).backdrop_blur(4.0));
         layer.push(col().key(format!("{}-layer", self.key)).absolute(0.0, 0.0).w_full().h_full().padding(16.0).center().child(card));
     }

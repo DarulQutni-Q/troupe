@@ -79,14 +79,17 @@ pub mod acp_history;
 pub mod automation;
 pub mod browser;
 pub mod browser_policy;
+pub mod troupe_mcp;
 pub mod canvas;
 pub mod command_editor;
 pub mod comu;
+pub mod connect_http;
 pub mod diagnostics;
 pub mod git;
 pub mod github;
 pub mod html_preview;
 pub mod link_preview;
+pub mod mcp_server_icon;
 pub mod migrations;
 pub mod misc;
 pub mod notification;
@@ -104,14 +107,17 @@ pub use acp_history::*;
 pub use automation::*;
 pub use browser::*;
 pub use browser_policy::*;
+pub use troupe_mcp::*;
 pub use canvas::*;
 pub use command_editor::*;
 pub use comu::*;
+pub use connect_http::*;
 pub use diagnostics::*;
 pub use git::*;
 pub use github::*;
 pub use html_preview::*;
 pub use link_preview::*;
+pub use mcp_server_icon::*;
 pub use migrations::*;
 pub use misc::*;
 pub use notification::*;
@@ -126,6 +132,9 @@ pub use worktree::*;
 /// Get available shells
 #[cfg(test)]
 mod browser_tests;
+
+#[cfg(test)]
+mod connect_http_tests;
 
 #[cfg(test)]
 mod notification_tests;

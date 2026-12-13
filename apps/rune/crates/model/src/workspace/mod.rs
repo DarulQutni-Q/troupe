@@ -13,6 +13,8 @@ mod ids_tests;
 mod pane;
 mod sync;
 mod tabs;
+#[cfg(test)]
+mod tabs_tests;
 pub(crate) mod tree;
 
 use std::collections::BTreeMap;
@@ -21,7 +23,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Effect, Ids};
 
-pub use ids::{canonical_path, commit_diff_tab_id, diff_tab_id, editor as editor_tab_id, normalize_path};
+pub use ids::{
+    agent_chat as agent_chat_tab_id, canonical_path, commit_diff_tab_id, diff_tab_id,
+    editor as editor_tab_id, normalize_path,
+};
 pub use tree::{find_leaf, find_pane_containing_tab, find_split, leaves};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

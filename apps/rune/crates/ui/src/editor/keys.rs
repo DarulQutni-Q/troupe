@@ -1,6 +1,6 @@
 //! The editor's keymap: CodeMirror's `defaultKeymap`, `historyKeymap` and `indentWithTab`, Mod-s
-//! to save, and the find keys (`editorFindKeymap`: Mod-f, Mod-h, Ctrl-g, F3 and Mod-g), as
-//! `use-codemirror.ts` stacks them. `Mod` is Ctrl off macOS and Cmd on it.
+//! to save, and the find keys (`editorFindKeymap`: Mod-f, Mod-h (Mod-Alt-f on macOS), Ctrl-g,
+//! Mod-Alt-g, F3 and Mod-g), as `use-codemirror.ts` stacks them. `Mod` is Ctrl off macOS and Cmd on it.
 
 use rune::{Ime, Key, KeyEvent};
 use troupe_editor::{Command, Motion};
@@ -24,6 +24,10 @@ pub enum Outcome {
 impl Editors {
     /// One key in `path`'s editor.
     pub fn key(&mut self, path: &str, key: &KeyEvent) -> Outcome {
+        if self.is_save_shortcut(key) {
+            self.save(path);
+            return Outcome::Handled;
+        }
         let m = key.mods;
         let word = m.cmd || m.ctrl || m.alt;
         let page = self.panes.get(path).map_or(20, |p| p.page.max(1));
@@ -31,6 +35,9 @@ impl Editors {
             return self.chord(path, c, m);
         }
         let command = match &key.key {
+            // Alt alone off macOS never types, as in a browser: Alt+, reaches the window's
+            // Settings shortcut instead of putting a comma in the buffer.
+            Key::Text(_) if key.is_command_chord() => return Outcome::Ignored,
             Key::Text(t) if !(m.cmd || m.ctrl) => Command::Insert(t.clone()),
             Key::Enter => Command::Newline,
             Key::Backspace if word => Command::DeleteWordBackward,
@@ -70,10 +77,18 @@ impl Editors {
     /// A key in `path`'s find, replace or go-to-line field: the find and save chords still reach
     /// the editor (`editorFindKeymap` binds them on the panel too); other keys are the field's.
     pub fn field_chord(&mut self, path: &str, key: &KeyEvent) -> Outcome {
+        if self.is_save_shortcut(key) {
+            self.save(path);
+            return Outcome::Handled;
+        }
         match command_char(key) {
             Some(c @ ('f' | 'h' | 'g' | 's')) => self.chord(path, c, key.mods),
             _ => Outcome::Ignored,
         }
+    }
+
+    fn is_save_shortcut(&self, key: &KeyEvent) -> bool {
+        self.save_shortcut.as_ref().is_some_and(|s| (s.matches)(key))
     }
 
     fn chord(&mut self, path: &str, c: char, m: rune::Mods) -> Outcome {
@@ -88,17 +103,18 @@ impl Editors {
                 self.apply(path, Command::Redo);
             }
             ('s', _) => self.save(path),
-            ('f', _) => {
+            // Mod-Alt-f is replace on macOS (`editorFindKeymap`'s `mac` binding for Mod-h).
+            ('f', _) if !(cfg!(target_os = "macos") && m.alt) => {
                 self.open_find(path, false);
                 return Outcome::Focus(super::Field::Query);
             }
-            ('h', _) => {
+            ('f' | 'h', _) => {
                 self.open_find(path, true);
                 let replace = self.docs.docs.get(path).is_some_and(|d| !d.read_only());
                 return Outcome::Focus(if replace { super::Field::Replace } else { super::Field::Query });
             }
-            // Mod-g finds the next match on macOS (Cmd); Ctrl-g is go to line everywhere.
-            ('g', false) if cfg!(target_os = "macos") && m.cmd && !m.ctrl => self.find_step(path, true),
+            // Mod-g finds the next match on macOS (Cmd); Ctrl-g and Mod-Alt-g are go to line.
+            ('g', false) if cfg!(target_os = "macos") && m.cmd && !m.ctrl && !m.alt => self.find_step(path, true),
             ('g', _) => {
                 self.open_goto(path);
                 return Outcome::Focus(super::Field::GoTo);

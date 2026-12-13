@@ -175,3 +175,384 @@ fn a_save_from_the_previous_project_cannot_resolve_the_next_projects_bulk_close(
     assert!(file.needs_attention(), "project B's dirty file was not discarded");
     assert_eq!(file.draft_content.as_deref(), Some("unsaved draft"));
 }
+
+const SRC_A: &str = "/p/src/a.md";
+const SRC_B: &str = "/p/src/b.md";
+
+/// `a.md` and `b.md` open in tabs with unsaved edits ("ab" over "a"), each asked to save while
+/// the rename of their folder to `/p/lib` is on the wire, so both saves are held.
+fn saves_held_by_a_folder_rename() -> (State, model::explorer::Op) {
+    let mut s = State::default();
+    activate_project(
+        &mut s,
+        "project-a",
+        "/p",
+        vec![json!({ "type": "editor", "filePath": SRC_A }), json!({ "type": "editor", "filePath": SRC_B })],
+        vec![file(SRC_A, true), file(SRC_B, true)],
+        "edit-/p/src/a.md",
+    );
+    dirty_editor(&mut s, SRC_A);
+    dirty_editor(&mut s, SRC_B);
+    s.host = Some(crate::host::Host::quiet());
+    let rename = model::explorer::Op::Rename { from: "/p/src".into(), to: "/p/lib".into() };
+    s.explorer.effects.push(model::explorer::Effect::Run(rename.clone()));
+    s.run_explorer_effects();
+    assert!(s.editor_host.renames.iter().any(|h| h.sent), "the rename is on the wire");
+    s.editors.save(SRC_A);
+    s.editors.save(SRC_B);
+    s.run_editor_effects();
+    assert!(s.editor_host.writes.is_empty(), "both saves wait for the rename");
+    (s, rename)
+}
+
+#[test]
+fn discarding_a_file_while_a_rename_holds_its_save_never_writes_the_discarded_text() {
+    let (mut s, rename) = saves_held_by_a_folder_rename();
+    s.workspace.close("edit-/p/src/a.md");
+    assert_eq!(s.workspace.confirm_close.as_deref(), Some(SRC_A), "the unsaved-changes dialog asks");
+    s.workspace.discard_and_close();
+    s.sync_editors();
+    assert!(!s.editors.docs.docs.contains_key(SRC_A), "the discarded file's tab is gone");
+    s.explorer_fetched(Fetch::ExplorerOp(rename), Ok(Value::Null));
+    assert_eq!(s.editor_host.writes, [("/p/lib/b.md".to_owned(), "ab".to_owned(), Some(sha256_hex("a")))]);
+}
+
+#[test]
+fn dont_save_in_the_bulk_close_dialog_drops_the_save_a_rename_holds_even_before_the_frame_ends() {
+    let (mut s, rename) = saves_held_by_a_folder_rename();
+    s.workspace.close_many(vec!["edit-/p/src/a.md".to_owned()]);
+    assert!(s.workspace.bulk_close.is_some(), "the bulk-close dialog asks");
+    s.workspace.bulk_close_discard();
+    s.explorer_fetched(Fetch::ExplorerOp(rename), Ok(Value::Null));
+    assert_eq!(s.editor_host.writes, [("/p/lib/b.md".to_owned(), "ab".to_owned(), Some(sha256_hex("a")))]);
+}
+
+#[test]
+fn closing_the_same_file_in_another_project_keeps_the_save_a_rename_holds_for_the_project_left() {
+    let (mut s, rename) = saves_held_by_a_folder_rename();
+    activate_project(
+        &mut s,
+        "project-b",
+        "/p/src",
+        vec![json!({ "type": "editor", "filePath": "/p/src/c.md" })],
+        vec![file("/p/src/c.md", false)],
+        "edit-/p/src/c.md",
+    );
+    s.sync_editors();
+    assert!(!s.editors.docs.docs.contains_key(SRC_A), "project A's tabs closed with the switch");
+    s.open_file(SRC_A);
+    s.workspace.close("edit-/p/src/a.md");
+    assert_eq!(s.workspace.confirm_close, None, "project B's copy is clean and closes at once");
+    s.sync_editors();
+    s.explorer_fetched(Fetch::ExplorerOp(rename), Ok(Value::Null));
+    let expected = Some(sha256_hex("a"));
+    assert_eq!(
+        s.editor_host.writes,
+        [("/p/lib/a.md".to_owned(), "ab".to_owned(), expected.clone()), ("/p/lib/b.md".to_owned(), "ab".to_owned(), expected)]
+    );
+}
+
+fn titles(s: &State) -> Vec<String> {
+    s.toasts.visible().iter().map(|t| t.title.clone()).collect()
+}
+
+fn refused() -> Result<Value, client::http::HttpError> {
+    Err(client::http::HttpError::Refused { status: 409, code: "WRITE_FAILED".into(), message: "refused".into() })
+}
+
+#[test]
+fn the_dialogs_save_closes_without_a_toast_and_a_failure_says_the_changes_were_kept() {
+    let mut s = opened();
+    typed(&mut s, PATH, "b");
+    s.save_and_close(PATH.into());
+    landed(&mut s, "ab");
+    assert_eq!(titles(&s), Vec::<String>::new(), "the tab closes with no toast");
+    typed(&mut s, PATH, "c");
+    s.save_and_close(PATH.into());
+    s.editor_fetched(Fetch::FileWrite { path: PATH.into(), content: "abc".into() }, refused());
+    assert_eq!(titles(&s), ["Failed to save file. Changes were not discarded."]);
+}
+
+#[test]
+fn bulk_save_and_close_saves_without_a_toast_and_a_failure_says_no_tab_closed() {
+    let mut s = opened();
+    let tab = model::workspace::Tab::Editor { id: model::workspace::editor_tab_id(PATH), file_path: PATH.into() };
+    typed(&mut s, PATH, "b");
+    s.save_and_close_bulk(1, vec![tab.clone()]);
+    landed(&mut s, "ab");
+    assert_eq!(titles(&s), Vec::<String>::new(), "the tabs close with no toast");
+    typed(&mut s, PATH, "c");
+    s.save_and_close_bulk(2, vec![tab]);
+    s.editor_fetched(Fetch::FileWrite { path: PATH.into(), content: "abc".into() }, refused());
+    assert_eq!(titles(&s), ["Failed to save file. No tabs were closed."]);
+}
+
+fn deleted(s: &mut State, path: &str) {
+    let entry = model::explorer::Entry { name: path.rsplit('/').next().unwrap_or(path).into(), path: path.into(), dir: false, ignored: false };
+    s.explorer_fetched(Fetch::ExplorerOp(model::explorer::Op::Delete { entry }), Ok(Value::Null));
+}
+
+#[test]
+fn deleting_a_file_while_a_rename_holds_its_save_never_writes_it_back() {
+    let (mut s, rename) = saves_held_by_a_folder_rename();
+    deleted(&mut s, SRC_A);
+    s.sync_editors();
+    assert!(!workspace_tab_ids(&s).contains(&model::workspace::editor_tab_id(SRC_A)), "the deleted file's tab closed");
+    s.explorer_fetched(Fetch::ExplorerOp(rename), Ok(Value::Null));
+    assert_eq!(s.editor_host.writes, [("/p/lib/b.md".to_owned(), "ab".to_owned(), Some(sha256_hex("a")))]);
+}
+
+#[test]
+fn a_file_closed_reopened_and_saved_during_the_rename_writes_its_new_text() {
+    let (mut s, rename) = saves_held_by_a_folder_rename();
+    s.workspace.close("edit-/p/src/a.md");
+    s.workspace.discard_and_close();
+    s.sync_editors();
+    s.open_file(SRC_A);
+    let read = Read { content: "a".into(), modified_at: 1.0, content_hash: Some(sha256_hex("a")) };
+    s.editors.step(Event::Loaded { path: SRC_A.into(), result: Ok(read) });
+    typed(&mut s, SRC_A, "c");
+    s.editors.save(SRC_A);
+    s.run_editor_effects();
+    assert!(s.editor_host.writes.is_empty(), "the new save waits for the rename too");
+    s.explorer_fetched(Fetch::ExplorerOp(rename), Ok(Value::Null));
+    let expected = Some(sha256_hex("a"));
+    assert_eq!(
+        s.editor_host.writes,
+        [("/p/lib/a.md".to_owned(), "ac".to_owned(), expected.clone()), ("/p/lib/b.md".to_owned(), "ab".to_owned(), expected)]
+    );
+}
+
+/// Project B, rooted at `/p/src`, on screen with its own copy of `a.md` open and loaded as "a".
+fn same_file_open_in_project_b(s: &mut State) {
+    activate_project(
+        s,
+        "project-b",
+        "/p/src",
+        vec![json!({ "type": "editor", "filePath": "/p/src/c.md" })],
+        vec![file("/p/src/c.md", false)],
+        "edit-/p/src/c.md",
+    );
+    s.sync_editors();
+    assert!(!s.editors.docs.docs.contains_key(SRC_A), "project A's tabs closed with the switch");
+    s.open_file(SRC_A);
+    let read = Read { content: "a".into(), modified_at: 1.0, content_hash: Some(sha256_hex("a")) };
+    s.editors.step(Event::Loaded { path: SRC_A.into(), result: Ok(read) });
+    s.editors.effects.clear();
+}
+
+#[test]
+fn a_save_held_for_the_project_left_writes_its_own_text_while_the_visible_project_has_the_file_open() {
+    let (mut s, rename) = saves_held_by_a_folder_rename();
+    same_file_open_in_project_b(&mut s);
+    s.explorer_fetched(Fetch::ExplorerOp(rename), Ok(Value::Null));
+    let expected = Some(sha256_hex("a"));
+    assert_eq!(
+        s.editor_host.writes,
+        [("/p/lib/a.md".to_owned(), "ab".to_owned(), expected.clone()), ("/p/lib/b.md".to_owned(), "ab".to_owned(), expected)]
+    );
+    assert_eq!(s.editors.docs.docs.get("/p/lib/a.md").map(|d| d.editor.text()).as_deref(), Some("a"), "project B's buffer is its own, at the path it moved to");
+    assert!(!s.editors.docs.docs.contains_key(SRC_A), "the old path's buffer moved");
+}
+
+#[test]
+fn discarding_the_same_file_in_another_project_keeps_the_save_a_rename_holds_for_the_project_left() {
+    let (mut s, rename) = saves_held_by_a_folder_rename();
+    same_file_open_in_project_b(&mut s);
+    typed(&mut s, SRC_A, "c");
+    s.editors.save(SRC_A);
+    s.run_editor_effects();
+    s.flush_drafts();
+    s.workspace.close("edit-/p/src/a.md");
+    assert_eq!(s.workspace.confirm_close.as_deref(), Some(SRC_A), "project B's copy has unsaved edits");
+    s.workspace.discard_and_close();
+    s.sync_editors();
+    s.explorer_fetched(Fetch::ExplorerOp(rename), Ok(Value::Null));
+    let expected = Some(sha256_hex("a"));
+    assert_eq!(
+        s.editor_host.writes,
+        [("/p/lib/a.md".to_owned(), "ab".to_owned(), expected.clone()), ("/p/lib/b.md".to_owned(), "ab".to_owned(), expected)]
+    );
+}
+
+#[test]
+fn a_rename_answering_after_its_project_was_left_moves_both_projects_files() {
+    let mut s = State::default();
+    activate_project(
+        &mut s,
+        "project-a",
+        "/p",
+        vec![json!({ "type": "editor", "filePath": SRC_A })],
+        vec![file(SRC_A, true)],
+        "edit-/p/src/a.md",
+    );
+    s.host = Some(crate::host::Host::quiet());
+    let rename = model::explorer::Op::Rename { from: "/p/src".into(), to: "/p/lib".into() };
+    s.explorer.effects.push(model::explorer::Effect::Run(rename.clone()));
+    s.run_explorer_effects();
+    activate_project(
+        &mut s,
+        "project-b",
+        "/p/src",
+        vec![json!({ "type": "editor", "filePath": SRC_A })],
+        vec![file(SRC_A, false)],
+        "edit-/p/src/a.md",
+    );
+    s.explorer_fetched(Fetch::ExplorerOp(rename), Ok(Value::Null));
+    let (old_tab, new_tab) = (model::workspace::editor_tab_id(SRC_A), model::workspace::editor_tab_id("/p/lib/a.md"));
+    assert!(workspace_tab_ids(&s).contains(&new_tab) && !workspace_tab_ids(&s).contains(&old_tab), "project B's tab follows too: the roots overlap");
+    assert!(s.workspace.files.get("/p/lib/a.md").is_some() && s.workspace.files.get(SRC_A).is_none(), "nor its record");
+
+    s.activate_workspace("project-a", None);
+    let tabs = workspace_tab_ids(&s);
+    assert!(tabs.contains(&new_tab) && !tabs.contains(&old_tab), "project A's tab follows the rename: {tabs:?}");
+    let moved = s.workspace.files.get("/p/lib/a.md").expect("project A's record follows the rename");
+    assert_eq!(moved.draft_content.as_deref(), Some("unsaved draft"));
+    assert!(s.workspace.files.get(SRC_A).is_none());
+}
+
+fn stored_records(s: &State, project: &str) -> Vec<String> {
+    s.sync
+        .sent
+        .iter()
+        .filter_map(|c| match c {
+            client::ws::Command::Call { payload, .. } if payload["key"].as_str().is_some_and(|k| k.ends_with(project)) => Some(payload["value"].to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_rename_answering_after_its_project_was_left_stores_that_projects_record() {
+    let mut s = State::default();
+    activate_project(&mut s, "project-a", "/p", vec![json!({ "type": "editor", "filePath": SRC_A })], vec![file(SRC_A, true)], "edit-/p/src/a.md");
+    s.host = Some(crate::host::Host::quiet());
+    let rename = model::explorer::Op::Rename { from: "/p/src".into(), to: "/p/lib".into() };
+    s.explorer.effects.push(model::explorer::Effect::Run(rename.clone()));
+    s.run_explorer_effects();
+    activate_project(&mut s, "project-b", "/q", vec![json!({ "type": "editor", "filePath": "/q/b.md" })], vec![file("/q/b.md", false)], "edit-/q/b.md");
+    s.explorer_fetched(Fetch::ExplorerOp(rename), Ok(Value::Null));
+    s.persist_workspace();
+    let stored = stored_records(&s, "project-a");
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    assert!(stored[0].contains("/p/lib/a.md") && !stored[0].contains("/p/src/a.md"), "{}", stored[0]);
+    assert!(stored[0].contains("unsaved draft"), "the draft moved with its file");
+}
+
+#[test]
+fn a_released_write_of_the_project_left_stays_its_own_when_another_rename_holds_it() {
+    let (mut s, rename) = saves_held_by_a_folder_rename();
+    activate_project(&mut s, "project-b", "/p/lib", vec![json!({ "type": "editor", "filePath": "/p/lib/c.md" })], vec![file("/p/lib/c.md", false)], "edit-/p/lib/c.md");
+    s.sync_editors();
+    let second = model::explorer::Op::Rename { from: "/p/lib/a.md".into(), to: "/p/lib/z.md".into() };
+    s.explorer.effects.push(model::explorer::Effect::Run(second.clone()));
+    s.run_explorer_effects();
+    s.explorer_fetched(Fetch::ExplorerOp(rename), Ok(Value::Null));
+    let expected = Some(sha256_hex("a"));
+    assert_eq!(s.editor_host.writes, [("/p/lib/b.md".to_owned(), "ab".to_owned(), expected.clone())], "a.md waits for the second rename");
+    s.open_file("/p/lib/a.md");
+    s.workspace.close(&model::workspace::editor_tab_id("/p/lib/a.md"));
+    s.sync_editors();
+    s.explorer_fetched(Fetch::ExplorerOp(second), Ok(Value::Null));
+    assert_eq!(
+        s.editor_host.writes,
+        [("/p/lib/b.md".to_owned(), "ab".to_owned(), expected.clone()), ("/p/lib/z.md".to_owned(), "ab".to_owned(), expected)],
+        "project B closing its copy does not drop project A's write"
+    );
+}
+
+#[test]
+fn ctrl_s_behind_an_overwrite_in_flight_keeps_its_toast() {
+    let mut s = opened();
+    typed(&mut s, PATH, "b");
+    s.editors.save(PATH);
+    s.run_editor_effects();
+    let conflict = client::http::HttpError::Refused { status: 409, code: "PRECONDITION_FAILED".into(), message: String::new() };
+    s.editor_fetched(Fetch::FileWrite { path: PATH.into(), content: "ab".into() }, Err(conflict));
+    let notice = s.toasts.visible().iter().find(|t| t.title == "File changed externally").map(|t| t.id).expect("the notice");
+    s.fs_watch_cancel(notice);
+    typed(&mut s, PATH, "c");
+    s.editors.save(PATH);
+    s.run_editor_effects();
+    landed(&mut s, "ab");
+    landed(&mut s, "abc");
+    assert!(!s.editors.docs.docs[PATH].is_dirty());
+    assert_eq!(titles(&s).iter().filter(|t| *t == "main.rs saved").count(), 1, "{:?}", titles(&s));
+}
+
+
+#[test]
+fn another_projects_delete_of_the_renamed_file_drops_the_save_a_rename_holds_for_it() {
+    let (mut s, rename) = saves_held_by_a_folder_rename();
+    // The held save is an Overwrite, the one that would write whatever happens to the path.
+    s.editors.step(Event::Overwrite { path: SRC_A.into() });
+    s.run_editor_effects();
+    assert!(s.editor_host.writes.is_empty(), "the overwrite waits for the rename too");
+    // Project B, rooted at the rename's destination, has the renamed file open and deletes it.
+    activate_project(
+        &mut s,
+        "project-b",
+        "/p/lib",
+        vec![json!({ "type": "editor", "filePath": "/p/lib/a.md" })],
+        vec![file("/p/lib/a.md", false)],
+        "edit-/p/lib/a.md",
+    );
+    s.sync_editors();
+    deleted(&mut s, "/p/lib/a.md");
+    s.explorer_fetched(Fetch::ExplorerOp(rename), Ok(Value::Null));
+    let expected = Some(sha256_hex("a"));
+    assert_eq!(
+        s.editor_host.writes,
+        [("/p/lib/b.md".to_owned(), "ab".to_owned(), expected)],
+        "a.md's held save is dropped with the deleted file; b.md's still writes"
+    );
+}
+
+#[test]
+fn a_failed_bulk_close_keeps_the_saves_the_other_paths_already_sent_silent() {
+    let mut s = State::default();
+    activate_project(
+        &mut s,
+        "project-a",
+        "/p",
+        vec![json!({ "type": "editor", "filePath": "/p/a.md" }), json!({ "type": "editor", "filePath": "/p/b.md" })],
+        vec![file("/p/a.md", true), file("/p/b.md", true)],
+        "edit-/p/a.md",
+    );
+    dirty_editor(&mut s, "/p/a.md");
+    dirty_editor(&mut s, "/p/b.md");
+    let tab = |path: &str| model::workspace::Tab::Editor { id: model::workspace::editor_tab_id(path), file_path: path.into() };
+    s.save_and_close_bulk(1, vec![tab("/p/a.md"), tab("/p/b.md")]);
+    assert!(s.editor_host.bulk.as_ref().is_some_and(|bulk| bulk.paths.len() == 2), "both saves are on the wire");
+
+    s.editor_fetched(Fetch::FileWrite { path: "/p/a.md".into(), content: "ab".into() }, refused());
+    s.editor_fetched(Fetch::FileWrite { path: "/p/b.md".into(), content: "ab".into() }, Ok(Value::Null));
+    assert_eq!(titles(&s), ["Failed to save file. No tabs were closed."], "the first failure is the only word");
+}
+
+#[test]
+fn a_bulk_closes_conflict_still_asks_the_user_about_the_changed_file() {
+    let mut s = State::default();
+    activate_project(
+        &mut s,
+        "project-a",
+        "/p",
+        vec![json!({ "type": "editor", "filePath": "/p/a.md" }), json!({ "type": "editor", "filePath": "/p/b.md" })],
+        vec![file("/p/a.md", true), file("/p/b.md", true)],
+        "edit-/p/a.md",
+    );
+    dirty_editor(&mut s, "/p/a.md");
+    dirty_editor(&mut s, "/p/b.md");
+    let tab = |path: &str| model::workspace::Tab::Editor { id: model::workspace::editor_tab_id(path), file_path: path.into() };
+    s.save_and_close_bulk(1, vec![tab("/p/a.md"), tab("/p/b.md")]);
+    let conflict = client::http::HttpError::Refused { status: 409, code: "PRECONDITION_FAILED".into(), message: String::new() };
+    s.editor_fetched(Fetch::FileWrite { path: "/p/a.md".into(), content: "ab".into() }, Err(conflict));
+    assert_eq!(
+        titles(&s),
+        ["Failed to save file. No tabs were closed.", "File changed externally"],
+        "the failed close says its word, then the changed file still offers Overwrite and Reload"
+    );
+    assert!(s.editors.docs.docs["/p/a.md"].external_conflict, "the buffer waits for Overwrite or Reload");
+    s.editor_fetched(Fetch::FileWrite { path: "/p/b.md".into(), content: "ab".into() }, Ok(Value::Null));
+    assert_eq!(titles(&s).len(), 2, "the bulk's other saves stay silent, as React stopping at the first failure would");
+}

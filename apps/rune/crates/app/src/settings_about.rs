@@ -1,10 +1,12 @@
 //! Settings → About (`AboutSection`). The desktop app: its version card and the Experimental
-//! group. The web client: the server's version, then Connect another device and Server
-//! (`settings_server`). Both: Logs and bug reports, then the full reset.
+//! group. The web client: the server's version, then Server (`settings_server`). Both: Logs
+//! and bug reports, then the full reset. Tunnel address, pairing and devices live in Remote
+//! access (#2840).
 //!
-//! Desktop updates are not here: the Rune desktop app has no updater yet (the classic app's
-//! Tauri updater is not part of it), so the version card names the build and says so. On the
-//! web the server's release channel is the Server group's Updates row.
+//! A desktop build whose platform has published Rune archives sets the updater
+//! (`updater`), and the version card carries the update flow, followed by the Updates group
+//! (`updater_view`). Without it the card names the build and says updates are not available.
+//! On the web the server's release channel is the Server group's Updates row.
 
 use std::sync::OnceLock;
 
@@ -84,7 +86,7 @@ fn small(t: &'static Tokens, words: &str, key: &str) -> El {
 /// About's Experimental group (React's `ExperimentalGroup`), on a Rune the classic app opened.
 fn experimental(t: &'static Tokens) -> Option<El> {
     let switch_back = *SWITCH_BACK.get()?;
-    let button = small(t, "Switch back", "switch-back-button").on_press_tx(move |s: &mut State, tx: &mut Tx| switch_back(s, tx));
+    let button = small(t, "Switch back", "switch-back-button").on_press(move |s: &mut State, tx: &mut Tx| switch_back(s, tx));
     let row = setting(
         t,
         "switch-back",
@@ -102,16 +104,22 @@ fn experimental(t: &'static Tokens) -> Option<El> {
     ))
 }
 
-/// The desktop's `VersionCard`: the mark, "Troupe" and the build's version. No update flow.
-fn version_card(t: &'static Tokens) -> El {
+/// The app mark the version card leads with.
+pub(crate) fn mark(t: &Tokens) -> El {
     let c = &t.colors;
-    let mark = row()
+    row()
         .w(40.0)
         .h(40.0)
         .radius(8.0)
         .fill(c.foreground)
         .center()
-        .child(icon(&ui::shell::TROUPE_MARK, 22.0).color(c.background).a11y_hidden());
+        .child(icon(&ui::shell::TROUPE_MARK, 22.0).color(c.background).a11y_hidden())
+}
+
+/// The desktop's `VersionCard` without an updater: the mark, "Troupe" and the build's version.
+fn version_card(t: &'static Tokens) -> El {
+    let c = &t.colors;
+    let mark = mark(t);
     let version = format!("v{}", build_version());
     let words = col()
         .grow(1.0)
@@ -171,7 +179,7 @@ fn logs(s: &State, t: &'static Tokens, web: bool, layer: &mut Vec<El>) -> El {
     let desktop = LOG_ACTIONS.get().copied().filter(|_| !web);
     let copy = small(t, "Copy", "copy-log-button")
         .label("Copy log contents")
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| match desktop {
+        .on_press(move |s: &mut State, tx: &mut Tx| match desktop {
             Some(actions) => (actions.copy)(s, tx),
             None => s.copy_server_log(),
         });
@@ -206,7 +214,7 @@ fn logs(s: &State, t: &'static Tokens, web: bool, layer: &mut Vec<El>) -> El {
             .build(t)
             .key("reveal-log-button")
             .label("Show log folder")
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| (actions.reveal)(s, tx));
+            .on_press(move |s: &mut State, tx: &mut Tx| (actions.reveal)(s, tx));
         controls = controls.child(export).child(reveal);
     }
     let description = if web { "Copy the log. It lives on the server host." } else { "Copy the log, save a copy, or open the folder that holds it." };
@@ -261,7 +269,16 @@ pub fn about(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) ->
         out.push(server_version(s, t));
         out.extend(crate::settings_server::groups(s, t, phone, layer));
     } else {
-        out.push(version_card(t));
+        match crate::updater::hooks() {
+            Some(hooks) => {
+                out.push(crate::updater_view::version_card(s, t, &hooks));
+                out.push(crate::updater_view::updates_group(s, t));
+            }
+            None => {
+                out.push(version_card(t));
+                out.push(crate::updater_view::automatic_group(s, t));
+            }
+        }
         // The classic app's way back when it opened this Rune, otherwise the client switch's.
         out.extend(experimental(t).or_else(|| crate::client_switch::OFFERED.then(|| crate::client_switch::about_group(s, t))));
     }

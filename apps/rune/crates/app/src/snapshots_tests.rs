@@ -130,6 +130,25 @@ fn the_page_lists_cards_and_a_card_delete_opens_the_confirm_naming_it() {
     }
 }
 
+/// `MobileSnapshotCard`'s inline rename: the phone's Rename tap puts the keyboard in the field,
+/// with the old name in it, as React's `autoFocus` does.
+#[test]
+fn the_phone_rename_tap_focuses_the_field_with_the_old_name() {
+    let mut rt = Runtime::new(page(), view, (390.0, 844.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.016);
+    crate::tests::tap(&mut rt, "rename-b");
+    let mut focused = None;
+    rt.update(|_, tx| focused = tx.focused().map(str::to_owned));
+    assert_eq!(focused.as_deref(), Some("snapshot-rename"));
+    assert_eq!(rt.state.snapshots.renaming.as_deref(), Some("b"));
+    assert_eq!(rt.state.snapshots.rename.text, "Beta");
+    // The keys land in the field, not the page.
+    rt.key(rune::KeyEvent { key: rune::Key::Text("!".into()), mods: rune::Mods::default() });
+    rt.frame(0.05);
+    assert_eq!(rt.state.snapshots.rename.text, "Beta!");
+}
+
 #[test]
 fn the_route_reads_from_the_hash() {
     assert_eq!(Route::from_hash("#/snapshots"), Route::Snapshots);
@@ -165,4 +184,80 @@ fn a_snapshot_of_another_project_restores_nothing() {
     assert_eq!(s.sync.sent.len(), before, "no read for a restore into the wrong project");
     assert!(!s.snapshots.restoring);
     assert!(!s.overlays.is_open(RESTORE));
+}
+
+#[test]
+fn a_signed_socket_reads_device_keys_under_the_id_the_host_gave() {
+    use client::ws::AuthenticatedReply;
+    use troupe_protocol::ws::{AuthDevice, DeviceAccess, DeviceApproval};
+    let mut s = showing_alpha();
+    let claimed = s.device_id.clone();
+    s.apply(Output::Authenticated(AuthenticatedReply {
+        device: Some(AuthDevice { id: "host-given".into(), approval: DeviceApproval::Approved, access: DeviceAccess::FullControl }),
+        ..Default::default()
+    }));
+    assert_ne!(claimed, "host-given");
+    s.route = Route::Snapshots;
+    s.load_snapshots();
+    let (_, payload) = last_store_call(&s, WsRequestType::StoreRead);
+    assert_eq!(payload["key"], "device/host-given/snapshots/p-a");
+}
+
+#[test]
+fn an_unsigned_socket_keeps_the_claimed_device_id() {
+    let mut s = showing_alpha();
+    let claimed = s.device_id.clone();
+    s.apply(Output::Authenticated(client::ws::AuthenticatedReply::default()));
+    assert_eq!(s.device_id, claimed);
+}
+
+#[test]
+fn the_first_device_reads_go_again_under_the_id_the_host_gave() {
+    use client::ws::AuthenticatedReply;
+    use troupe_protocol::ws::{AuthDevice, DeviceAccess, DeviceApproval};
+    let mut s = State::default();
+    s.device_id = "claimed".into();
+    s.begin();
+    let keys = |s: &State| -> Vec<(u64, String)> {
+        s.sync
+            .sent
+            .iter()
+            .filter_map(|c| match c {
+                Command::Call { call, kind: WsRequestType::StoreRead, payload, .. } => {
+                    payload["key"].as_str().filter(|k| k.starts_with("device/")).map(|k| (*call, k.to_owned()))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let before = keys(&s);
+    assert!(before.iter().all(|(_, k)| k.starts_with("device/claimed/")), "{before:?}");
+    s.apply(Output::Authenticated(AuthenticatedReply {
+        device: Some(AuthDevice { id: "host-given".into(), approval: DeviceApproval::Approved, access: DeviceAccess::FullControl }),
+        ..Default::default()
+    }));
+    let again: Vec<_> = keys(&s).into_iter().skip(before.len()).collect();
+    let rename = |k: &str| k.replacen("device/claimed/", "device/host-given/", 1);
+    assert_eq!(again.iter().map(|(_, k)| k.clone()).collect::<Vec<_>>(), before.iter().map(|(_, k)| rename(k)).collect::<Vec<_>>());
+    // The refused first reads land after: they are dropped, so nothing reads as missing.
+    let (stale, _) = before[0].clone();
+    s.apply(Output::Reply { call: stale, result: Err(troupe_protocol::ws::WsError { code: "STORE_KEY_SCOPE".into(), message: "refused".into(), details: None }) });
+    assert!(s.sync.pending.contains_key(&again[0].0), "the read under the new id is still awaited");
+}
+
+/// #2788 item 1e: the snapshots page and its create dialog use React's sentence case.
+#[test]
+fn the_snapshots_page_and_create_dialog_are_sentence_case() {
+    let mut rt = Runtime::new(page(), view, (1280.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.016);
+    let says = |rt: &Runtime<State>, words: &str| {
+        rt.elements().iter().any(|e| e.text.as_deref() == Some(words) || e.label.as_deref() == Some(words))
+    };
+    assert!(says(&rt, "Create new snapshot"), "the header button");
+    rt.update(|s, _| s.open_create_snapshot());
+    rt.frame(0.016);
+    rt.frame(0.05);
+    assert!(says(&rt, "Create snapshot"), "the dialog title");
+    assert!(says(&rt, "Snapshot name"), "the name field's label");
 }

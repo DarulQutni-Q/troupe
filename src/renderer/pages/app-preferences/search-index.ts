@@ -1,6 +1,12 @@
 import { BROWSER_ANCHORS } from '@/components/settings/browser-policy-copy'
 import { COMU_ANCHORS } from '@/components/settings/ComuPolicySettings'
+import {
+  REMOTE_ACCESS_ANCHORS as A,
+  REMOTE_ACCESS_COPY as C,
+  REMOTE_ACCESS_PAGE_ID
+} from '@/components/settings/remote-access/remote-access-copy'
 import { rowId } from '@/components/settings/row-id'
+import { TROUPE_MCP_ANCHORS } from '@/components/settings/troupe-mcp/troupe-mcp-copy'
 import { isTranslucentRailSupported } from '@/hooks/use-translucent-rail'
 import type { SettingsSearchEntry } from '@/lib/settings-search'
 import { isTauriContext } from '@/lib/tauri-runtime'
@@ -15,12 +21,198 @@ const DESKTOP_ONLY_ANCHORS = new Set([
   rowId('release-channel')
 ])
 const WEB_ONLY_ANCHORS = new Set([
-  rowId('server-qr'),
+  rowId('push-notifications'),
+  rowId('push-hide-content'),
   rowId('server-config'),
+  rowId('who-can-connect'),
   rowId('server-version')
 ])
 
 const APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = [
+  // Remote access (#2840). Old Troupe Connect, tunnel and pairing search
+  // terms stay as keywords, so they land on this page.
+  {
+    categoryId: REMOTE_ACCESS_PAGE_ID,
+    label: 'Remote access status',
+    description: C['page.description'],
+    keywords: ['remote access', 'remote', 'status', 'online', 'set up', 'phone', 'troupe connect'],
+    anchorId: A.status
+  },
+  {
+    categoryId: REMOTE_ACCESS_PAGE_ID,
+    label: 'Troupe Connect account',
+    description: C['account.description'],
+    keywords: ['troupe connect', 'connect', 'github', 'sign in', 'account', 'plan', 'cloud'],
+    anchorId: A.account
+  },
+  {
+    categoryId: REMOTE_ACCESS_PAGE_ID,
+    label: 'Computer name',
+    description: C['thisComputer.name.description'],
+    keywords: ['name', 'rename', 'computer name', 'host name', 'hostname', 'this computer'],
+    anchorId: A.name
+  },
+  {
+    categoryId: REMOTE_ACCESS_PAGE_ID,
+    label: C['thisComputer.reachable'],
+    description: 'Let your signed-in devices open this computer.',
+    keywords: [
+      'troupe connect',
+      'include this computer',
+      'link computer',
+      'remote access',
+      'zero qr',
+      'host',
+      'relay'
+    ],
+    anchorId: A.reachable
+  },
+  {
+    categoryId: REMOTE_ACCESS_PAGE_ID,
+    label: C['devices.writes'],
+    description: C['devices.writes.description'],
+    keywords: [
+      'allow full control',
+      'full control',
+      'remote writes',
+      'view only',
+      'make changes',
+      'let other devices make changes',
+      'permissions'
+    ],
+    anchorId: A.deviceWrites
+  },
+  {
+    categoryId: REMOTE_ACCESS_PAGE_ID,
+    label: C['devices.title'],
+    description: 'Approve, remove, or change what each device can do.',
+    keywords: [
+      'devices',
+      'paired devices',
+      'approve',
+      'reject',
+      'revoke',
+      'remove',
+      'trust',
+      'phone',
+      'access'
+    ],
+    anchorId: A.devices
+  },
+  {
+    categoryId: REMOTE_ACCESS_PAGE_ID,
+    label: C['devices.add'],
+    description: 'Sign in with GitHub on the device, or pair it with a code.',
+    keywords: [
+      'pair a device',
+      'connect another device',
+      'qr',
+      'qrcode',
+      'scan',
+      'pair',
+      'phone',
+      'tablet',
+      'mobile'
+    ],
+    anchorId: A.devices
+  },
+  {
+    categoryId: REMOTE_ACCESS_PAGE_ID,
+    label: C['computers.title'],
+    description: 'Every computer on your Troupe Connect account.',
+    keywords: ['computers', 'fleet', 'troupe connect', 'disconnect', 'server', 'join'],
+    anchorId: A.computers
+  },
+  {
+    categoryId: REMOTE_ACCESS_PAGE_ID,
+    label: C['connection.e2ee'],
+    description: C['connection.e2ee.description'],
+    keywords: [
+      'end-to-end encrypted relay only',
+      'e2ee',
+      'encrypted',
+      'relay',
+      'privacy',
+      'security',
+      'troupe connect'
+    ],
+    anchorId: A.e2eeOnly
+  },
+  {
+    categoryId: REMOTE_ACCESS_PAGE_ID,
+    label: C['connection.webAddress'],
+    description:
+      'Quick address, Cloudflare named tunnel, your own HTTPS address, or the Troupe Connect address.',
+    keywords: ['tunnel address', 'tunnel', 'cloudflare', 'url', 'stable', 'hostname', 'https'],
+    anchorId: A.webAddress
+  },
+  {
+    categoryId: REMOTE_ACCESS_PAGE_ID,
+    label: C['connection.lan'],
+    description: 'Let devices on this network connect directly.',
+    keywords: ['lan', 'wifi', 'wi-fi', 'local network', 'same network'],
+    anchorId: A.lan
+  },
+  {
+    categoryId: REMOTE_ACCESS_PAGE_ID,
+    label: C['advanced.serverUrl'],
+    description: C['advanced.serverUrl.description'],
+    keywords: ['self-host', 'self hosted', 'server url', 'troupe connect server'],
+    anchorId: A.serverUrl
+  },
+  {
+    categoryId: REMOTE_ACCESS_PAGE_ID,
+    label: C['advanced.token'],
+    description: C['advanced.token.description'],
+    keywords: ['token', 'pat', 'personal access token', 'github token'],
+    anchorId: A.tokenSignIn
+  },
+  {
+    categoryId: REMOTE_ACCESS_PAGE_ID,
+    label: C['advanced.workspace'],
+    description: 'Where Troupe downloads GitHub repositories that are not on this computer yet.',
+    keywords: ['workspace', 'folder', 'clone', 'repositories', 'downloads'],
+    anchorId: A.workspaceFolder
+  },
+  // Troupe MCP
+  {
+    categoryId: 'troupe-mcp',
+    label: 'Let other AI apps use Troupe',
+    description: 'Turn Troupe MCP on so Claude Code, Cursor or ChatGPT can start and watch chats.',
+    keywords: [
+      'troupe mcp',
+      'mcp',
+      'connector',
+      'claude code',
+      'cursor',
+      'chatgpt',
+      'codex',
+      'external ai',
+      'remote control'
+    ],
+    anchorId: rowId(TROUPE_MCP_ANCHORS.enabled)
+  },
+  {
+    categoryId: 'troupe-mcp',
+    label: 'Let connected AI answer permission requests',
+    description: 'A connected AI can approve edits and commands for you.',
+    keywords: ['troupe mcp', 'approval', 'permission', 'approve', 'external ai'],
+    anchorId: rowId(TROUPE_MCP_ANCHORS.approvals)
+  },
+  {
+    categoryId: 'troupe-mcp',
+    label: 'Connected AI',
+    description: 'Which AI apps used Troupe MCP, and what they did.',
+    keywords: ['troupe mcp', 'connected', 'clients', 'activity', 'who is connected'],
+    anchorId: TROUPE_MCP_ANCHORS.clients
+  },
+  {
+    categoryId: 'troupe-mcp',
+    label: 'Connect your AI',
+    description: 'One prompt that connects any AI app to Troupe.',
+    keywords: ['troupe mcp', 'connect', 'prompt', 'setup', 'helper', 'url'],
+    anchorId: TROUPE_MCP_ANCHORS.connect
+  },
   // Preferences
   {
     categoryId: 'preferences',
@@ -63,6 +255,20 @@ const APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = [
     description: 'Notify when an agent waits for your approval or an answer.',
     keywords: ['notification', 'approval', 'permission', 'question'],
     anchorId: rowId('notify-needs-you')
+  },
+  {
+    categoryId: 'preferences',
+    label: 'Push notifications on this device',
+    description: 'Receive Web Push alerts on this browser or installed PWA.',
+    keywords: ['push', 'notification', 'web push', 'phone', 'locked', 'background', 'alerts'],
+    anchorId: rowId('push-notifications')
+  },
+  {
+    categoryId: 'preferences',
+    label: 'Hide message content',
+    description: 'Show generic push alerts without chat titles or prompt text.',
+    keywords: ['push', 'privacy', 'hide', 'notification', 'content'],
+    anchorId: rowId('push-hide-content')
   },
   {
     categoryId: 'preferences',
@@ -309,6 +515,13 @@ const APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = [
   },
   {
     categoryId: 'browser',
+    label: 'Show the agent effect',
+    description: 'The pixel pattern over a browser tab while an agent works in it.',
+    keywords: ['browser', 'effect', 'pixel', 'animation', 'overlay', 'agent', 'automation'],
+    anchorId: BROWSER_ANCHORS.appAgentEffect
+  },
+  {
+    categoryId: 'browser',
     label: 'Clear agent profile',
     description: 'Delete the shared agent profile logins and site data.',
     keywords: ['browser', 'cookies', 'sign out', 'logins', 'wipe', 'reset'],
@@ -394,17 +607,17 @@ const APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = [
   },
   {
     categoryId: 'about',
-    label: 'Connect another device',
-    description: 'Scan a QR code to open this Troupe server on a phone or tablet.',
-    keywords: ['qr', 'qrcode', 'barcode', 'phone', 'mobile', 'tablet', 'scan', 'connect', 'link'],
-    anchorId: rowId('server-qr')
-  },
-  {
-    categoryId: 'about',
     label: 'Server',
     description: 'Address, port and update channel for this Troupe server.',
     keywords: ['server', 'address', 'port', 'host', 'bind', 'remote', 'restart'],
     anchorId: rowId('server-config')
+  },
+  {
+    categoryId: 'about',
+    label: C['about.whoCanConnect'],
+    description: C['about.whoCanConnect.description'],
+    keywords: ['remote writes', 'let other devices make changes', 'devices', 'access'],
+    anchorId: rowId('who-can-connect')
   },
   {
     categoryId: 'about',

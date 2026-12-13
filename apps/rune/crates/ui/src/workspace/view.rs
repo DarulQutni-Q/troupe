@@ -11,13 +11,47 @@ use theme::icons as i;
 
 use super::chrome;
 use super::dnd::{DropTarget, Geometry, zone_rect};
-use super::{NewTab, Request, Shells, Sizing, TabDrag, Workspace};
+use super::{NewTab, Request, Shells, Sizing, Workspace};
 use crate::overlay::{ConfirmDialog, ConfirmVariant, Menu, MenuItem};
 use crate::shell::TOP_ROW;
 use crate::type_::sans;
 
 /// `minSize` of every panel, in percent.
 const MIN_SHARE: f64 = 10.0;
+
+/// What a chat tab's trailing status slot shows (`useAgentChatStatusSignals`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChatTabStatus {
+    #[default]
+    Idle,
+    NeedsYou,
+    Working,
+    NewActivity,
+}
+
+impl ChatTabStatus {
+    /// The status text the tab's accessible name appends.
+    #[must_use]
+    pub fn label(self) -> Option<&'static str> {
+        match self {
+            ChatTabStatus::Idle => None,
+            ChatTabStatus::NeedsYou => Some("Needs you"),
+            ChatTabStatus::Working => Some("Working"),
+            ChatTabStatus::NewActivity => Some("New activity"),
+        }
+    }
+}
+
+/// The chat-specific chrome state the app supplies for a tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChatTab {
+    pub status: ChatTabStatus,
+    /// A turn is open (`turnBusy`): draws the moving live edge whatever the status slot shows,
+    /// so a busy chat that needs you keeps its edge under the Needs you dot.
+    pub busy: bool,
+    /// A cleanly stopped or otherwise closed chat dims its label (`opacity-60`).
+    pub closed: bool,
+}
 
 /// What the app puts in the workspace.
 pub struct Slots<'a> {
@@ -37,9 +71,13 @@ pub struct Slots<'a> {
     pub badge: &'a dyn Fn(&Tab) -> usize,
     /// A dynamic glyph for a tab (an agent logo), or None for its kind's bundled icon.
     pub glyph: &'a dyn Fn(&Tab) -> Option<El>,
+    /// A chat tab's status slot, closed dimming and spoken status.
+    pub chat_tab: &'a dyn Fn(&Tab) -> ChatTab,
     /// An editor path is saving or reloading: its Close items are disabled and it is left
     /// out of bulk-close targets (`busyEditorPathSet`).
     pub editor_busy: &'a dyn Fn(&str) -> bool,
+    /// The editor tab's close slot: Saving, Reloading, the saved check, or the close mark.
+    pub editor_slot: &'a dyn Fn(&str) -> crate::editor::EditorSlot,
     /// A terminal close is already in flight (`closingTerminalIds`).
     pub terminal_closing: &'a dyn Fn(&str) -> bool,
     /// Why a chat's Reload this chat is unavailable, or None when enabled.
@@ -62,7 +100,10 @@ pub(super) struct Ctx<'a, S> {
     pub(super) title: &'a dyn Fn(&Tab) -> Option<String>,
     pub(super) badge: &'a dyn Fn(&Tab) -> usize,
     pub(super) glyph: &'a dyn Fn(&Tab) -> Option<El>,
+    pub(super) chat_tab: &'a dyn Fn(&Tab) -> ChatTab,
+    pub(super) still: bool,
     pub(super) editor_busy: &'a dyn Fn(&str) -> bool,
+    pub(super) editor_slot: &'a dyn Fn(&str) -> crate::editor::EditorSlot,
     pub(super) terminal_closing: &'a dyn Fn(&str) -> bool,
     pub(super) reload_blocked: &'a dyn Fn(&str) -> Option<String>,
     pub(super) launcher: &'a dyn Fn() -> El,
@@ -88,8 +129,9 @@ fn split_key(split: &str) -> String {
     format!("split-{split}")
 }
 
-/// The rects of the last layout, for the drag to test.
-fn geometry<S>(ws: &Workspace, cx: &Cx<S>) -> Geometry {
+/// The rects of the last layout, for a drag to test: a tab's, or a rail chat's (the app reads
+/// it each frame; a workspace not drawn last frame has no rects).
+pub fn drop_geometry<S>(ws: &Workspace, cx: &Cx<S>) -> Geometry {
     let mut g = Geometry::default();
     for leaf in model::workspace::leaves(ws.root()) {
         if let Some(rect) = cx.layout(&content_key(&leaf.id)) {
@@ -126,13 +168,16 @@ pub fn view<S: 'static>(
         ws,
         lens,
         t,
-        geometry: Rc::new(geometry(ws, cx)),
+        geometry: Rc::new(drop_geometry(ws, cx)),
         dark: slots.dark,
         tab: slots.tab,
         title: slots.title,
         badge: slots.badge,
         glyph: slots.glyph,
+        chat_tab: slots.chat_tab,
+        still: cx.is_reduced_motion(),
         editor_busy: slots.editor_busy,
+        editor_slot: slots.editor_slot,
         terminal_closing: slots.terminal_closing,
         reload_blocked: slots.reload_blocked,
         launcher: slots.launcher,
@@ -330,9 +375,8 @@ fn pane<S: 'static>(
             Some(tab) => (ctx.tab)(tab).unwrap_or_else(|| placeholder(ctx, tab)),
             None => col().w_full().grow(1.0).min_h(0.0).center().child(empty()),
         });
-    let dragging = ws.drag.as_ref().filter(|d| d.moving);
-    if let Some(drag) = dragging.filter(|_| !fullscreen) {
-        content = content.child(drop_zone(ctx, &leaf.id, drag, cx));
+    if let Some(target) = ws.drop_target().filter(|_| !fullscreen) {
+        content = content.child(drop_zone(ctx, &leaf.id, target, cx));
     }
     if ws.launcher_pane() == Some(leaf.id.as_str()) {
         content = content.child(launcher_overlay(ctx, &leaf.id));
@@ -422,6 +466,7 @@ fn tab_bar<S: 'static>(ctx: &Ctx<'_, S>, leaf: &Leaf, leading: Vec<El>, layer: &
         .pr(6.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.colors.border)
         .children(leading)
+        .children(leaf.tabs.iter().filter_map(|tab| chrome::chat_status_live(ctx, tab)))
         .child(
             row()
                 .grow(1.0)
@@ -434,13 +479,14 @@ fn tab_bar<S: 'static>(ctx: &Ctx<'_, S>, leaf: &Leaf, leading: Vec<El>, layer: &
         .children(crate::shell::controls_inset(ctx.caption).filter(|_| ctx.top_right == Some(leaf.id.as_str())))
 }
 
-/// `DropZoneOverlay`: while a tab drags, the zone under the pointer lights up in the pane.
-fn drop_zone<S>(ctx: &Ctx<'_, S>, pane: &str, drag: &TabDrag, cx: &Cx<S>) -> El {
+/// `DropZoneOverlay`: while a tab or a rail chat drags, the zone under the pointer lights up
+/// in the pane.
+fn drop_zone<S>(ctx: &Ctx<'_, S>, pane: &str, target: Option<&DropTarget>, cx: &Cx<S>) -> El {
     let overlay = el()
         .key(format!("drop-zones-{pane}"))
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .a11y_hidden();
-    let hovered = match &drag.target {
+    let hovered = match target {
         Some(DropTarget::Zone { pane: over, position }) if over == pane => Some(*position),
         _ => None,
     };
@@ -572,8 +618,10 @@ fn new_tab_menu<S: 'static>(ctx: &Ctx<'_, S>, pane: &str, layer: &mut Vec<El>) -
     if let Some(label) = new_tab.browser_shortcut.clone().filter(|_| active) {
         browser = browser.shortcut(label);
     }
+    // `min-w-56`: the rows set the width, so a long shortcut (`Ctrl+Shift+Alt+T`) never cuts
+    // a label to "New termi…".
     Menu::new(format!("new-tab-menu-{pane}"))
-        .width(224.0)
+        .min_width(224.0)
         .item(chat)
         .item(terminal)
         .item(

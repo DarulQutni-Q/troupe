@@ -9,7 +9,7 @@ use model::selector as sel;
 use rune::Tx;
 use serde_json::Value;
 use ui::composer::controls::ControlAct;
-use ui::composer::menu::{self, Panel, Row, Section};
+use ui::composer::menu::{self, Row, Section};
 
 use crate::State;
 use crate::composer::Host;
@@ -22,7 +22,7 @@ impl State {
             return Vec::new();
         }
         let ctx = self.selector_ctx(host);
-        menu::option_sections(&ctx.options, &ctx.live_values(), ctx.modes.as_ref(), query)
+        menu::option_sections(&ctx.options, &ctx.effective_values(), ctx.modes.as_ref(), query)
     }
 
     /// A config or mode row: drop the `/` token, then set the option or mode.
@@ -30,7 +30,7 @@ impl State {
         let draft = self.draft_mut(host);
         draft.edit.set_selection(range.start, range.end);
         draft.edit.insert("");
-        draft.panel = Panel::Root;
+        draft.reset_panels();
         draft.highlight = 0;
         self.composer_changed(host);
         tx.focus(format!("{}-field", host.key()), true);

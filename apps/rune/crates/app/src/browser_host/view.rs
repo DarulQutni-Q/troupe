@@ -1,5 +1,6 @@
 //! View, input/context-menu handling, and lifecycle pumping for server-hosted browser panes.
 
+use ui::overlay::FieldMenu as _;
 use std::collections::BTreeSet;
 
 use model::browser::{ViewportPreset, resolve_viewport_dimensions};
@@ -17,6 +18,7 @@ use ui::browser::{
 use ui::overlay::ToastKind;
 use ui::type_::sans;
 
+use super::now_u64;
 use crate::State;
 
 /// The small status dot of the "Agent driving" pill.
@@ -69,8 +71,41 @@ impl State {
         let agent_controlled = self.browser_read_only(tab_id);
         // An HTML preview pane draws no find bar, so the page keeps its own Find shortcut.
         let embedded = self.browser.panes.get(tab_id).is_some_and(|rt| rt.embedded);
-        if key.is_command('f') && !key.mods.shift && !key.mods.alt && !agent_controlled && !embedded {
+        if key.is_command('l') && !key.mods.shift && !key.mods.alt && !agent_controlled && !embedded
+        {
+            if let Some(rt) = self.browser.panes.get_mut(tab_id) {
+                let end = rt.url_edit.text.len();
+                rt.url_edit.set_selection(0, end);
+            }
+            tx.focus(format!("browser-url-input-{tab_id}"), true);
+            return KeyDisposition::Handled;
+        }
+        if key.is_command('f') && !key.mods.shift && !key.mods.alt && !agent_controlled && !embedded
+        {
             self.browser_open_find(tab_id);
+            return KeyDisposition::Handled;
+        }
+        // Browser screenshot shortcuts mirror the React client (⇧⌘A / ⇧⌘S on
+        // macOS, Ctrl+Shift+A/S elsewhere; `is_command` already maps both).
+        let has_page = self
+            .browser
+            .session
+            .tabs
+            .get(tab_id)
+            .is_some_and(|tab| !tab.url.trim().is_empty());
+        if key.is_command('a') && key.mods.shift && !key.mods.alt && !agent_controlled && has_page {
+            self.browser_capture_area(tab_id);
+            return KeyDisposition::Handled;
+        }
+        if key.is_command('s') && key.mods.shift && !key.mods.alt && !agent_controlled && has_page {
+            self.browser_capture_visible(tab_id);
+            return KeyDisposition::Handled;
+        }
+        if key.is_command('r') && key.mods.shift && !key.mods.alt && !agent_controlled && has_page {
+            self.browser_history(tab_id, "reload");
+            return KeyDisposition::Handled;
+        }
+        if !agent_controlled && self.browser_annotate_letter(tab_id, key) {
             return KeyDisposition::Handled;
         }
         if key.is_command('c') && !key.mods.shift && !key.mods.alt {
@@ -119,7 +154,12 @@ impl State {
     }
 
     /// Executes an item from the browser pane context menu.
-    pub(crate) fn browser_context_action(&mut self, tab_id: &str, action: ContextAction, tx: &mut Tx) {
+    pub(crate) fn browser_context_action(
+        &mut self,
+        tab_id: &str,
+        action: ContextAction,
+        tx: &mut Tx,
+    ) {
         match action {
             ContextAction::Back => self.browser_history(tab_id, "back"),
             ContextAction::Forward => self.browser_history(tab_id, "forward"),
@@ -146,7 +186,8 @@ impl State {
                     .filter(|u| !u.is_empty())
                 {
                     tx.copy(url);
-                    self.toasts.push(self.now, ToastKind::Info, "Page address copied", None);
+                    self.toasts
+                        .push(self.now, ToastKind::Info, "Page address copied", None);
                 }
             }
             ContextAction::FindInPage => self.browser_open_find(tab_id),
@@ -202,12 +243,13 @@ impl State {
         let mut changed = false;
 
         self.browser_find_as_typed();
-        if let Some(wait) = self.browser_track_consent() {
-            tx.wake_after(wait);
-        }
 
         for text in std::mem::take(&mut self.browser.pending_copy) {
             tx.copy(text);
+            changed = true;
+        }
+        for content in std::mem::take(&mut self.browser.pending_copy_rich) {
+            tx.copy_rich(content);
             changed = true;
         }
         for url in std::mem::take(&mut self.browser.pending_open_url) {
@@ -266,6 +308,38 @@ impl State {
             }
         }
 
+        // The annotation overlay reports through a DOM outbox; poll it at the
+        // React client's 120 ms cadence while an annotating tab is visible.
+        let mut polling = false;
+        for id in &visible {
+            let annotating = self
+                .browser
+                .session
+                .tabs
+                .get(id)
+                .is_some_and(|tab| tab.annotate_mode);
+            if annotating {
+                self.browser_poll_annotation_outbox(id);
+                polling = true;
+            }
+        }
+        if polling {
+            tx.wake_after(std::time::Duration::from_millis(120));
+        }
+
+        self.pump_offline_ports(tx);
+
+        // The "Copied" pill reverts after 1.6 s (React's copied-check timeout);
+        // wake then so the pill clears without waiting for unrelated input.
+        for tab in self.browser.session.tabs.values() {
+            if let Some(at) = tab.last_screenshot_copied_at {
+                let elapsed = now_u64().saturating_sub(at);
+                if elapsed < 1600 {
+                    tx.wake_after(std::time::Duration::from_millis(1600 - elapsed));
+                }
+            }
+        }
+
         changed
     }
 
@@ -301,8 +375,8 @@ impl State {
         let rt = self.browser.panes.get(browser_tab_id);
         let read_only = self.browser_read_only(browser_tab_id);
         let crashed = tab_state.is_some_and(|tb| tb.crashed);
-        let touch_mode = phone
-            || tab_state.is_some_and(|tb| tb.viewport_preset == ViewportPreset::Mobile);
+        let touch_mode =
+            phone || tab_state.is_some_and(|tb| tb.viewport_preset == ViewportPreset::Mobile);
 
         let url_edit = rt
             .map(|r| &r.url_edit)
@@ -339,31 +413,32 @@ impl State {
         } else {
             {
                 let input = text_input(&url_edit, sans(12.0, 400.0, 18.0))
-                .single_line()
-                .key(format!("browser-url-input-{id}"))
-                .role("textbox")
-                .label("Address bar")
+                    .single_line()
+                    .align_y(rune::Align::Center)
+                    .key(format!("browser-url-input-{id}"))
+                    .role("textbox")
+                    .label("Address bar")
                     .placeholder(
                         "Enter a URL or localhost port…".to_owned(),
                         c.muted_foreground,
                     )
-                .color(c.foreground)
-                .grow(1.0)
+                    .color(c.foreground)
+                    .grow(1.0)
                     .min_w(0.0)
-                .on_submit(move |s: &mut State, _tx: &mut Tx| {
-                    let raw = s
-                        .browser
-                        .panes
-                        .get(&id_nav)
-                        .map(|r| r.url_edit.text.clone())
-                        .unwrap_or_default();
-                    s.browser_navigate(&id_nav, &raw);
-                })
-                .on_edit(move |s: &mut State| {
-                    s.ensure_browser_tab(&id_edit);
-                    let rt = s.browser.panes.get_mut(&id_edit).expect("browser pane");
-                    rt.url_dirty = true;
-                    &mut rt.url_edit
+                    .on_submit(move |s: &mut State, _tx: &mut Tx| {
+                        let raw = s
+                            .browser
+                            .panes
+                            .get(&id_nav)
+                            .map(|r| r.url_edit.text.clone())
+                            .unwrap_or_default();
+                        s.browser_navigate(&id_nav, &raw);
+                    })
+                    .on_edit_menu(move |s: &mut State| {
+                        s.ensure_browser_tab(&id_edit);
+                        let rt = s.browser.panes.get_mut(&id_edit).expect("browser pane");
+                        rt.url_dirty = true;
+                        &mut rt.url_edit
                     });
                 let has_url = tab_state.is_some_and(|tb| !tb.url.trim().is_empty());
                 let https = tab_state.is_some_and(|tb| tb.url.starts_with("https://"));
@@ -424,10 +499,10 @@ impl State {
         }
         if !read_only {
             if can_go_back {
-            back = back.on_press(move |s: &mut State| s.browser_history(&id_back, "back"));
+                back = back.on_press(move |s: &mut State| s.browser_history(&id_back, "back"));
             }
             if can_go_forward {
-            fwd = fwd.on_press(move |s: &mut State| s.browser_history(&id_fwd, "forward"));
+                fwd = fwd.on_press(move |s: &mut State| s.browser_history(&id_fwd, "forward"));
             }
             if loading || has_page {
                 reload = reload.on_press(move |s: &mut State| {
@@ -493,13 +568,44 @@ impl State {
             .key(format!("browser-device-toggle-{id}"))
             .on_press(move |s: &mut State| s.browser_cycle_viewport_preset(&id_device));
             bar = bar.child(device);
+            bar = bar.child(self.browser_capture_menu(t, &id, phone, layer));
+            let mut annotate =
+                ui::shell::rail_button(t, &i::PEN_TOOL, "Annotate page", 26.0, 13.0, false)
+                    .key(format!("browser-annotate-{id}"));
+            annotate = if has_page {
+                let id_annotate = id.clone();
+                annotate.on_press(move |s: &mut State| {
+                    s.browser_enter_annotate(
+                        &id_annotate,
+                        model::browser::AnnotateTool::Comment,
+                        false,
+                    );
+                })
+            } else {
+                annotate.opacity(0.4).focusable(false)
+            };
+            bar = bar.child(annotate);
         }
         if let Some(pill) = self.browser_zoom_pill(t, &id, layer) {
             bar = bar.child(pill);
         }
         let bar = bar.child(self.browser_more_menu(t, &id, phone, layer));
+        // Annotate mode swaps the whole control bar for the annotation toolbar,
+        // like the React client (`modeKey === 'annotate'`).
+        let annotating = tab_state.is_some_and(|tb| tb.annotate_mode) && !read_only;
+        let bar = if annotating {
+            self.browser_annotation_toolbar(t, &id, phone, layer)
+                .unwrap_or(bar)
+        } else {
+            bar
+        };
 
-        let viewport = if !crashed
+        let offline = !crashed
+            && !rt.is_some_and(|r| r.embedded)
+            && tab_state.is_some_and(|tb| tb.load_error.is_some());
+        let viewport = if offline {
+            self.browser_offline_page(t, &id, phone)
+        } else if !crashed
             && let Some(rt) = rt
             && (rt.host_tab_id.is_some() || rt.has_frame)
         {
@@ -539,19 +645,19 @@ impl State {
             if tab_state.is_some_and(|tb| tb.url.trim().is_empty()) && !crashed {
                 self.browser_start_page(t, &id, phone)
             } else {
-            col()
-                .key(format!("browser-empty-{id}"))
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .center()
-                .gap(8.0)
-                .child(icon(&i::GLOBE, 28.0).color(c.muted_foreground))
-                .child(
-                    text(note.to_owned())
-                        .font(sans(13.0, 400.0, 20.0))
-                        .color(c.muted_foreground),
-                )
+                col()
+                    .key(format!("browser-empty-{id}"))
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .center()
+                    .gap(8.0)
+                    .child(icon(&i::GLOBE, 28.0).color(c.muted_foreground))
+                    .child(
+                        text(note.to_owned())
+                            .font(sans(13.0, 400.0, 20.0))
+                            .color(c.muted_foreground),
+                    )
             }
         };
 

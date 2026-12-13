@@ -1142,7 +1142,9 @@ export function mergeSessionIndexEntries(
             // title on every refetch. Keep the host title when ours is a
             // placeholder and theirs is real; a real local rename still wins.
             title:
-              isUntitledTitle(entry.title) && !isUntitledTitle(hostEntry.title)
+              isUntitledTitle(entry.title) &&
+              entry.localAlias !== true &&
+              !isUntitledTitle(hostEntry.title)
                 ? hostEntry.title
                 : entry.title
           }
@@ -1152,7 +1154,9 @@ export function mergeSessionIndexEntries(
         // and the host cannot know yet: the host titles a chat only once its
         // first prompt is durable (a promoted warm session registers
         // untitled), and its index omits `turnActive`.
-        const keepTitle = isUntitledTitle(hostEntry.title)
+        // A title the user chose (`localAlias`) is never a placeholder, even
+        // when it reads "Untitled Chat 2": the host row's title wins then.
+        const keepTitle = isUntitledTitle(hostEntry.title) && hostEntry.localAlias !== true
         const keepTurn = entry.turnActive === true && hostEntry.turnActive === undefined
         // A locally-stamped/healed chain edge (switch just ran, or the
         // payload-install backfill covered a pre-feature chain) survives a
@@ -1816,7 +1820,7 @@ export async function reapplyPersistedComposerOptions(
         if (live?.models || !modelOption) {
           const before = live?.configOptions ?? []
           await get().setModel(sessionId, target, { persist: false })
-          if (Object.keys(savedModelValues(saved, target)).length > 0) {
+          if (Object.keys(savedModelValues(saved, target, before)).length > 0) {
             await waitForReadvertisedOptions(get, sessionId, before)
           }
         } else {
@@ -1838,8 +1842,12 @@ export async function reapplyPersistedComposerOptions(
       // The switch re-advertised the options; compare later changes to that.
       baseline = optionValueBaseline(get().sessions[sessionId])
     }
-    const model = currentSessionModel(get().sessions[sessionId])
-    await applyValues({ ...agentWide, ...savedModelValues(saved, model) }, model)
+    const after = get().sessions[sessionId]
+    const model = currentSessionModel(after)
+    await applyValues(
+      { ...agentWide, ...savedModelValues(saved, model, after?.configOptions ?? []) },
+      model
+    )
   } finally {
     reapplyInFlight.delete(sessionId)
     if (reapplyRerun.delete(sessionId)) {

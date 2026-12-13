@@ -45,6 +45,8 @@ pub enum WorktreeFetch {
     Remove { project: String, path: String },
     /// `/worktree/create-symlinks` after the switcher's create (non-blocking).
     SwitcherSymlinks,
+    /// `/worktree/create-symlinks` for a worktree the reconciler listed (best-effort).
+    ReconcilerSymlinks,
     /// `/worktree/resolve-base-branch` for a GitHub Start working's new worktree.
     HandoffBase,
 }
@@ -129,6 +131,8 @@ pub struct WorktreesUi {
     pub offline: bool,
     /// Each launcher's Workspace pick, by project.
     pub picks: crate::worktree_launch::Picks,
+    /// Empty chats' working-copy picks, by session (`useChatStartPickStore`).
+    pub start_picks: crate::chat_start_pick::StartPicks,
     /// A launch's worktree being made.
     pub launch: Option<crate::worktree_launch::LaunchCreate>,
     /// The progress card a chat launched into a new worktree shows, by session.
@@ -138,7 +142,28 @@ pub struct WorktreesUi {
     /// Launchers waiting for their agent's saved picks to restore the worktree choice: project
     /// to config.
     pub restore_waiting: BTreeMap<String, String>,
+    /// Empty chats whose first send makes a worktree and waits for their project's branch
+    /// list, by session, with what the Send captured.
+    pub start_waiting: BTreeMap<String, crate::chat_start_pick::StartWaiting>,
+    /// The empty chat whose waiting send is running again: it does not wait twice.
+    pub start_resuming: Option<String>,
+    /// The active project's re-list clock (`useWorktreeReconciler`).
+    pub reconciler: Reconciler,
 }
+
+/// `useWorktreeReconciler`: React re-lists the active project's worktrees when the Rail mounts
+/// and when the project changes, then every [`RECONCILE_EVERY_SECS`]. Here the clock is the
+/// project on screen and the poll's time.
+#[derive(Default)]
+pub struct Reconciler {
+    /// The project the clock runs for.
+    project: Option<String>,
+    /// When it lists again.
+    due: Option<f64>,
+}
+
+/// `RECONCILE_INTERVAL_MS`: the hook's re-list period.
+pub const RECONCILE_EVERY_SECS: f64 = 60.0;
 
 fn epoch_ms() -> f64 {
     #[cfg(target_arch = "wasm32")]
@@ -267,6 +292,50 @@ impl State {
         let Some(root) = self.project_by_id(project).and_then(|p| p.path.clone()) else {
             return;
         };
+        self.reconcile_worktrees_at(project, root);
+    }
+
+    /// `reconcileWorktreeOwnerOf`: after a branch switch in `cwd`, re-list the worktrees of the
+    /// project that lists it, so its chip and chats show the new branch now.
+    pub(crate) fn reconcile_worktree_owner_of(&mut self, cwd: &str) {
+        let key = model::workspace::normalize_path(cwd);
+        let lists = |p: &&Project| p.client.worktrees.as_deref().is_some_and(|ws| ws.iter().any(|w| model::workspace::normalize_path(&w.path) == key));
+        let Some(owner) = self.projects.store.projects.iter().find(lists).map(|p| p.id.clone()) else {
+            return;
+        };
+        log::info!("[worktree-reconciler] branch switch in a worktree of project {owner}: reconcile worktrees");
+        self.reconcile_worktrees(&owner);
+    }
+
+    /// `useWorktreeReconciler`: re-list the active project's worktrees when it comes on screen
+    /// (the hook's mount and project change) and every `RECONCILE_EVERY_SECS` after, so a
+    /// worktree made outside the app (`git worktree add`) shows up without a worktree action.
+    /// Returns when it lists next.
+    pub(crate) fn worktree_reconcile_tick(&mut self, now: f64) -> Option<f64> {
+        if self.status != client::link::Status::Live {
+            return None;
+        }
+        let Some(project) = self.active_project().map(|p| p.id.clone()) else {
+            return None;
+        };
+        if self.worktrees.reconciler.project.as_deref() != Some(project.as_str()) {
+            log::debug!("[worktree-reconciler] project on screen: re-list its worktrees");
+            self.worktrees.reconciler.project = Some(project.clone());
+            self.worktrees.reconciler.due = Some(now + RECONCILE_EVERY_SECS);
+            self.reconcile_worktrees(&project);
+            return self.worktrees.reconciler.due;
+        }
+        if self.worktrees.reconciler.due.is_some_and(|due| due <= now) {
+            log::debug!("[worktree-reconciler] minute up: re-list the active project's worktrees");
+            self.worktrees.reconciler.due = Some(now + RECONCILE_EVERY_SECS);
+            self.reconcile_worktrees(&project);
+        }
+        self.worktrees.reconciler.due
+    }
+
+    /// `reconcileProjectWorktrees` when the caller already holds the root, as a group import does
+    /// before the projects watch has listed the registration.
+    pub(crate) fn reconcile_worktrees_at(&mut self, project: &str, root: String) {
         self.worktrees.list_seq += 1;
         let request = self.worktrees.list_seq;
         self.worktrees.list_reads.insert(project.to_owned(), request);
@@ -381,6 +450,12 @@ impl State {
             WorktreeFetch::Include { progress } => self.launch_include_copied(&progress, result),
             WorktreeFetch::Remove { project, path } => self.launch_worktree_removed(&project, &path, result),
             WorktreeFetch::SwitcherSymlinks => self.switcher_symlinked(result),
+            WorktreeFetch::ReconcilerSymlinks => {
+                // Best-effort, as the React reconciler's `ensureSymlinks` calls are.
+                if let Err(e) = &result {
+                    log::debug!("[worktree-reconciler] symlink setup failed code={}", error_code(e));
+                }
+            }
             WorktreeFetch::HandoffBase => self.github_handoff_base(result),
         }
     }
@@ -546,6 +621,7 @@ impl State {
             Ok(listed) => listed,
             Err(e) => {
                 let c = error_code(&e);
+                log::debug!("[worktree-reconciler] list failed code={c}");
                 if (c == "NOT_A_GIT_REPO" || c == "GIT_NOT_FOUND") && p.client.is_git_repo != Some(false) {
                     self.update_client(project, ClientFields { is_git_repo: Some(false), ..ClientFields::default() });
                 }
@@ -558,6 +634,29 @@ impl State {
             self.update_client(project, ClientFields { worktrees: Some(merged), ..ClientFields::default() });
         }
         self.settle_pending_pick(project);
+        self.reconciler_symlinks(project, root);
+    }
+
+    /// `useWorktreeReconciler`'s `ensureSymlinks`: a worktree made outside Troupe (`git worktree
+    /// add`) gets the project's `symlinkDirs` on the next reconcile. Best-effort, as in React.
+    fn reconciler_symlinks(&mut self, project: &str, root: &str) {
+        let Some(p) = self.project_by_id(project) else {
+            return;
+        };
+        let dirs = p.client.symlink_dirs.clone().unwrap_or_default();
+        if p.client.is_git_repo != Some(true) || dirs.is_empty() {
+            return;
+        }
+        let paths: Vec<String> = p.client.worktrees.clone().unwrap_or_default().into_iter().map(|w| w.path).collect();
+        for path in paths {
+            let request = HttpRequest {
+                method: Method::Post,
+                path: "/worktree/create-symlinks".into(),
+                body: Some(json!({ "projectPath": root, "worktreePath": path, "symlinkDirs": dirs.clone() })),
+                command_id: None,
+            };
+            self.worktree_request(request, WorktreeFetch::ReconcilerSymlinks);
+        }
     }
 
     fn update_client(&mut self, project: &str, client: ClientFields) {

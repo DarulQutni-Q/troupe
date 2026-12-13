@@ -2,6 +2,7 @@
 //! picker (`DirectoryPicker`). On a phone the fields and buttons are 44 px with 16 px text,
 //! and the footer stacks full width (`PHONE_MODAL_*`, `TOUCH_FIELD_CLASS`).
 
+use ui::overlay::FieldMenu as _;
 use model::new_project as np;
 use rune::{El, TextEdit, Tx, col, icon, row, text, text_input};
 use theme::Tokens;
@@ -24,6 +25,7 @@ fn field(t: &Tokens, edit: &TextEdit, placeholder: &str, label: &str, phone: boo
     let font = if phone { sans(16.0, 400.0, 24.0) } else { sans(14.0, 400.0, 20.0) };
     let e = text_input(edit, font)
         .single_line()
+        .align_y(rune::Align::Center)
         .label(label.to_owned())
         .placeholder(placeholder.to_owned(), c.muted_foreground)
         .color(c.foreground)
@@ -33,7 +35,7 @@ fn field(t: &Tokens, edit: &TextEdit, placeholder: &str, label: &str, phone: boo
         .radius(4.0)
         .fill(c.secondary)
         .border(1.0, c.border)
-        .focus_ring(1.0, 0.0, c.focus_ring);
+        .focus_within_ring(1.0, -1.0, c.focus_ring);
     if phone { e.h(44.0) } else { e }
 }
 
@@ -80,24 +82,24 @@ fn new_project(s: &State, t: &'static Tokens, phone: bool, window_h: f32, layer:
         .border(1.0, c.border)
         .focusable(true)
         .child(text("Browse").font(sans(if phone { 15.0 } else { 12.0 }, 400.0, 16.0)).color(c.foreground))
-        .on_press_tx(|s: &mut State, tx: &mut Tx| s.browse_folder(PickFor::NewProject, tx));
+        .on_press(|s: &mut State, tx: &mut Tx| s.browse_folder(PickFor::NewProject, tx));
     let path = row()
         .key("root-row")
         .w_full()
         .gap(8.0)
         .child(
-            field(t, &r.project_path, "No directory selected", "Root Directory", phone)
+            field(t, &r.project_path, "No directory selected", "Root directory", phone)
                 .key("project-path")
                 .grow(1.0)
                 .min_w(0.0)
                 .autofocus()
-                .on_edit(|s: &mut State| &mut s.rail.project_path)
+                .on_edit_menu(|s: &mut State| &mut s.rail.project_path)
                 .on_submit(|s: &mut State, _tx: &mut Tx| s.create_project()),
         )
         .child(browse);
-    let name = field(t, &r.project_name, "My Project", "Project Name", phone)
+    let name = field(t, &r.project_name, "My project", "Project name", phone)
         .key("project-name")
-        .on_edit(|s: &mut State| &mut s.rail.project_name)
+        .on_edit_menu(|s: &mut State| &mut s.rail.project_name)
         .on_submit(|s: &mut State, _tx: &mut Tx| s.create_project());
     let existing = s.projects.store.projects.iter().map(|p| p.name.as_str());
     let warning = np::name_warning(&r.project_name.text, existing).map(|w| {
@@ -117,11 +119,11 @@ fn new_project(s: &State, t: &'static Tokens, phone: bool, window_h: f32, layer:
         .child(text("Advanced options").font(sans(12.0, 500.0, 16.0)).color(c.muted_foreground))
         .on_press(|s: &mut State| s.new_project.advanced = !s.new_project.advanced);
     let mut pops = Vec::new();
-    let mut modal = Modal::new(NEW_PROJECT, "Create New Project")
+    let mut modal = Modal::new(NEW_PROJECT, "Create new project")
         .width(520.0)
         .max_height(window_h)
-        .child(col().w_full().child(caption(t, "Root Directory")).child(path))
-        .child(col().w_full().child(caption(t, "Project Name")).child(name).children(warning))
+        .child(col().w_full().child(caption(t, "Root directory")).child(path))
+        .child(col().w_full().child(caption(t, "Project name")).child(name).children(warning))
         .child(advanced);
     if ui.advanced {
         modal = modal.child(advanced_options(s, t, phone, &mut pops));
@@ -147,7 +149,7 @@ fn new_project(s: &State, t: &'static Tokens, phone: bool, window_h: f32, layer:
     layer.extend(pops);
 }
 
-/// Template, Color, Default Terminal and, for an empty folder, the git switch.
+/// Template, Color, Default terminal and, for an empty folder, the git switch.
 fn advanced_options(s: &State, t: &'static Tokens, phone: bool, pops: &mut Vec<El>) -> El {
     let c = &t.colors;
     let ui = &s.new_project;
@@ -156,9 +158,9 @@ fn advanced_options(s: &State, t: &'static Tokens, phone: bool, pops: &mut Vec<E
     let labels: Vec<&str> = templates.iter().map(|tpl| tpl.name.as_str()).collect();
     let template = &templates[chosen];
     let full = |e: El| if phone { e.w_full().h(44.0) } else { e.w_full() };
-    let select = full(crate::settings_pages::select(s, t, pops, ("new-project-template", "Project Template"), &labels, Some(chosen), |s, i| s.pick_template(i)));
+    let select = full(crate::settings_pages::select(s, t, phone, pops, ("new-project-template", "Project template"), &labels, Some(chosen), |s, i| s.pick_template(i)));
     let small = |label: String| text(label).font(sans(12.0, 400.0, 16.5)).color(c.muted_foreground).wrap().w_full();
-    let mut template_block = col().key("template").w_full().child(caption(t, "Project Template")).child(select).child(small(template.description.clone()).key("template-description").mt(4.0));
+    let mut template_block = col().key("template").w_full().child(caption(t, "Project template")).child(select).child(small(template.description.clone()).key("template-description").mt(4.0));
     if let Some(vars) = template.env_vars.as_ref().filter(|v| !v.is_empty()) {
         let chips = vars.iter().map(|v| {
             text(format!("{}={}", v.key, v.value))
@@ -190,7 +192,7 @@ fn advanced_options(s: &State, t: &'static Tokens, phone: bool, pops: &mut Vec<E
     let colours = crate::settings_pages::swatches(t, "Color", colour, phone, |s, colour| s.rail.project_colour = Some(colour));
     let colour_block = col().key("color").w_full().child(caption(t, "Color").mb(8.0)).child(colours);
     let shell_block = {
-        let mut block = col().key("default-terminal").w_full().child(caption(t, "Default Terminal"));
+        let mut block = col().key("default-terminal").w_full().child(caption(t, "Default terminal"));
         if s.settings_ui.shells.is_none() && !s.settings_ui.shells_failed {
             block = block.child(row().key("shells-loading").w_full().h(36.0).radius(4.0).fill(c.muted.alpha(0.6)));
         } else {
@@ -201,7 +203,7 @@ fn advanced_options(s: &State, t: &'static Tokens, phone: bool, pops: &mut Vec<E
             } else {
                 (shells.iter().map(|sh| if sh.display_name.is_empty() { sh.name.as_str() } else { sh.display_name.as_str() }).collect(), shells.iter().position(|sh| sh.name == current))
             };
-            let select = crate::settings_pages::select(s, t, pops, ("new-project-shell", "Default Terminal"), &labels, chosen, |s, i| {
+            let select = crate::settings_pages::select(s, t, phone, pops, ("new-project-shell", "Default terminal"), &labels, chosen, |s, i| {
                 if let Some(shell) = s.shells().get(i) {
                     s.new_project.shell = Some(shell.name.clone());
                 }

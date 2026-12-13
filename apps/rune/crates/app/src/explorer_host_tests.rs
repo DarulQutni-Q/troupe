@@ -232,10 +232,288 @@ fn shift_with_an_arrow_leaves_the_tree_alone() {
     assert_eq!(rt.state.explorer.tree.selected, Some(format!("{root}/b.rs")));
 }
 
+/// `poll`'s blur check, with the focus as the frame left it. The test runtime does not run `poll`.
+fn name_blur(rt: &mut rune::Runtime<State>) -> bool {
+    let mut cancelled = false;
+    rt.update(|s, tx| {
+        let focused = tx.focused().map(str::to_owned);
+        cancelled = s.explorer_name_blur(focused.as_deref());
+    });
+    rt.frame(0.016);
+    cancelled
+}
+
+#[test]
+fn blur_cancels_an_inline_name_after_the_field_has_had_focus() {
+    let mut rt = listed_tree();
+    rt.update_if(|s, _| {
+        s.explorer.step(model::explorer::Event::StartCreate { parent: None, kind: model::explorer::Kind::File });
+        true
+    });
+    rt.frame(0.05);
+    rt.frame(0.08);
+    assert!(crate::tests::present(&rt, ui::explorer::NAME_KEY), "New File draws the name field");
+    rt.update_if(|_, tx| {
+        tx.focus(ui::explorer::NAME_KEY, false);
+        true
+    });
+    rt.frame(0.1);
+    rt.frame(0.12);
+    assert!(!name_blur(&mut rt), "focus on the field keeps the input");
+    rt.update(|_, tx| tx.blur());
+    rt.frame(0.14);
+    assert!(name_blur(&mut rt), "focus leaving the field cancels it");
+    assert!(rt.state.explorer.tree.inline.is_none());
+}
+
+#[test]
+fn a_create_stays_on_screen_while_a_search_hides_the_tree() {
+    let mut rt = listed_tree();
+    rt.update_if(|s, _| {
+        s.explorer.step(model::explorer::Event::StartCreate { parent: None, kind: model::explorer::Kind::Folder });
+        s.explorer.query = rune::TextEdit::new("main");
+        let search = &mut s.explorer.tree.search;
+        search.query = "main".into();
+        search.completed = "main".into();
+        search.due = None;
+        true
+    });
+    rt.frame(0.2);
+    assert!(!rt.state.explorer.tree.search.shows_tree(), "the query hides the tree");
+    assert!(rt.find(ui::explorer::NAME_KEY).is_some(), "the name field stays above the results");
+    assert!(rt.state.explorer.tree.inline.is_some());
+}
+
+#[test]
+fn a_live_link_retries_a_failed_root_and_leaves_a_listed_one() {
+    use client::link::Status;
+    use client::ws::Output;
+    let mut s = State::default();
+    s.status = Status::Reconnecting { tries: 1, delay_s: 1.0 };
+    s.explorer.step(model::explorer::Event::Root(Some("/w/alpha".into())));
+    s.explorer.step(model::explorer::Event::Listed { dir: "/w/alpha".into(), result: Err("nope".into()) });
+    s.explorer.effects.clear();
+    s.apply(Output::Status(Status::Live));
+    assert!(matches!(s.explorer.tree.listings.get("/w/alpha"), Some(model::explorer::Listing::Loading)));
+    assert!(s.explorer.effects.iter().any(|e| matches!(e, model::explorer::Effect::List(d) if d == "/w/alpha")));
+    s.explorer.effects.clear();
+    s.explorer.step(model::explorer::Event::Listed { dir: "/w/alpha".into(), result: Ok(vec![]) });
+    s.apply(Output::Status(Status::Live));
+    assert!(s.explorer.effects.is_empty(), "a link that is already live does not list the root again");
+}
+
 #[test]
 fn a_match_in_a_file_that_opens_without_a_text_doc_leaves_no_line_waiting() {
     let mut s = editing(&[]);
     s.editors.reveal_line("/w/alpha/logo.png", 4);
     s.sync_editors();
     assert!(s.editors.lines.is_empty(), "no doc will ever take the line");
+}
+
+const A: &str = "/w/alpha/a.rs";
+const B: &str = "/w/alpha/b.rs";
+
+/// `a.rs` holding unsaved edits, on a host that answers nothing by itself.
+fn editing_on_a_host() -> State {
+    let mut s = editing(&[A]);
+    s.host = Some(crate::host::Host::quiet());
+    s
+}
+
+fn rename_asked(s: &mut State) {
+    s.explorer.effects.push(model::explorer::Effect::Run(Op::Rename { from: A.into(), to: B.into() }));
+    s.run_explorer_effects();
+}
+
+fn rename_sent(s: &State) -> bool {
+    s.editor_host.renames.iter().any(|hold| hold.from == A && hold.sent)
+}
+
+fn rename_answered(s: &mut State, result: Result<serde_json::Value, client::http::HttpError>) {
+    s.explorer_fetched(crate::host::Fetch::ExplorerOp(Op::Rename { from: A.into(), to: B.into() }), result);
+}
+
+fn write_answered(s: &mut State, path: &str, content: &str) {
+    s.editor_fetched(crate::host::Fetch::FileWrite { path: path.into(), content: content.into() }, Ok(serde_json::Value::Null));
+}
+
+#[test]
+fn a_rename_waits_for_the_auto_save_in_flight_and_the_file_keeps_saving_under_its_new_name() {
+    let mut s = editing_on_a_host();
+    s.set_setting("editorAutoSaveDelayMs", serde_json::json!(1000));
+    s.set_setting("editorAutoSave", serde_json::json!(true));
+    s.now = 10.0;
+    s.auto_save_tick(10.0);
+    s.now = 11.0;
+    s.auto_save_tick(11.0);
+    assert_eq!(s.editors.docs.docs[A].saving.as_deref(), Some("xdisk"), "the auto save is on the wire");
+
+    rename_asked(&mut s);
+    assert!(!rename_sent(&s), "the rename waits for the write in flight");
+    s.editors.key(A, &KeyEvent { key: Key::Text("y".into()), mods: Mods::default() });
+    write_answered(&mut s, A, "xdisk");
+    assert!(rename_sent(&s), "the write landed, so the rename goes");
+
+    for now in [13.0, 14.0] {
+        s.now = now;
+        s.auto_save_tick(now);
+    }
+    let doc = &s.editors.docs.docs[A];
+    assert!(doc.saving.is_none() && doc.is_dirty(), "a write asked for during the rename waits for it");
+    assert_eq!(s.editor_host.writes.len(), 1);
+
+    rename_answered(&mut s, Ok(serde_json::Value::Null));
+    let doc = &s.editors.docs.docs[B];
+    let text = doc.editor.text();
+    assert_eq!(doc.saving.as_deref(), Some(text.as_str()), "the held save writes the new path");
+    assert_eq!(s.editor_host.writes.last().map(|w| w.0.as_str()), Some(B));
+    write_answered(&mut s, B, &text);
+    let doc = &s.editors.docs.docs[B];
+    assert!(doc.saving.is_none() && !doc.is_dirty(), "the file keeps saving under its new name");
+    assert!(s.toasts.visible().is_empty(), "both writes were auto saves");
+}
+
+#[test]
+fn a_save_asked_for_during_a_rename_that_fails_writes_the_old_path() {
+    let mut s = editing_on_a_host();
+    rename_asked(&mut s);
+    assert!(rename_sent(&s), "nothing in flight: the rename goes at once");
+    s.editors.save(A);
+    s.run_editor_effects();
+    assert!(s.editor_host.writes.is_empty(), "the save waits for the rename");
+    rename_answered(&mut s, Err(client::http::HttpError::Refused { status: 409, code: "EXISTS".into(), message: "taken".into() }));
+    assert!(s.editor_host.renames.is_empty());
+    assert_eq!(s.editor_host.writes.iter().map(|w| w.0.as_str()).collect::<Vec<_>>(), [A]);
+    write_answered(&mut s, A, "xdisk");
+    assert!(s.toasts.visible().iter().any(|t| t.title == "a.rs saved"));
+}
+
+#[test]
+fn an_overwrite_held_by_a_rename_stays_an_overwrite_when_a_save_follows() {
+    let mut s = editing_on_a_host();
+    rename_asked(&mut s);
+    s.editors.step(Event::Overwrite { path: A.into() });
+    s.run_editor_effects();
+    s.editors.save(A);
+    s.run_editor_effects();
+    assert!(s.editor_host.writes.is_empty(), "both wait for the rename");
+    rename_answered(&mut s, Ok(serde_json::Value::Null));
+    assert_eq!(s.editor_host.writes.iter().map(|w| (w.0.as_str(), w.2.as_deref())).collect::<Vec<_>>(), [(B, None)]);
+}
+
+#[test]
+fn a_save_held_by_a_rename_arms_no_auto_save_and_writes_the_later_edits_with_its_toast() {
+    let mut s = editing_on_a_host();
+    s.set_setting("editorAutoSaveDelayMs", serde_json::json!(1000));
+    s.set_setting("editorAutoSave", serde_json::json!(true));
+    rename_asked(&mut s);
+    s.editors.save(A);
+    s.run_editor_effects();
+    s.editors.key(A, &KeyEvent { key: Key::Text("y".into()), mods: Mods::default() });
+    for now in [10.0, 11.0, 12.0] {
+        s.now = now;
+        s.auto_save_tick(now);
+        assert_eq!(s.next_auto_save(), None, "no auto save timer runs for a held save");
+    }
+    assert!(!s.editor_host.auto.writing.contains(A), "no auto save came due");
+    assert!(s.editor_host.writes.is_empty());
+    rename_answered(&mut s, Ok(serde_json::Value::Null));
+    assert_eq!(s.editor_host.writes, [(B.to_owned(), "xydisk".to_owned(), Some(sha256_hex("disk")))]);
+    write_answered(&mut s, B, "xydisk");
+    assert!(s.toasts.visible().iter().any(|t| t.title == "b.rs saved"));
+}
+
+#[test]
+fn auto_save_picks_a_file_up_again_once_its_held_save_is_released_and_fails() {
+    let mut s = editing_on_a_host();
+    s.set_setting("editorAutoSaveDelayMs", serde_json::json!(1000));
+    s.set_setting("editorAutoSave", serde_json::json!(true));
+    rename_asked(&mut s);
+    s.editors.save(A);
+    s.run_editor_effects();
+    s.editors.key(A, &KeyEvent { key: Key::Text("y".into()), mods: Mods::default() });
+    s.now = 10.0;
+    s.auto_save_tick(10.0);
+    assert_eq!(s.next_auto_save(), None, "held");
+    rename_answered(&mut s, Err(client::http::HttpError::Refused { status: 409, code: "EXISTS".into(), message: "taken".into() }));
+    assert_eq!(s.editor_host.writes.iter().map(|w| (w.0.as_str(), w.1.as_str())).collect::<Vec<_>>(), [(A, "xydisk")]);
+    s.editor_fetched(
+        crate::host::Fetch::FileWrite { path: A.into(), content: "xydisk".into() },
+        Err(client::http::HttpError::Refused { status: 500, code: "WRITE_FAILED".into(), message: "disk full".into() }),
+    );
+    s.now = 11.0;
+    s.auto_save_tick(11.0);
+    assert_eq!(s.next_auto_save(), Some(12.0), "the dirty buffer is auto saved again");
+}
+
+/// A project on screen rooted under a folder another project renames still follows it: the
+/// roots overlap, so its open file moved on disk too.
+#[test]
+fn a_rename_answering_after_its_project_was_left_moves_the_visible_projects_overlapping_files() {
+    let mut s = State::default();
+    s.host = Some(crate::host::Host::quiet());
+    activate_project(&mut s, "project-a", "/p", "/p/src/a.md", true);
+    let rename = Op::Rename { from: "/p/src".into(), to: "/p/lib".into() };
+    s.explorer.effects.push(model::explorer::Effect::Run(rename.clone()));
+    s.run_explorer_effects();
+    assert!(s.editor_host.renames.iter().any(|hold| hold.sent), "project A's rename is on the wire");
+
+    activate_project(&mut s, "project-b", "/p/src", "/p/src/b.md", false);
+    s.sync_editors();
+    s.explorer_fetched(crate::host::Fetch::ExplorerOp(rename), Ok(serde_json::Value::Null));
+
+    let tabs: Vec<String> = model::workspace::leaves(s.workspace.root())
+        .into_iter()
+        .flat_map(|leaf| leaf.tabs.iter())
+        .filter_map(|tab| match tab {
+            model::workspace::Tab::Editor { file_path, .. } => Some(file_path.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tabs, ["/p/lib/b.md"], "project B's tab follows its folder");
+    assert!(s.workspace.files.get("/p/lib/b.md").is_some(), "and its record");
+    assert!(s.workspace.files.get("/p/src/b.md").is_none());
+}
+
+/// One project, rooted at `root`, with `path` open in a tab and its record.
+fn activate_project(s: &mut State, project: &str, root: &str, path: &str, dirty: bool) {
+    let record = serde_json::json!({
+        "_version": 1,
+        "data": {
+            "openFiles": [{
+                "filePath": path,
+                "cursorPosition": { "line": 1, "col": 1 },
+                "scrollTop": 0.0,
+                "viewMode": "code",
+                "isDirty": dirty,
+                "draftContent": if dirty { serde_json::Value::String("unsaved draft".into()) } else { serde_json::Value::Null },
+                "lastModified": 1000.0
+            }],
+            "activeFilePath": serde_json::Value::Null,
+            "expandedDirs": [],
+            "activeTabId": model::workspace::editor_tab_id(path),
+            "paneLayout": { "type": "leaf", "id": "left", "tabs": [{ "type": "editor", "filePath": path }], "activeTabId": model::workspace::editor_tab_id(path) },
+            "activePaneId": "left"
+        }
+    });
+    let hydrated = model::persistence::hydrate(Some(record), Some(root), &[], None, s.workspace.ids(), &mut Vec::new());
+    s.activate_workspace(project, Some(hydrated));
+}
+
+/// The explorer's new root reads its git status, but not while a git write holds the index:
+/// the read goes out once, after the write settles.
+#[test]
+fn a_new_roots_status_read_waits_for_a_git_write_to_settle() {
+    let mut s = crate::git_tests::on_alpha();
+    crate::git_tests::answer_all(&mut s, crate::git_tests::host);
+    s.explorer.step(Tree::Root(None));
+    s.git.mutating = true;
+    let status = |s: &State| s.git.unsent.iter().filter(|(_, r)| r.path == "/git/status").count();
+    s.sync_explorer();
+    assert_eq!(status(&s), 0, "no read during the write");
+    s.git.mutating = false;
+    s.sync_explorer();
+    assert_eq!(status(&s), 1, "the read once the write settles");
+    s.sync_explorer();
+    assert_eq!(status(&s), 1, "and only once");
 }

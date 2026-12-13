@@ -8,11 +8,17 @@ import {
   KeyRound,
   Monitor,
   Network,
+  Plug,
   Sliders,
   Sparkles,
   Terminal,
+  Wifi,
   Zap
 } from '@/components/icons'
+import {
+  REMOTE_ACCESS_COPY,
+  REMOTE_ACCESS_PAGE_ID
+} from '@/components/settings/remote-access/remote-access-copy'
 import type { SettingsCategory } from '@/components/settings/SettingsLayout'
 import { isTauriContext } from '@/lib/tauri-runtime'
 
@@ -98,6 +104,21 @@ const APP_PREF_CATEGORIES: SettingsCategory[] = [
     description:
       'Which desktop apps agents may operate on this machine, virtual cursor settings, and OS permissions.',
     icon: <Monitor size={RAIL_ICON_SIZE} />
+  },
+  {
+    id: REMOTE_ACCESS_PAGE_ID,
+    group: 'App',
+    label: REMOTE_ACCESS_COPY['page.title'],
+    description: REMOTE_ACCESS_COPY['page.description'],
+    icon: <Wifi size={RAIL_ICON_SIZE} />
+  },
+  {
+    id: 'troupe-mcp',
+    group: 'App',
+    label: 'Troupe MCP',
+    description:
+      'Let other AI apps, such as Claude Code, Cursor or ChatGPT, start and watch chats in Troupe. See which AI is connected and what it did.',
+    icon: <Plug size={RAIL_ICON_SIZE} />
   },
   {
     id: 'shortcuts',

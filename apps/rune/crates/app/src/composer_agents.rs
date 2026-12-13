@@ -102,8 +102,18 @@ impl State {
 
     /// A paste with an image becomes an attachment (`handlePaste`, then `addFiles`): inline
     /// when the agent takes images (10 MB at most), else a temp file linked by path on the
-    /// desktop; the web refuses it. Text pastes as usual.
+    /// desktop; the web refuses it. Copied files come first and attach as a drop does
+    /// (`dataTransferFiles`, then `addFiles`). Text pastes as usual.
     pub(crate) fn composer_paste(&mut self, host: &Host, content: &ClipboardContent) -> bool {
+        self.set_focused_composer(Some(host.clone()));
+        let files = content.files();
+        if !files.is_empty() {
+            if !self.composer_locked(host) {
+                log::info!("[composer] pasted {} file(s)", files.len());
+                self.attach_dropped(host, files);
+            }
+            return true;
+        }
         let Some(image) = content.image() else {
             return false;
         };
@@ -116,10 +126,13 @@ impl State {
         true
     }
 
-    /// The launcher's composer while its chat starts (`composerLocked`): nothing writes into
-    /// the draft the launch is sending.
+    /// The launcher's composer while its chat starts (`composerLocked`), or an empty chat's
+    /// while it starts again elsewhere: nothing writes into the draft the launch is sending.
     pub(crate) fn composer_locked(&self, host: &Host) -> bool {
-        matches!(host, Host::Launcher(_)) && self.composer.launching.is_some()
+        match host {
+            Host::Launcher(_) => self.composer.launching.is_some(),
+            Host::Chat(session) => self.restart_pending(session),
+        }
     }
 
     /// The launcher's agent menu: `rememberLastSelectedAgent`, then back to the field. A
@@ -141,6 +154,7 @@ impl State {
         // The agent the launcher shows (the first one before any pick), not only the saved pick.
         let changed = self.shown_agent(host).map(|a| a.id.as_str()) != Some(id);
         self.composer.picked = Some(id.to_owned());
+        self.launcher_selects(host, id);
         if changed && let Host::Launcher(project) = host {
             // The new agent's saved worktree choice replaces the last one's.
             self.reset_launch_workspace(project);
@@ -173,9 +187,22 @@ impl State {
             .collect()
     }
 
-    /// The agent configs (`acp/agents`) as read.
+    /// The agent configs (`acp/agents`) as the host holds them: its read reply or a change it
+    /// pushed. Only that counts as the list's first read.
     pub(crate) fn agents_loaded(&mut self, data: Option<Value>) {
+        let first = !self.composer.agents_read;
         self.composer.agents_read = true;
+        self.agents_edited(data);
+        // `useAcpAgents` selects once the configs load; a later change (a removed agent) keeps
+        // the selection until the next project switch or pick.
+        if first {
+            self.sync_selected_agent();
+        }
+    }
+
+    /// The agent configs as this client changed them (a save shown before the host answers,
+    /// or its rollback): the list only, which may come before the host's first reply.
+    pub(crate) fn agents_edited(&mut self, data: Option<Value>) {
         self.composer.agents = data
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default()
@@ -196,12 +223,20 @@ impl State {
     /// over an agent the user picked while the read was out.
     pub(crate) fn last_agent_loaded(&mut self, data: Option<Value>) {
         self.composer.picked_read = true;
+        // A folderless project's selection was settled when the configs loaded.
+        let folder = self.active_project_has_folder();
         if self.composer.picked.is_some() {
+            if folder {
+                self.sync_selected_agent();
+            }
             return;
         }
         self.composer.picked = data
             .filter(|v| v.get("mode").and_then(Value::as_str) == Some("acp"))
             .and_then(|v| v.get("agentId").and_then(Value::as_str).map(str::to_owned));
+        if folder {
+            self.sync_selected_agent();
+        }
         // A launcher already on screen restores for the agent it now shows.
         if self.composer.picked.is_some()
             && self.workspace.launcher_pane().is_some()
@@ -209,5 +244,55 @@ impl State {
         {
             self.restore_launch_isolation(&project);
         }
+    }
+
+    /// `setSelectedAgentConfigId` (`useAcpAgents`, launcher picks, `rememberNewChatAgent`): the
+    /// agent the launcher starts new chats on, which terminal assist and Generate message use.
+    /// Like `useAcpAgents`, nothing is selected until the saved pick has been read.
+    pub(crate) fn sync_selected_agent(&mut self) {
+        // A project with no folder selects nothing (`useAcpAgents`' empty cwd), without
+        // waiting for the saved pick.
+        if !self.active_project_has_folder() {
+            self.select_agent(None);
+            return;
+        }
+        if !self.composer.picked_read {
+            return;
+        }
+        let selected = self.shown_agent_id(&Host::Launcher(String::new()));
+        self.select_agent(selected);
+    }
+
+    fn active_project_has_folder(&self) -> bool {
+        self.active_project().and_then(|p| p.path.as_deref()).is_some_and(|p| !p.trim().is_empty())
+    }
+
+    /// `setSelectedAgentConfigId`.
+    pub(crate) fn select_agent(&mut self, selected: Option<String>) {
+        if self.chat.acp.selected_agent_config_id != selected {
+            log::info!("[composer] selected agent: {}", selected.as_deref().unwrap_or("none"));
+            self.acp_step(model::acp::Event::SetSelectedAgentConfigId(selected));
+        }
+    }
+
+    /// The launcher's `warm`: a quick chat's launcher selects its pick; a project's does once
+    /// the project has a folder (`useLauncherPlace`). The (host, agent) is remembered so the
+    /// poll selects again only when the shown agent changes, as React's effect deps do.
+    pub(crate) fn launcher_selects(&mut self, host: &Host, id: &str) {
+        let Host::Launcher(project) = host else { return };
+        let warms = project == crate::new_chat::QUICK
+            || self.project_by_id(project).and_then(|p| p.path.as_deref()).is_some_and(|p| !p.trim().is_empty());
+        if warms {
+            self.composer.selector.launcher_selected.insert(host.clone(), id.to_owned());
+            self.select_agent(Some(id.to_owned()));
+        }
+    }
+
+    /// `rememberNewChatAgent`: the launcher starts new chats on this agent, which is selected.
+    pub(crate) fn remember_new_chat_agent(&mut self, id: &str) {
+        self.composer.picked = Some(id.to_owned());
+        self.select_agent(Some(id.to_owned()));
+        let key = "agents/last-selected";
+        self.write(key, serde_json::json!({ "agentId": id, "mode": "acp" }), Pending::Write(key.to_owned()));
     }
 }

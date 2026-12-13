@@ -70,9 +70,26 @@ fn type_text(rt: &mut Runtime<State>, text: &str, t: &mut f64) {
     tick(rt, t);
 }
 
+/// `claude_chat` with a quiet host: until a host is set the field is disabled, and a disabled
+/// field takes no focus.
+fn chat_with_host() -> Runtime<State> {
+    let mut rt = crate::composer_accounts_tests::claude_chat();
+    rt.update_if(|s, _| {
+        if s.host.is_none() {
+            s.host = Some(crate::host::Host::quiet());
+        }
+        true
+    });
+    rt
+}
+
 #[test]
 fn a_docked_chat_composer_rests_on_one_line_and_opens_on_focus() {
-    let mut rt = crate::composer_accounts_tests::claude_chat();
+    let mut rt = chat_with_host();
+    rt.update_if(|s, _| {
+        crate::tests::with_history(s, "chat-1");
+        true
+    });
     let mut t = 10.0;
     tick(&mut rt, &mut t);
     assert!(one_line(&rt), "at rest the field sits on the toolbar's line: {:?}", rows(&rt));
@@ -103,9 +120,52 @@ fn a_docked_chat_composer_rests_on_one_line_and_opens_on_focus() {
 }
 
 #[test]
+fn a_narrow_pane_gives_the_prompt_its_own_row_and_keeps_send_in_the_card() {
+    let mut rt = chat_with_host();
+    rt.update_if(|s, _| {
+        crate::tests::with_history(s, "chat-1");
+        // The chat keeps the leading 30 % of the workspace: a ~285-point pane under React's
+        // 400-point narrow breakpoint, inside a desktop-sized window.
+        let pane = s.workspace.tree().active_pane_id.clone();
+        s.workspace.step(model::workspace::Event::SplitPane(
+            pane,
+            model::workspace::Direction::Horizontal,
+            model::workspace::Tab::Editor { id: "editor-split".into(), file_path: "/w/alpha/a.md".into() },
+            None,
+            Some(model::workspace::SplitOptions { sizes: Some(vec![30.0, 70.0]), focus: Some(false) }),
+        ));
+        true
+    });
+    rt.set_viewport((1280.0, 800.0), 1.0);
+    rt.invalidate();
+    let mut t = 20.0;
+    tick(&mut rt, &mut t);
+    tick(&mut rt, &mut t);
+    let (field, _) = rt.presented(&format!("{KEY}-field")).expect("the prompt");
+    let (fw, fh) = (field[2], field[3]);
+    assert!(fw > 190.0, "the prompt spans the narrow card, not a chip row: width {fw}");
+    assert!(fh < 34.0, "the placeholder stays one line instead of wrapping: height {fh}");
+    let (send, _) = rt.presented(&format!("{KEY}-send")).expect("Send");
+    let (tray, _) = rt.presented(&format!("{KEY}-tray")).expect("the tray");
+    assert!(
+        send[0] + send[2] <= tray[0] + tray[2] + 0.5,
+        "Send stays inside the card: Send right {} vs tray right {}",
+        send[0] + send[2],
+        tray[0] + tray[2]
+    );
+    assert!(field[1] + 10.0 < send[1], "the prompt sits above the toolbar, not on its row");
+}
+
+#[test]
 fn a_send_folds_it_and_a_menu_handing_focus_back_keeps_it_folded() {
-    let mut rt = crate::composer_accounts_tests::claude_chat();
+    let mut rt = chat_with_host();
+    // A chat with history docks its composer; an empty chat's start composer never folds.
+    rt.update_if(|s, _| {
+        crate::tests::with_history(s, "chat-1");
+        true
+    });
     let mut t = 10.0;
+    tick(&mut rt, &mut t);
     let host = Host::Chat("chat-1".into());
     crate::tests::tap(&mut rt, &format!("{KEY}-field"));
     tick(&mut rt, &mut t);
@@ -130,3 +190,4 @@ fn a_send_folds_it_and_a_menu_handing_focus_back_keeps_it_folded() {
     tick(&mut rt, &mut t);
     assert!(one_line(&rt), "a quiet refocus keeps one line");
 }
+

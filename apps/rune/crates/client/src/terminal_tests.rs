@@ -36,7 +36,7 @@ impl Host {
                 }
                 Effect::Send { text, .. } => self.sent.push(serde_json::from_str(&text).unwrap()),
                 Effect::Close { socket } => self.closed.push(socket),
-                Effect::WakeAt(_) => {}
+                Effect::Sign { .. } | Effect::WakeAt(_) => {}
                 Effect::Output(o) => out.push(o),
             }
         }
@@ -150,4 +150,238 @@ fn a_call_handle_already_in_use_is_refused() {
         matches!(&out[..], [Output::Reply { call: 2, result: Err(e) }] if e.code == "DUPLICATE_CALL"),
         "{out:?}"
     );
+}
+
+/// The host side of a relay `/terminal/ws` channel: signs the E2EE hello with
+/// the host key and seals/opens frames like `src-tauri/src/remote/e2ee.rs`.
+mod relay {
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+    use ring::aead::{AES_256_GCM, Aad, LessSafeKey, UnboundKey};
+    use ring::agreement::{
+        ECDH_P256, EphemeralPrivateKey, UnparsedPublicKey as AgreementPublicKey, agree_ephemeral,
+    };
+    use ring::hkdf::{HKDF_SHA256, Salt};
+    use ring::rand::SystemRandom;
+    use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
+    use rune_core::machine::Attempt;
+    use serde_json::{Value, json};
+
+    use crate::device::{DeviceAuth, DeviceCredentialStore, MemoryDeviceStore, generate_device_key};
+    use crate::e2ee::{
+        Aes256KeyLen, DIR_CLIENT_TO_HOST, DIR_HOST_TO_CLIENT, E2EE_VERSION, E2eeClientFrame,
+        E2eeEncryptedFrame, E2eeHelloFrame, decode_p256_spki_raw, e2ee_hello_transcript,
+        encode_p256_spki, make_nonce,
+    };
+    use crate::machine::{Effect, Event, Machine, SocketEvent};
+    use crate::terminal::TerminalClient;
+
+    const HOST: &str = "host-1";
+    const CHANNEL: &str = "chan-term";
+
+    struct RelayHost {
+        pair: EcdsaKeyPair,
+        spki: String,
+        rng: SystemRandom,
+    }
+
+    impl RelayHost {
+        fn new() -> Self {
+            let rng = SystemRandom::new();
+            let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+            let pair =
+                EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+            let spki = encode_p256_spki(pair.public_key().as_ref());
+            Self { pair, spki, rng }
+        }
+
+        fn hello(&self) -> (EphemeralPrivateKey, String) {
+            let eph = EphemeralPrivateKey::generate(&ECDH_P256, &self.rng).unwrap();
+            let eph_spki = encode_p256_spki(eph.compute_public_key().unwrap().as_ref());
+            let sig = self
+                .pair
+                .sign(&self.rng, e2ee_hello_transcript(HOST, CHANNEL, &eph_spki).as_bytes())
+                .unwrap();
+            let hello = serde_json::to_string(&E2eeHelloFrame {
+                kind: "e2ee_hello".into(),
+                version: E2EE_VERSION,
+                host_id: HOST.into(),
+                channel_id: CHANNEL.into(),
+                host_public_spki: self.spki.clone(),
+                ephemeral_spki: eph_spki,
+                signature: B64.encode(sig.as_ref()),
+            })
+            .unwrap();
+            (eph, hello)
+        }
+    }
+
+    struct Keys {
+        recv: LessSafeKey,
+        send: LessSafeKey,
+    }
+
+    fn keys(eph: EphemeralPrivateKey, client_reply: &str) -> Keys {
+        let reply: E2eeClientFrame = serde_json::from_str(client_reply).unwrap();
+        let client_raw = decode_p256_spki_raw(&reply.ephemeral_spki).unwrap();
+        let shared =
+            agree_ephemeral(eph, &AgreementPublicKey::new(&ECDH_P256, &client_raw), |s| s.to_vec()).unwrap();
+        let prk = Salt::new(HKDF_SHA256, CHANNEL.as_bytes()).extract(&shared);
+        let key = |info: &[u8]| {
+            let mut k = [0u8; 32];
+            prk.expand(&[info], Aes256KeyLen).and_then(|okm| okm.fill(&mut k)).unwrap();
+            LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &k).unwrap())
+        };
+        Keys { recv: key(b"troupe-e2ee-c2h-v1"), send: key(b"troupe-e2ee-h2c-v1") }
+    }
+
+    impl Keys {
+        fn seal(&self, seq: u64, plain: &str) -> String {
+            let mut buf = plain.as_bytes().to_vec();
+            self.send
+                .seal_in_place_append_tag(make_nonce(DIR_HOST_TO_CLIENT, seq), Aad::empty(), &mut buf)
+                .unwrap();
+            serde_json::to_string(&E2eeEncryptedFrame { kind: "e2ee_msg".into(), seq, ct: B64.encode(&buf) })
+                .unwrap()
+        }
+
+        fn open(&self, wire: &str) -> Value {
+            let frame: E2eeEncryptedFrame = serde_json::from_str(wire).unwrap();
+            let mut ct = B64.decode(&frame.ct).unwrap();
+            let plain = self
+                .recv
+                .open_in_place(make_nonce(DIR_CLIENT_TO_HOST, frame.seq), Aad::empty(), &mut ct)
+                .unwrap();
+            serde_json::from_slice(plain).unwrap()
+        }
+    }
+
+    fn relay_config(device: DeviceAuth) -> crate::machine::Config {
+        let mut config = crate::reconnect_tests::config();
+        config.base_url = format!("https://connect.example.com/v1/relay/{HOST}");
+        config.token = None;
+        config.device = Some(device);
+        config
+    }
+
+    fn enrolled_device(host_spki: &str) -> DeviceAuth {
+        let store = std::sync::Arc::new(MemoryDeviceStore::default());
+        let mut record = generate_device_key().unwrap();
+        record.host_public_spki = Some(host_spki.to_owned());
+        record.credential = Some("device-credential".into());
+        record.device_id = Some("registry-device".into());
+        store.try_save(HOST, &record).unwrap();
+        DeviceAuth::new(store)
+    }
+
+    fn effects(client: &mut TerminalClient, event: Event<crate::terminal::Command>) -> Vec<Effect<crate::terminal::Output>> {
+        client.step(event, 0.0).into_iter().collect()
+    }
+
+    fn open(client: &mut TerminalClient) -> Attempt {
+        let fx = effects(client, Event::Start);
+        let Some(Effect::Open { socket, url }) = fx.into_iter().find(|e| matches!(e, Effect::Open { .. })) else {
+            panic!("the terminal client did not open a socket");
+        };
+        assert_eq!(url, format!("wss://connect.example.com/v1/relay/{HOST}/terminal/ws"));
+        let fx = effects(client, Event::Socket(SocketEvent::Opened(socket)));
+        assert!(
+            !fx.iter().any(|e| matches!(e, Effect::Send { .. })),
+            "nothing may be sent before the E2EE handshake: {fx:?}"
+        );
+        socket
+    }
+
+    /// #2844 review: `/terminal/ws` over the relay runs the E2EE handshake pinned
+    /// to the host key and authenticates with the device credential, sealed.
+    #[test]
+    fn a_relay_terminal_socket_is_end_to_end_encrypted_and_device_signed() {
+        let host = RelayHost::new();
+        let mut client = TerminalClient::new(relay_config(enrolled_device(&host.spki)));
+        let socket = open(&mut client);
+
+        let (eph, hello) = host.hello();
+        let fx = effects(&mut client, Event::Socket(SocketEvent::Text(socket, hello)));
+        let Some(Effect::Send { text: reply, .. }) = fx.first() else {
+            panic!("expected the e2ee_client reply, got {fx:?}");
+        };
+        assert!(reply.contains("e2ee_client"));
+        assert!(
+            !fx.iter().skip(1).any(|e| matches!(e, Effect::Send { .. })),
+            "no plaintext authenticate before the challenge: {fx:?}"
+        );
+        let keys = keys(eph, reply);
+
+        let challenge = json!({
+            "type": "authChallenge",
+            "payload": {
+                "version": 2,
+                "hostId": HOST,
+                "publicSpki": host.spki,
+                "nonce": "nonce-1",
+                "expiresAt": u64::MAX,
+                "carrier": "terminal/ws",
+            }
+        });
+        let fx = effects(
+            &mut client,
+            Event::Socket(SocketEvent::Text(socket, keys.seal(0, &challenge.to_string()))),
+        );
+        let sends: Vec<&String> = fx
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Send { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sends.len(), 1, "{fx:?}");
+        assert!(!sends[0].contains("device-credential"), "the credential left in plaintext");
+        let auth = keys.open(sends[0]);
+        assert_eq!(auth["type"], "authenticate");
+        assert_eq!(auth["payload"]["credential"], "device-credential");
+        assert_eq!(auth["payload"]["version"], 2);
+        assert!(auth["payload"].get("token").is_none());
+    }
+
+    /// The terminal never redeems a pairing code: an unenrolled device closes the
+    /// relay socket at the hello and retries once `/ws` has enrolled it.
+    #[test]
+    fn an_unenrolled_device_sends_nothing_on_a_relay_terminal_socket() {
+        let host = RelayHost::new();
+        let device = DeviceAuth::new(std::sync::Arc::new(MemoryDeviceStore::default()));
+        let mut client = TerminalClient::new(relay_config(device));
+        let socket = open(&mut client);
+        let (_, hello) = host.hello();
+        let fx = effects(&mut client, Event::Socket(SocketEvent::Text(socket, hello)));
+        assert!(fx.iter().any(|e| matches!(e, Effect::Close { socket: s } if *s == socket)));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Send { .. })), "{fx:?}");
+    }
+
+    /// A hello signed by another key is refused.
+    #[test]
+    fn a_relay_hello_from_another_key_is_refused() {
+        let host = RelayHost::new();
+        let impostor = RelayHost::new();
+        let mut client = TerminalClient::new(relay_config(enrolled_device(&host.spki)));
+        let socket = open(&mut client);
+        let (_, hello) = impostor.hello();
+        let fx = effects(&mut client, Event::Socket(SocketEvent::Text(socket, hello)));
+        assert!(fx.iter().any(|e| matches!(e, Effect::Close { .. })));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Send { .. })), "{fx:?}");
+    }
+
+    /// #2844 review: a late signature for an earlier attempt must not consume
+    /// the current attempt's pending payload; the matching one consumes it once.
+    #[test]
+    fn a_stale_signature_leaves_the_current_attempts_payload() {
+        let host = RelayHost::new();
+        let mut client = TerminalClient::new(relay_config(enrolled_device(&host.spki)));
+        let socket = open(&mut client);
+        client.seed_pending_signature_for_test(socket, json!({ "signature": "pending" }));
+        let stale = Attempt(socket.0.wrapping_add(1000));
+        effects(&mut client, Event::Socket(SocketEvent::Signed { socket: stale, signature: Some("sig".into()) }));
+        assert_eq!(client.pending_signature_for_test(), Some(socket));
+        effects(&mut client, Event::Socket(SocketEvent::Signed { socket, signature: Some("sig".into()) }));
+        assert_eq!(client.pending_signature_for_test(), None);
+    }
 }

@@ -70,6 +70,11 @@ pub struct Wizard {
     pub submitting: bool,
     pub advanced: bool,
     pub applied: Option<Applied>,
+    /// The answers passed the dry run and the last card, "Open Troupe from your phone", shows
+    /// (#2840 D15); it decides remote writes in place of the old switch.
+    pub phone_card: bool,
+    /// The card's Set up: the new origin opens "Set up remote access" (`#setup=remote-access`).
+    pub open_remote_setup: bool,
     pub slow: bool,
     /// When the restart handoff polls next, and when it began.
     poll_at: Option<f64>,
@@ -85,6 +90,10 @@ pub struct FirstRun {
     pub submitting: bool,
     pub wizard: Wizard,
     pub writes: Writes,
+    pub remote_policy: Option<String>,
+    /// `/health` says this is a standalone troupe-server. The About card and
+    /// the web tool strip both use it to offer pairing.
+    pub standalone_server: bool,
     /// The onboarding decision once it stopped being pending (`useOnboardingGate`'s latch).
     pub latched: Option<Decision>,
     pub step: usize,
@@ -93,22 +102,30 @@ pub struct FirstRun {
     pub agent: Option<String>,
     /// The project the project step picked: one created from its new project modal.
     pub project: Option<String>,
+    /// The agents step's catalog read, toggle and row runs.
+    pub agents_step: crate::first_run_agents::AgentsStep,
     /// The projects there were when the step opened the modal; a new one becomes the pick.
     known_projects: Option<Vec<String>>,
     probes: u32,
     retry_at: Option<f64>,
     /// This boot's one-time setup token (`?setup=`), for `/setup/*` only.
     setup_token: Option<String>,
-    /// The URL hash the route last followed.
-    hash: Option<String>,
     /// A submitted token waiting for its check.
     pending_token: Option<String>,
     pub(crate) config: Option<Config>,
+    /// When the token screen next re-reads the Troupe Connect fleet (`first_run_fleet`).
+    pub(crate) token_fleet_refresh_at: Option<f64>,
+    /// The config the startup link was opened with, so a policy retry does not replace it.
+    pub(crate) connected_config: Option<Config>,
+    /// Startup timed out and opened the shell; later health replies are recovery probes.
+    recovering: bool,
     waker: Option<Waker>,
     inbox: Inbox,
     /// Every request sent, for the tests.
     #[cfg(test)]
     pub(crate) sent: Vec<(Ask, HttpRequest)>,
+    #[cfg(test)]
+    pub(crate) connect_attempts: usize,
 }
 
 type Reply = (Ask, Result<Value, HttpError>);
@@ -132,21 +149,21 @@ fn number_text(value: Option<f64>) -> String {
 impl State {
     /// The web entry's boot: probe `/health` before the link starts.
     pub(crate) fn first_run_start(&mut self, mut config: Config, wake: Waker) {
-        let page = page::read();
-        if let Some(token) = page.landing_token {
+        // The router took a `#token=` landing off the URL at launch.
+        if let Some(token) = self.chat_route.landing_token.take() {
             log::info!("[first-run] took the access token from the landing link");
+            page::save_token(&token);
             config.token = Some(token);
         }
-        if page.cleared_hash {
-            self.route = crate::Route::from_hash(&page.hash);
-        }
         let f = &mut self.first_run;
-        f.setup_token = page.setup_token;
+        f.setup_token = page::setup_token();
         f.config = Some(config);
-        page::wake_on_hashchange(wake.clone());
         f.waker = Some(wake);
         f.gate = Gate::Checking;
         f.auth = AuthGate::Checking;
+        f.probes = 0;
+        f.retry_at = None;
+        f.recovering = false;
         self.first_run_send(Ask::Health, HttpRequest::get("/health"));
     }
 
@@ -163,6 +180,7 @@ impl State {
             client_instance_id: String::new(),
             seed: 0,
             host_local: None,
+            device: None,
         });
         config.token = token;
         if let Ask::Restarted = ask {
@@ -171,6 +189,11 @@ impl State {
         #[cfg(test)]
         self.first_run.sent.push((ask.clone(), request.clone()));
         page::send(self.first_run.inbox.clone(), self.first_run.waker.clone(), config, ask, request);
+    }
+
+    /// Ask `/health` again. The tool-strip QR uses this while remote policy is still unknown.
+    pub(crate) fn request_health(&mut self) {
+        self.first_run_send(Ask::Health, HttpRequest::get("/health"));
     }
 
     /// Runs the replies that came back and the timers that fell due; the next wake.
@@ -195,51 +218,45 @@ impl State {
             let origin = setup::restart_origin(&applied.host, applied.port, &page::host());
             self.first_run_send(Ask::Restarted, HttpRequest::get(&origin));
         }
-        // A live link the host refused for its token: the token screen comes back (#907).
+        // A live link the host refused for its token or a dead pairing/device credential:
+        // the token screen comes back (#907, #2381).
         if self.first_run.gate != Gate::Off
             && matches!(self.first_run.auth, AuthGate::Ok | AuthGate::NetworkError)
-            && matches!(&self.status, client::link::Status::Halted { code, .. } if code.eq_ignore_ascii_case("unauthorized"))
+            && matches!(
+                &self.status,
+                client::link::Status::Halted { code, .. }
+                    if code.eq_ignore_ascii_case("unauthorized")
+                        || code == "AUTH_INVALID_SECRET"
+                        || code == "DEVICE_AUTH_UNAVAILABLE"
+                        || code == "HOST_KEY_CHANGED"
+                        || matches!(
+                            client::device::device_refusal_kind(code),
+                            Some(
+                                client::device::RefusalKind::RePair
+                                    | client::device::RefusalKind::Revoked
+                            )
+                        )
+            )
         {
-            log::warn!("[first-run] the server refused this client's token; showing the token screen");
+            log::warn!("[first-run] the server refused this client's credentials; showing the token screen");
             self.first_run.auth = AuthGate::Unauthorized;
         }
         self.onboarding_latch();
         self.onboarding_pick_created();
-        self.follow_hash();
         [self.first_run.retry_at, self.first_run.wizard.poll_at].into_iter().flatten().reduce(f64::min)
     }
 
-    /// The web client's hash router, both ways (see [`hash_step`]).
-    fn follow_hash(&mut self) {
-        if self.first_run.gate == Gate::Off {
-            return;
+    /// A `#token=` the URL landed on mid-session (the router took it off the URL): keep it,
+    /// and check it if the token screen is up.
+    pub(crate) fn first_run_url_token(&mut self, token: String) {
+        log::info!("[first-run] took an access token from the URL");
+        page::save_token(&token);
+        if let Some(config) = self.first_run.config.as_mut() {
+            config.token = Some(token.clone());
         }
-        let settled = self.overlays.depth() == 0 && !page::on_overlay_entry();
-        let route_hash = route_hash(&self.route);
-        match hash_step(&mut self.first_run.hash, &page::hash(), settled, &route_hash) {
-            HashStep::Stay => {}
-            HashStep::Follow(hash) => {
-                let route = crate::Route::from_hash(&hash);
-                log::info!("[app] the hash moved the route to {route:?}");
-                if route == crate::Route::Snapshots {
-                    self.open_snapshots();
-                } else {
-                    self.route = route;
-                }
-            }
-            HashStep::Write => page::set_hash(&route_hash),
-            HashStep::Token(token) => {
-                log::info!("[first-run] took an access token from the URL");
-                page::save_token(&token);
-                page::set_hash(&route_hash);
-                if let Some(config) = self.first_run.config.as_mut() {
-                    config.token = Some(token.clone());
-                }
-                if self.first_run.auth == AuthGate::Unauthorized {
-                    self.first_run.token = TextEdit::new(&token);
-                    self.submit_token();
-                }
-            }
+        if self.first_run.auth == AuthGate::Unauthorized {
+            self.first_run.token = TextEdit::new(&token);
+            self.submit_token();
         }
     }
 
@@ -256,6 +273,7 @@ impl State {
                 {
                     self.first_run.wizard.poll_at = None;
                     let url = setup::restart_landing_url(&applied.host, applied.port, applied.token.as_deref(), &page::host(), &page::path());
+                    let url = crate::remote_access_setup::landing_url(url, self.first_run.wizard.open_remote_setup);
                     log::info!("[first-run] the server is back on {}:{}; going there", applied.host, applied.port);
                     page::go(&url);
                 }
@@ -265,27 +283,68 @@ impl State {
 
     fn set_write_admission(&mut self, writes: Writes) {
         self.first_run.writes = writes;
-        if writes != Writes::Admitted {
-            self.about.clear_connect_link();
+        self.refresh_connect_link();
+        self.device_trust_reconcile();
+    }
+
+    /// React's resolved-policy coercion: unresolved and unrestricted answers stay as entered;
+    /// any other confirmed policy disables remote writes, and off also binds loopback.
+    pub(crate) fn coerce_remote_policy_answers(&mut self) {
+        let policy = self.first_run.remote_policy.as_deref();
+        if matches!(policy, None | Some("unresolved" | "unrestricted")) {
+            return;
+        }
+        if let Some(answers) = self.first_run.wizard.answers.as_mut() {
+            if policy == Some("off") {
+                answers.set_host(setup::LOOPBACK);
+            }
+            answers.allow_remote_writes = false;
         }
     }
 
     fn health_replied(&mut self, result: Result<Value, HttpError>) {
         match result {
             Ok(body) => {
+                if body["status"] == json!("ok") {
+                    self.first_run.remote_policy = match body.get("remotePolicy").and_then(Value::as_str) {
+                        Some("off") => Some("off".into()),
+                        Some("view-only") => Some("view-only".into()),
+                        Some("unrestricted") | None => Some("unrestricted".into()),
+                        Some(_) => Some("unresolved".into()),
+                    };
+                } else {
+                    self.first_run.remote_policy = None;
+                }
+                self.first_run.standalone_server =
+                    body["status"] == json!("ok") && body["standaloneServer"] == json!(true);
+                self.coerce_remote_policy_answers();
+                // `set_write_admission` reconciles device trust once both inputs are in.
                 let writes = if body["status"] == json!("ok") && body["allowRemoteWrites"] == json!(true) {
                     Writes::Admitted
                 } else {
                     Writes::Refused
                 };
                 self.set_write_admission(writes);
-                if body["setupRequired"] == json!(true) {
-                    log::info!("[first-run] /health reports setupRequired; showing the server setup wizard");
-                    self.first_run.gate = Gate::Setup;
-                    self.load_wizard();
-                } else {
-                    self.first_run.gate = Gate::Ok;
-                    self.first_run_send(Ask::Projects { submitted: false }, HttpRequest::get("/projects"));
+                if !self.first_run.recovering {
+                    if body["setupRequired"] == json!(true) {
+                        log::info!("[first-run] /health reports setupRequired; showing the server setup wizard");
+                        self.first_run.gate = Gate::Setup;
+                        self.load_wizard();
+                    } else {
+                        self.first_run.gate = Gate::Ok;
+                        let has_device_auth = self
+                            .first_run
+                            .config
+                            .as_ref()
+                            .and_then(|c| c.device.as_ref())
+                            .is_some_and(|d| d.has_pairing() || d.has_stored_credential());
+                        if has_device_auth {
+                            self.first_run.auth = AuthGate::Ok;
+                            self.first_run_connect();
+                        } else {
+                            self.first_run_send(Ask::Projects { submitted: false }, HttpRequest::get("/projects"));
+                        }
+                    }
                 }
             }
             Err(e) => {
@@ -293,7 +352,12 @@ impl State {
                 let probes = self.first_run.probes;
                 if probes >= MAX_PROBES {
                     log::warn!("[first-run] /health failed {} times; opening the app ({e})", probes);
+                    self.first_run.retry_at = Some(self.now + 30.0);
+                    if probes > MAX_PROBES {
+                        return;
+                    }
                     self.first_run.gate = Gate::Ok;
+                    self.first_run.recovering = true;
                     self.set_write_admission(Writes::TimedOut);
                     self.first_run_send(Ask::Projects { submitted: false }, HttpRequest::get("/projects"));
                 } else {
@@ -335,23 +399,47 @@ impl State {
         }
         f.auth = verdict;
         match verdict {
-            AuthGate::Unauthorized => log::info!("[first-run] the server refused the boot probe; showing the token screen"),
+            AuthGate::Unauthorized => {
+                log::info!("[first-run] the server refused the boot probe; showing the token screen");
+                self.first_run_token_gate_fleet();
+            }
             _ => {
                 if verdict == AuthGate::NetworkError {
                     log::info!("[first-run] the boot probe failed; connecting anyway");
+                    self.host_switcher.offline_reconnecting = false;
                 }
                 self.first_run_connect();
             }
         }
     }
 
+    /// Whether the startup link for this exact config is already live or trying to connect.
+    fn first_run_link_active(&self, config: &Config) -> bool {
+        self.first_run.connected_config.as_ref() == Some(config)
+            && self.host.is_some()
+            && matches!(
+                self.status,
+                client::link::Status::Connecting | client::link::Status::Live | client::link::Status::Reconnecting { .. }
+            )
+    }
+
     /// Starts the link with the token the gates settled on.
-    fn first_run_connect(&mut self) {
+    pub(crate) fn first_run_connect(&mut self) {
         let (Some(config), Some(wake)) = (self.first_run.config.clone(), self.first_run.waker.clone()) else {
             return;
         };
+        if self.first_run_link_active(&config) {
+            log::info!("[first-run] the startup link is already connecting; keeping it");
+            return;
+        }
+        self.first_run.connected_config = Some(config.clone());
+        #[cfg(test)]
+        {
+            self.first_run.connect_attempts += 1;
+        }
         self.terms.host = Some(crate::term_host::TermHost::connect(config.clone(), wake.clone()));
-        self.connect(crate::Host::connect(config, wake));
+        let race = self.route_race_config(&config);
+        self.connect(crate::Host::connect_with_race(config, wake, race));
     }
 
     /// The token form's Continue (`handleSubmit`). The token is kept as the `#token=` link keeps
@@ -382,7 +470,6 @@ impl State {
     }
 
     fn status_replied(&mut self, result: Result<Value, HttpError>) {
-        let w = &mut self.first_run.wizard;
         let parsed = result.ok().and_then(|data| {
             let answers = serde_json::from_value::<Answers>(data["defaults"].clone()).ok()?;
             Some((answers, data["configError"].as_str().map(str::to_owned)))
@@ -390,16 +477,20 @@ impl State {
         match parsed {
             Some((answers, config_error)) => {
                 let answers = answers.normalized();
-                w.port = TextEdit::new(&number_text(answers.port));
-                w.sessions_dir = TextEdit::new(&answers.sessions_dir);
-                w.projects_file = TextEdit::new(&answers.projects_file);
-                w.interval = TextEdit::new(&number_text(answers.update_interval_secs));
-                w.config_error = config_error;
-                w.answers = Some(answers);
+                {
+                    let w = &mut self.first_run.wizard;
+                    w.port = TextEdit::new(&number_text(answers.port));
+                    w.sessions_dir = TextEdit::new(&answers.sessions_dir);
+                    w.projects_file = TextEdit::new(&answers.projects_file);
+                    w.interval = TextEdit::new(&number_text(answers.update_interval_secs));
+                    w.config_error = config_error;
+                    w.answers = Some(answers);
+                }
+                self.coerce_remote_policy_answers();
             }
             None => {
                 log::warn!("[first-run] setup answer load failed");
-                w.load_error = true;
+                self.first_run.wizard.load_error = true;
             }
         }
     }
@@ -423,6 +514,7 @@ impl State {
     }
 
     pub(crate) fn wizard_set_host(&mut self, value: &str) {
+        if !self.remote_controls_allowed() { return; }
         if let Some(a) = self.first_run.wizard.answers.as_mut() {
             a.set_host(value);
         }
@@ -437,19 +529,14 @@ impl State {
         self.wizard_edited("updateChannel");
     }
 
-    pub(crate) fn wizard_toggle_remote(&mut self) {
-        if let Some(a) = self.first_run.wizard.answers.as_mut() {
-            a.allow_remote_writes = !a.allow_remote_writes;
-        }
-        self.wizard_edited("allowRemoteWrites");
-    }
-
-    /// Start Troupe (`handleSubmit`): the port check here, then the server's dry run.
+    /// Start Troupe (`handleSubmit`): the port check here, then the server's dry run. First run
+    /// decides writes on its last card; until then devices view only.
     pub(crate) fn submit_wizard(&mut self) {
         if self.first_run.wizard.submitting {
             return;
         }
-        let Some(answers) = self.wizard_answers() else { return };
+        let Some(mut answers) = self.wizard_answers() else { return };
+        answers.allow_remote_writes = false;
         let w = &mut self.first_run.wizard;
         w.form_error = None;
         if let Some(error) = answers.port_error() {
@@ -473,10 +560,30 @@ impl State {
                 w.errors = field_error(&verdict["fieldErrors"]);
             }
             Ok(_) => {
-                let body = self.wizard_answers().map(|a| a.to_request());
-                self.first_run_send(Ask::Apply, HttpRequest { method: Method::Post, path: "/setup/apply".into(), body, command_id: None });
+                // First run ends on "Open Troupe from your phone" unless the administrator
+                // turned remote access off.
+                if self.first_run.remote_policy.as_deref() != Some("off") {
+                    w.submitting = false;
+                    w.phone_card = true;
+                    log::info!("[first-run] the answers passed the dry run; showing Open Troupe from your phone");
+                    return;
+                }
+                self.first_run_apply(false);
             }
         }
+    }
+
+    /// Apply the answers (`applyAnswers`). `writes` is the last card's Set up; CLI parity keeps
+    /// remote writes off on a loopback bind and under a policy that refuses them.
+    pub(crate) fn first_run_apply(&mut self, writes: bool) {
+        let Some(mut answers) = self.wizard_answers() else { return };
+        // A confirmed policy other than unrestricted locks writes off (`submittable`).
+        let locked = !matches!(self.first_run.remote_policy.as_deref(), None | Some("unresolved" | "unrestricted"));
+        answers.allow_remote_writes = writes && answers.host == setup::ALL && !locked;
+        self.first_run.wizard.submitting = true;
+        self.first_run.wizard.form_error = None;
+        let body = Some(answers.to_request());
+        self.first_run_send(Ask::Apply, HttpRequest { method: Method::Post, path: "/setup/apply".into(), body, command_id: None });
     }
 
     pub(crate) fn apply_replied(&mut self, result: Result<Value, HttpError>) {
@@ -496,8 +603,13 @@ impl State {
                     }
                 };
                 w.form_error = Some(if message.is_empty() { "The server rejected these settings. Try again.".into() } else { message });
+                // A refused apply goes back to the form with its errors.
+                w.phone_card = false;
             }
-            Ok(reply) if reply["ok"] == json!(false) => w.errors = field_error(&reply["fieldErrors"]),
+            Ok(reply) if reply["ok"] == json!(false) => {
+                w.errors = field_error(&reply["fieldErrors"]);
+                w.phone_card = false;
+            }
             Ok(reply) => {
                 let applied = Applied {
                     host: reply["host"].as_str().unwrap_or(setup::LOOPBACK).to_owned(),
@@ -553,6 +665,9 @@ impl State {
     pub(crate) fn onboarding_step(&mut self, step: usize) {
         self.first_run.step = step.min(setup::STEPS.len() - 1);
         log::info!("[onboarding] Step {} ({})", self.first_run.step + 1, setup::STEPS[self.first_run.step]);
+        if self.first_run.step == 1 {
+            self.onboarding_agents_opened();
+        }
     }
 
     /// The project step's two choices open the new project modal over onboarding.
@@ -577,6 +692,16 @@ impl State {
             return;
         }
         self.first_run.landing = true;
+        if self.onboarding_land_agent() {
+            // `landOnboarding` awaits the pick's save before it leaves; Skip and Continue stay off.
+            self.first_run.agents_step.land_after_save = Some(project_id);
+            return;
+        }
+        self.complete_onboarding(project_id);
+    }
+
+    /// Records completion, leaves onboarding and opens the landing.
+    pub(crate) fn complete_onboarding(&mut self, project_id: Option<String>) {
         self.set_setting("onboardingCompletedAt", json!(model::snapshots::iso(crate::editor_host::epoch_ms())));
         self.first_run.latched = Some(Decision::Skip);
         let landing = setup::landing(self.first_run.agent.as_deref(), project_id.as_deref());
@@ -591,73 +716,6 @@ impl State {
     }
 }
 
-/// What the hash router does this frame.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum HashStep {
-    Stay,
-    /// The user moved the hash: the route follows it.
-    Follow(String),
-    /// The app moved the route: the hash follows it.
-    Write,
-    /// A `#token=` landing mid-session: keep the token, take it off the URL.
-    Token(String),
-}
-
-/// The hash a route shows (`#/`, `#/snapshots`, the path a 404 named).
-pub fn route_hash(route: &crate::Route) -> String {
-    match route {
-        crate::Route::Workspace => "#/".to_owned(),
-        crate::Route::Snapshots => "#/snapshots".to_owned(),
-        crate::Route::NotFound(path) => format!("#{path}"),
-    }
-}
-
-/// One frame of the hash router. Only a settled page is read: no overlay open and the
-/// current history entry not one an overlay pushed. While an overlay closes, its back step
-/// lands on an older entry whose hash is stale; following that would undo a route the app
-/// just changed. `seen` is the hash the router last left the page at.
-pub fn hash_step(seen: &mut Option<String>, hash: &str, settled: bool, route_hash: &str) -> HashStep {
-    if !settled {
-        return HashStep::Stay;
-    }
-    if let Some(token) = hash.strip_prefix("#token=").filter(|t| !t.is_empty()) {
-        *seen = Some(route_hash.to_owned());
-        return HashStep::Token(decode(token));
-    }
-    let moved = seen.as_deref().is_some_and(|s| s != hash) && !hash.is_empty();
-    let first = seen.is_none();
-    *seen = Some(hash.to_owned());
-    if moved && !first {
-        return HashStep::Follow(hash.to_owned());
-    }
-    if crate::Route::from_hash(hash) != crate::Route::from_hash(route_hash) {
-        *seen = Some(route_hash.to_owned());
-        return HashStep::Write;
-    }
-    HashStep::Stay
-}
-
-/// `decodeURIComponent` for a token, leaving a malformed escape as it is.
-fn decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let hex = |b: u8| char::from(b).to_digit(16);
-        match (bytes[i], bytes.get(i + 1).and_then(|b| hex(*b)), bytes.get(i + 2).and_then(|b| hex(*b))) {
-            (b'%', Some(h), Some(l)) => {
-                out.push((h * 16 + l) as u8);
-                i += 3;
-            }
-            (b, ..) => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8(out).unwrap_or_else(|_| text.to_owned())
-}
-
 /// The page the web client runs in: its URL, its storage and its navigation.
 #[cfg(target_arch = "wasm32")]
 mod page {
@@ -665,43 +723,19 @@ mod page {
 
     const TOKEN_KEY: &str = "termul.webAuthToken";
 
-    pub struct Read {
-        pub setup_token: Option<String>,
-        pub landing_token: Option<String>,
-        pub hash: String,
-        pub cleared_hash: bool,
-    }
-
     fn window() -> Option<web_sys::Window> {
         web_sys::window()
     }
 
-    /// `?setup=` and a `#token=` landing; the token is moved into storage and off the URL.
-    pub fn read() -> Read {
-        let Some(location) = window().map(|w| w.location()) else {
-            return Read { setup_token: None, landing_token: None, hash: String::new(), cleared_hash: false };
-        };
-        let search = location.search().unwrap_or_default();
-        let setup_token = search
+    /// This boot's `?setup=` token. A `#token=` landing is the router's (`chat_route.rs`).
+    pub fn setup_token() -> Option<String> {
+        let search = window()?.location().search().unwrap_or_default();
+        search
             .trim_start_matches('?')
             .split('&')
             .find_map(|pair| pair.strip_prefix("setup="))
             .map(|v| js_sys::decode_uri_component(v).ok().and_then(|s| s.as_string()).unwrap_or_else(|| v.to_owned()))
-            .filter(|v| !v.is_empty());
-        let hash = location.hash().unwrap_or_default();
-        let landing_token = hash
-            .strip_prefix("#token=")
-            .map(|v| js_sys::decode_uri_component(v).ok().and_then(|s| s.as_string()).unwrap_or_else(|| v.to_owned()))
-            .filter(|v| !v.is_empty());
-        if let Some(token) = &landing_token {
-            save_token(token);
-            if let Some(history) = window().and_then(|w| w.history().ok()) {
-                let path = location.pathname().unwrap_or_else(|_| "/".into());
-                let _ = history.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&format!("{path}{search}")));
-            }
-        }
-        let cleared = landing_token.is_some();
-        Read { setup_token, landing_token, hash: if cleared { String::new() } else { hash }, cleared_hash: cleared }
+            .filter(|v| !v.is_empty())
     }
 
     pub fn save_token(token: &str) {
@@ -713,38 +747,6 @@ mod page {
 
     pub fn host() -> String {
         window().and_then(|w| w.location().hostname().ok()).unwrap_or_default()
-    }
-
-    pub fn hash() -> String {
-        window().and_then(|w| w.location().hash().ok()).unwrap_or_default()
-    }
-
-    /// Whether the current history entry is one the overlay history pushed. The count is the
-    /// session's own, not the entry's state: a reload keeps the entries of overlays that are
-    /// gone, and reading their state would never settle the hash router again.
-    pub fn on_overlay_entry() -> bool {
-        ui::overlay::history::on_sentinel_entry()
-    }
-
-    /// A hash the user changes wakes the app, so the route follows it without other input.
-    pub fn wake_on_hashchange(wake: Waker) {
-        use wasm_bindgen::JsCast;
-        let Some(w) = window() else { return };
-        let on_change = wasm_bindgen::closure::Closure::<dyn Fn()>::new(move || wake());
-        if w.add_event_listener_with_callback("hashchange", on_change.as_ref().unchecked_ref()).is_err() {
-            log::warn!("[app] no hashchange listener; the route follows the hash on the next input");
-        }
-        on_change.forget();
-    }
-
-    /// Replaces the current entry's hash: the overlay history owns the entries.
-    pub fn set_hash(hash: &str) {
-        let Some(w) = window() else { return };
-        let path = w.location().pathname().unwrap_or_else(|_| "/".into());
-        let search = w.location().search().unwrap_or_default();
-        if let Ok(history) = w.history() {
-            let _ = history.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&format!("{path}{search}{hash}")));
-        }
     }
 
     pub fn path() -> String {
@@ -797,15 +799,8 @@ mod page {
 mod page {
     use super::{Ask, Config, HttpRequest, Inbox, Reply, Waker};
 
-    pub struct Read {
-        pub setup_token: Option<String>,
-        pub landing_token: Option<String>,
-        pub hash: String,
-        pub cleared_hash: bool,
-    }
-
-    pub fn read() -> Read {
-        Read { setup_token: None, landing_token: None, hash: String::new(), cleared_hash: false }
+    pub fn setup_token() -> Option<String> {
+        None
     }
 
     pub fn save_token(_: &str) {}
@@ -813,18 +808,6 @@ mod page {
     pub fn host() -> String {
         String::new()
     }
-
-    pub fn hash() -> String {
-        String::new()
-    }
-
-    pub fn on_overlay_entry() -> bool {
-        false
-    }
-
-    pub fn wake_on_hashchange(_: Waker) {}
-
-    pub fn set_hash(_: &str) {}
 
     pub fn path() -> String {
         "/".into()

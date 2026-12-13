@@ -82,6 +82,126 @@ fn a_refused_change_toasts_and_reads_the_host_again() {
 }
 
 #[test]
+fn a_profiles_model_chip_shows_its_thinking_level_and_saves_a_new_one() {
+    let mut rt = opened();
+    edit(&mut rt, |s| {
+        let mut view = view();
+        view["profiles"][0]["model"] = json!("opus");
+        s.subagents_ui.host = Some(view);
+        s.chat.acp.agent_options_cache.insert(
+            "claude-acp".into(),
+            json!({
+                "models": { "currentModelId": "opus", "availableModels": [
+                    { "modelId": "opus", "name": "Opus 5.5" },
+                    { "modelId": "sonnet", "name": "Sonnet" }
+                ] },
+                "configOptions": [
+                    { "id": "thought_level", "name": "Thinking", "category": "thought_level", "type": "select", "currentValue": "medium",
+                      "options": [ { "value": "low", "name": "Low" }, { "value": "medium", "name": "Medium" }, { "value": "high", "name": "High" } ] }
+                ]
+            }),
+        );
+    });
+    let chip = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("model-chip"))
+        .expect("the model chip");
+    assert_eq!(chip.label.as_deref(), Some("Model for claude: Opus 5.5. Medium"));
+    let words: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(words.iter().any(|w| w == "Opus 5.5"), "the model is its own span: {words:?}");
+    assert!(words.iter().any(|w| w == "Medium"), "and the effort its own, with no dot: {words:?}");
+    assert!(!words.iter().any(|w| w == "Opus 5.5 · Medium"), "no dot between them: {words:?}");
+
+    // The menu's Thinking track picks a level, as React's Effort track does.
+    edit(&mut rt, |s| s.subagents_model_menu("claude", true));
+    tap(&mut rt, "subagent-option-claude-thought_level-high");
+    let set = calls(&rt, WsRequestType::SubagentSettingsSet).pop().expect("the pick saves");
+    assert_eq!(set.1["upsertProfiles"][0]["profile"]["configOptions"], json!({ "thought_level": "high" }));
+    assert_eq!(set.1["upsertProfiles"][0]["profile"]["model"], json!("opus"), "the model stays");
+}
+
+/// React's `ProfileRow` hands the agent's whole option list to the composer picker
+/// (`genericOptions={[...picker.modelConfig, ...picker.genericOptions]}`), so a profile can set
+/// Context and the agent's other session options, not only Thinking and Fast mode.
+#[test]
+fn a_profiles_menu_offers_the_agents_other_options_and_saves_them() {
+    let mut rt = opened();
+    edit(&mut rt, |s| {
+        s.chat.acp.agent_options_cache.insert(
+            "claude-acp".into(),
+            json!({
+                "configOptions": [
+                    { "id": "context", "name": "Context", "category": "model_config", "type": "select", "currentValue": "200k",
+                      "options": [ { "value": "200k", "name": "200K" }, { "value": "1m", "name": "1M" } ] },
+                    { "id": "web_search", "name": "Web search", "category": "other", "type": "boolean", "currentValue": false }
+                ]
+            }),
+        );
+        s.subagents_model_menu("claude", true);
+    });
+    assert!(present(&rt, "subagent-option-claude-context"), "the Context track shows, as React's footer row does");
+    assert!(
+        rt.elements().iter().any(|e| e.label.as_deref() == Some("Web search")),
+        "an on/off option is a switch row"
+    );
+    tap(&mut rt, "subagent-option-claude-context-1m");
+    let set = calls(&rt, WsRequestType::SubagentSettingsSet).pop().expect("the pick saves");
+    assert_eq!(set.1["upsertProfiles"][0]["profile"]["configOptions"], json!({ "context": "1m" }));
+    reply(&mut rt, set.0, Ok(rules_applied(&set.1)));
+
+    edit(&mut rt, |s| s.subagents_model_menu("claude", true));
+    let toggle = keyed(&rt, "Web search");
+    tap(&mut rt, &toggle);
+    let set = calls(&rt, WsRequestType::SubagentSettingsSet).pop().expect("the toggle saves");
+    assert_eq!(
+        set.1["upsertProfiles"][0]["profile"]["configOptions"],
+        json!({ "context": "1m", "web_search": "true" }),
+        "the saved Context value is kept"
+    );
+}
+
+/// Whether the accessible node named `name` reads checked.
+fn reads_checked(rt: &Runtime<State>, name: &str) -> Option<bool> {
+    fn find(node: &Value, name: &str) -> Option<bool> {
+        if node["name"].as_str() == Some(name) {
+            let states = node["states"].as_array().cloned().unwrap_or_default();
+            return Some(states.iter().any(|s| s.as_str() == Some("checked")));
+        }
+        node["children"].as_array()?.iter().find_map(|child| find(child, name))
+    }
+    find(&rt.accessibility_json(), name)
+}
+
+/// React's `oppositeFastModeValue`: a Fast option that is a select of `on`/`off` values saves
+/// its own "on", not a boolean string, so the switch still reads On when the menu opens again.
+#[test]
+fn a_select_fast_option_saves_its_on_value_and_reads_on_again() {
+    let mut rt = opened();
+    edit(&mut rt, |s| {
+        s.chat.acp.agent_options_cache.insert(
+            "claude-acp".into(),
+            json!({
+                "configOptions": [
+                    { "id": "fast", "name": "Fast mode", "category": "other", "type": "select", "currentValue": "off",
+                      "options": [ { "value": "off", "name": "Off" }, { "value": "on", "name": "On" } ] }
+                ]
+            }),
+        );
+        s.subagents_model_menu("claude", true);
+    });
+    assert_eq!(reads_checked(&rt, "Fast mode"), Some(false), "Fast rests off");
+    let toggle = keyed(&rt, "Fast mode");
+    tap(&mut rt, &toggle);
+    let set = calls(&rt, WsRequestType::SubagentSettingsSet).pop().expect("the toggle saves");
+    assert_eq!(set.1["upsertProfiles"][0]["profile"]["configOptions"], json!({ "fast": "on" }));
+    reply(&mut rt, set.0, Ok(rules_applied(&set.1)));
+
+    edit(&mut rt, |s| s.subagents_model_menu("claude", true));
+    assert_eq!(reads_checked(&rt, "Fast mode"), Some(true), "the saved value reads On");
+}
+
+#[test]
 fn a_profile_edits_its_switch_approvals_name_and_note() {
     let mut rt = opened();
     edit(&mut rt, |s| s.subagents_toggle("codex-2"));
@@ -324,4 +444,14 @@ fn an_agent_that_dies_before_its_session_starts_shows_an_error_not_a_respawn() {
     assert!(present(&rt, "mode-retry"), "the row offers Try again");
     tap(&mut rt, "mode-retry");
     assert_eq!(calls(&rt, WsRequestType::SpawnAgent).len(), 2, "Try again starts the agent again");
+}
+
+/// `subagent-settings-group.tsx:123,167`: each group says what it holds.
+#[test]
+fn each_group_has_its_description() {
+    let rt = opened();
+    let texts: Vec<String> = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.text).collect();
+    for words in ["Concurrency and nesting limits for sub-agents.", "Agent presets available to calling chats."] {
+        assert!(texts.iter().any(|t| t == words), "missing {words:?}");
+    }
 }

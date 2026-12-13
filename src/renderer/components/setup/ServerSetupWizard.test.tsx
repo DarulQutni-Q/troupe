@@ -13,7 +13,12 @@ import type { ServerSetupAnswers } from '@shared/types/server-setup.types'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { api, logError } = vi.hoisted(() => ({
+const { api, logError, remotePolicy, primeServerCapabilityMock } = vi.hoisted(() => ({
+  remotePolicy: vi.fn(
+    (_policy?: 'unrestricted' | 'view-only' | 'off' | 'unresolved') =>
+      'unrestricted' as 'unrestricted' | 'view-only' | 'off' | 'unresolved'
+  ),
+  primeServerCapabilityMock: vi.fn(),
   api: {
     getStatus: vi.fn(),
     validate: vi.fn(),
@@ -26,6 +31,29 @@ const { api, logError } = vi.hoisted(() => ({
 
 vi.mock('@/lib/web-setup-api', () => ({ webSetupApi: api }))
 vi.mock('@/lib/log-api', () => ({ logFrontendError: logError }))
+vi.mock('@/lib/tauri-runtime', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/tauri-runtime')>()
+  return { ...actual, primeServerCapability: primeServerCapabilityMock }
+})
+vi.mock('@/hooks/use-server-remote-policy', async () => {
+  const { useSyncExternalStore } = await import('react')
+  const runtime = await vi.importActual<typeof import('@/lib/tauri-runtime')>('@/lib/tauri-runtime')
+  return {
+    useServerRemotePolicy: () => {
+      const snapshot = useSyncExternalStore(
+        runtime.subscribeServerCapability,
+        runtime.getServerCapabilitySnapshot()
+      )
+      return remotePolicy(snapshot.remotePolicy)
+    },
+    remotePolicyAdminText: (policy: string) =>
+      policy === 'off'
+        ? 'Turned off by your administrator'
+        : policy === 'view-only'
+          ? 'Limited to view-only by your administrator'
+          : null
+  }
+})
 
 // The reconfigure form uses SettingsSelect, which renders Radix items
 // directly; stand it in with a native select, like the ui/select mock below.
@@ -129,6 +157,7 @@ vi.mock('@/components/ui/select', async () => {
   }
 })
 
+import { __resetServerCapabilityCache } from '@/lib/tauri-runtime'
 import { ServerSetupWizard } from './ServerSetupWizard'
 
 const DEFAULT_ANSWERS: ServerSetupAnswers = {
@@ -159,6 +188,10 @@ describe('ServerSetupWizard (setup mode)', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    remotePolicy.mockReset()
+    remotePolicy.mockReturnValue('unrestricted')
+    primeServerCapabilityMock.mockReset()
+    __resetServerCapabilityCache()
     // The restarting screen's /health poll must never reach a real socket.
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('no server')))
     api.getStatus.mockResolvedValue(statusResponse())
@@ -196,23 +229,31 @@ describe('ServerSetupWizard (setup mode)', () => {
     expect(screen.getByLabelText('Port')).toHaveValue(8080)
   })
 
-  it('shows the remote-writes switch only for a network bind', () => {
+  it('first run has no writes switch on any bind; the last card decides it (#2840)', () => {
     render(<ServerSetupWizard mode="setup" initial={DEFAULT_ANSWERS} />)
 
-    // Loopback default: the question is skipped, like the CLI wizard.
     expect(screen.queryByRole('switch')).not.toBeInTheDocument()
-
     fireEvent.change(screen.getByLabelText('Where can Troupe be reached?'), {
       target: { value: '0.0.0.0' }
     })
-    expect(
-      screen.getByRole('switch', { name: 'Let other devices make changes' })
-    ).toBeInTheDocument()
-
-    fireEvent.change(screen.getByLabelText('Where can Troupe be reached?'), {
-      target: { value: '127.0.0.1' }
-    })
     expect(screen.queryByRole('switch')).not.toBeInTheDocument()
+    expect(screen.queryByText('Let other devices make changes')).not.toBeInTheDocument()
+  })
+
+  it('disables the network host choice under turned-off administrator policy', async () => {
+    remotePolicy.mockReturnValue('off')
+    render(<ServerSetupWizard mode="setup" initial={{ ...DEFAULT_ANSWERS, host: '0.0.0.0' }} />)
+
+    const hostSelect = screen.getByLabelText('Where can Troupe be reached?')
+    expect(screen.getByText('Turned off by your administrator')).toBeInTheDocument()
+    expect(hostSelect).toBeDisabled()
+    expect(hostSelect).toHaveValue('127.0.0.1')
+
+    fireEvent.submit(screen.getByRole('form', { name: 'Set up Troupe' }))
+    await waitFor(() => expect(api.apply).toHaveBeenCalled())
+    expect(api.apply).toHaveBeenCalledWith(expect.objectContaining({ host: '127.0.0.1' }))
+    // Remote access is off: first run skips Open Troupe from your phone.
+    expect(screen.queryByTestId('first-run-phone-card')).not.toBeInTheDocument()
   })
 
   it('reveals the advanced fields behind Advanced options', () => {
@@ -265,32 +306,77 @@ describe('ServerSetupWizard (setup mode)', () => {
     expect(api.apply).not.toHaveBeenCalled()
   })
 
-  it('resets allowRemoteWrites when the bind goes back to loopback', async () => {
-    render(<ServerSetupWizard mode="setup" initial={DEFAULT_ANSWERS} />)
+  it('validates with devices view only, then ends on Open Troupe from your phone', async () => {
+    render(
+      <ServerSetupWizard
+        mode="setup"
+        initial={{ ...DEFAULT_ANSWERS, host: '0.0.0.0', allowRemoteWrites: true }}
+      />
+    )
 
-    fireEvent.change(screen.getByLabelText('Where can Troupe be reached?'), {
-      target: { value: '0.0.0.0' }
-    })
-    fireEvent.click(screen.getByRole('switch', { name: 'Let other devices make changes' }))
-    fireEvent.change(screen.getByLabelText('Where can Troupe be reached?'), {
-      target: { value: '127.0.0.1' }
-    })
     fireEvent.submit(screen.getByRole('form', { name: 'Set up Troupe' }))
 
-    await waitFor(() => expect(api.validate).toHaveBeenCalled())
+    const card = await screen.findByTestId('first-run-phone-card')
     expect(api.validate.mock.calls[0][0].allowRemoteWrites).toBe(false)
+    expect(api.apply).not.toHaveBeenCalled()
+    expect(card).toHaveTextContent('Open Troupe from your phone')
+    expect(card).toHaveTextContent('Takes a minute. You can do it later in Settings.')
+    expect(screen.getByRole('button', { name: 'Set up' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Not now' })).toBeInTheDocument()
   })
 
-  it('hands off to the restarting screen after a successful apply', async () => {
+  it('Not now applies with devices view only and restarts', async () => {
     api.apply.mockResolvedValueOnce(
       ok({ ok: true, host: '0.0.0.0', port: 9090, webAuthToken: 'tok-1' })
     )
+    render(<ServerSetupWizard mode="setup" initial={{ ...DEFAULT_ANSWERS, host: '0.0.0.0' }} />)
+
+    fireEvent.submit(screen.getByRole('form', { name: 'Set up Troupe' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Not now' }))
+
+    await waitFor(() => expect(screen.getByText('Restarting Troupe')).toBeInTheDocument())
+    expect(api.apply).toHaveBeenCalledWith(
+      expect.objectContaining({ host: '0.0.0.0', allowRemoteWrites: false })
+    )
+    expect(logError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'first run: Open Troupe from your phone -> Not now' })
+    )
+  })
+
+  it('Set up lets approved devices make changes on a network bind', async () => {
+    api.apply.mockResolvedValueOnce(ok({ ok: true, host: '0.0.0.0', port: 9090 }))
+    render(<ServerSetupWizard mode="setup" initial={{ ...DEFAULT_ANSWERS, host: '0.0.0.0' }} />)
+
+    fireEvent.submit(screen.getByRole('form', { name: 'Set up Troupe' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Set up' }))
+
+    await waitFor(() => expect(screen.getByText('Restarting Troupe')).toBeInTheDocument())
+    expect(api.apply).toHaveBeenCalledWith(
+      expect.objectContaining({ host: '0.0.0.0', allowRemoteWrites: true })
+    )
+  })
+
+  it('Set up on a loopback bind keeps writes off (CLI parity)', async () => {
     render(<ServerSetupWizard mode="setup" initial={DEFAULT_ANSWERS} />)
 
     fireEvent.submit(screen.getByRole('form', { name: 'Set up Troupe' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Set up' }))
 
-    await waitFor(() => expect(screen.getByText('Restarting Troupe')).toBeInTheDocument())
-    expect(api.apply).toHaveBeenCalledWith(expect.objectContaining({ host: '127.0.0.1' }))
+    await waitFor(() => expect(api.apply).toHaveBeenCalled())
+    expect(api.apply).toHaveBeenCalledWith(
+      expect.objectContaining({ host: '127.0.0.1', allowRemoteWrites: false })
+    )
+  })
+
+  it('a refused apply goes back to the form with the error', async () => {
+    api.apply.mockResolvedValueOnce(ok({ ok: false, fieldErrors: { port: 'Port taken.' } }))
+    render(<ServerSetupWizard mode="setup" initial={DEFAULT_ANSWERS} />)
+
+    fireEvent.submit(screen.getByRole('form', { name: 'Set up Troupe' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Not now' }))
+
+    expect(await screen.findByText('Port taken.')).toBeInTheDocument()
+    expect(screen.queryByTestId('first-run-phone-card')).not.toBeInTheDocument()
   })
 
   it('shows the load error with a retry path', async () => {
@@ -314,6 +400,10 @@ describe('ServerSetupWizard (reconfigure mode)', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    remotePolicy.mockReset()
+    remotePolicy.mockReturnValue('unrestricted')
+    primeServerCapabilityMock.mockReset()
+    __resetServerCapabilityCache()
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('no server')))
     api.getStatus.mockResolvedValue(statusResponse())
     api.validate.mockResolvedValue(ok({ ok: true, fieldErrors: {} }))
@@ -344,10 +434,76 @@ describe('ServerSetupWizard (reconfigure mode)', () => {
     expect(api.apply).not.toHaveBeenCalled()
   })
 
+  it('disables the host selector in reconfigure mode under turned-off administrator policy', () => {
+    remotePolicy.mockReturnValue('off')
+    render(
+      <ServerSetupWizard mode="reconfigure" initial={{ ...DEFAULT_ANSWERS, host: '0.0.0.0' }} />
+    )
+
+    expect(screen.getByLabelText('Where can Troupe be reached?')).toBeDisabled()
+    expect(screen.getByText('Turned off by your administrator')).toBeInTheDocument()
+  })
+
   it('does not fetch when initial answers are provided', () => {
     render(<ServerSetupWizard mode="reconfigure" initial={DEFAULT_ANSWERS} />)
 
     expect(api.getServerConfig).not.toHaveBeenCalled()
     expect(screen.getByLabelText('Port')).toHaveValue(8080)
+  })
+
+  it('preserves host and writes answers while a delayed /health probe is unresolved', async () => {
+    __resetServerCapabilityCache()
+    remotePolicy.mockImplementation((policy) => policy ?? 'unresolved')
+    const runtime =
+      await vi.importActual<typeof import('@/lib/tauri-runtime')>('@/lib/tauri-runtime')
+    primeServerCapabilityMock.mockImplementation(runtime.primeServerCapability)
+    let resolveHealth: ((response: Response) => void) | undefined
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveHealth = resolve
+          })
+      )
+    )
+
+    render(
+      <ServerSetupWizard
+        mode="reconfigure"
+        initial={{ ...DEFAULT_ANSWERS, host: '0.0.0.0', allowRemoteWrites: true }}
+      />
+    )
+
+    const hostSelect = screen.getByLabelText('Where can Troupe be reached?')
+    const writesSwitch = screen.getByRole('switch', { name: 'Let other devices make changes' })
+    expect(hostSelect).toBeDisabled()
+    expect(hostSelect).toHaveValue('0.0.0.0')
+    expect(writesSwitch).toBeDisabled()
+    expect(writesSwitch).toBeChecked()
+
+    resolveHealth?.({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        status: 'ok',
+        allowRemoteWrites: true,
+        remotePolicy: 'unrestricted'
+      })
+    } as Response)
+
+    await waitFor(() => expect(hostSelect).not.toBeDisabled())
+    expect(hostSelect).toHaveValue('0.0.0.0')
+    expect(writesSwitch).not.toBeDisabled()
+    expect(writesSwitch).toBeChecked()
+
+    fireEvent.submit(screen.getByRole('form', { name: 'Server settings' }))
+    await waitFor(() =>
+      expect(api.validate).toHaveBeenCalledWith(
+        expect.objectContaining({ host: '0.0.0.0', allowRemoteWrites: true })
+      )
+    )
+    primeServerCapabilityMock.mockReset()
+    __resetServerCapabilityCache()
   })
 })

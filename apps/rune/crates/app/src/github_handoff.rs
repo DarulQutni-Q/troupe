@@ -373,7 +373,9 @@ impl State {
             worktree_progress: None,
             worktree: None,
             handoff: Some(Box::new(handoff)),
+            replaces: None,
         };
+        self.composer.launch_chats = None;
         self.composer.launching = Some(launch);
         self.composer.launch_seq += 1;
         match base {

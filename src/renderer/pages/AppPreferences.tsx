@@ -2,6 +2,7 @@ import type { DetectedShells } from '@shared/types/ipc.types'
 import { useEffect, useMemo, useState } from 'react'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { ComuSection } from '@/components/settings/ComuPolicySettings'
+import { RemoteAccessSection } from '@/components/settings/remote-access/RemoteAccessSettings'
 import { SettingsLayout } from '@/components/settings/SettingsLayout'
 import { SettingsWindow } from '@/components/settings/SettingsWindow'
 import {
@@ -37,6 +38,7 @@ import { SkillsSection } from './app-preferences/skills-section'
 import { SubagentsSection } from './app-preferences/subagents-section'
 import { TerminalProfilesSection } from './app-preferences/terminal-profiles-section'
 import { TerminalSection } from './app-preferences/terminal-section'
+import { TroupeMcpSection } from './app-preferences/troupe-mcp-section'
 
 export function AppPreferencesModal(): React.JSX.Element {
   const isOpen = useSettingsModalStore((state) => state.view === 'app')
@@ -168,6 +170,8 @@ export function AppPreferencesModal(): React.JSX.Element {
           <McpServersSection />
           <BrowserSection />
           <ComuSection />
+          <RemoteAccessSection />
+          <TroupeMcpSection />
           <ShortcutsSection
             shortcuts={shortcuts}
             updateShortcut={updateShortcut}

@@ -1,0 +1,246 @@
+use std::path::Path;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+use serde::{Serialize, Deserialize};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+use super::persistence::{self, Error, Result};
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Access { ViewOnly, FullControl }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Approval { Pending, Approved, Rejected }
+/// How a device entered the registry. Files written before this field existed
+/// contain only pairing devices, so deserialization defaults to `Paired`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DeviceOrigin {
+    #[default]
+    Paired,
+    LegacyEnrolled,
+    Connect,
+    Compat,
+}
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Device {
+    pub id: String, pub name: String, pub platform: String,
+    pub first_seen: u64, pub last_seen: u64, pub access: Access, pub approval: Approval,
+    pub public_spki: String, pub credential_hash: String, pub revoked: bool,
+    /// Hash of the six-digit comparison code. On a `Pending` device it is the
+    /// enrollment approval code. On an `Approved` view-only device it is an
+    /// open "wants to make changes" request (see [`Device::changes_requested`]);
+    /// approving or declining that request clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_code_hash: Option<String>,
+    #[serde(default)]
+    pub origin: DeviceOrigin,
+    /// Legacy browser `deviceId` presented when this device enrolled with the
+    /// legacy shared token. Bound server-side at enrollment and immutable once
+    /// recorded so `store_migrate_legacy_device` only ever migrates this
+    /// device's own legacy partition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_device_id: Option<String>,
+}
+impl Device {
+    /// An approved, view-only, non-revoked device whose request to make
+    /// changes waits for the owner's approval.
+    pub fn changes_requested(&self) -> bool {
+        !self.revoked
+            && matches!(self.approval, Approval::Approved)
+            && matches!(self.access, Access::ViewOnly)
+            && self.approval_code_hash.is_some()
+    }
+
+    /// An approved, view-only, non-revoked Troupe Connect device with no open
+    /// request: it may ask to make changes (`devices.request_changes`).
+    pub fn can_request_changes(&self) -> bool {
+        !self.revoked
+            && matches!(self.approval, Approval::Approved)
+            && matches!(self.access, Access::ViewOnly)
+            && matches!(self.origin, DeviceOrigin::Connect)
+            && self.approval_code_hash.is_none()
+    }
+
+    /// Whether this row holds one of the shared approval slots: a device
+    /// waiting for enrollment approval or for approval to make changes.
+    pub fn awaits_owner(&self) -> bool {
+        matches!(self.approval, Approval::Pending) || self.changes_requested()
+    }
+}
+impl std::fmt::Debug for Device {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Device([REDACTED])") }
+}
+pub struct Credential(String);
+impl std::fmt::Debug for Credential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Credential([REDACTED])") }
+}
+impl Credential {
+    pub fn generate() -> Result<Self> {
+        let mut bytes = [0; 32];
+        getrandom::getrandom(&mut bytes).map_err(|_| Error::Crypto)?;
+        Ok(Self(B64.encode(bytes)))
+    }
+    pub fn expose(&self) -> &str { &self.0 }
+    pub fn hash(&self) -> String { B64.encode(Sha256::digest(self.0.as_bytes())) }
+    pub fn verify(secret: &str, hash: &str) -> bool {
+        let Ok(expected) = B64.decode(hash) else { return false; };
+        Sha256::digest(secret.as_bytes()).as_slice().ct_eq(&expected).into()
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicDevice {
+    pub id: String, pub name: String, pub platform: String, pub first_seen: u64,
+    pub last_seen: u64, pub access: Access, pub approval: Approval, pub revoked: bool,
+    pub origin: DeviceOrigin, pub compat: bool, pub requires_token_rotation: bool,
+    #[serde(default)]
+    pub changes_requested: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceRegistry {
+    pub version: u32,
+    pub require_approval: bool,
+    #[serde(default)]
+    pub host_id: String,
+    pub identity_generation: u64,
+    pub devices: Vec<Device>,
+}
+impl Default for DeviceRegistry {
+    fn default() -> Self {
+        Self { host_id: String::new(), version: 1, require_approval: false, identity_generation: 0, devices: vec![] }
+    }
+}
+impl DeviceRegistry {
+    fn for_identity_generation(mut self, generation: u64, host_id: &str) -> Self {
+        if self.identity_generation != generation || self.host_id != host_id {
+            self.devices.clear();
+            self.host_id = host_id.to_string();
+            self.identity_generation = generation;
+        }
+        self
+    }
+
+    fn read(path: &Path, generation: u64, host_id: &str) -> Result<Self> {
+        let registry = persistence::read::<Self>(path)?;
+        let changed = registry.identity_generation != generation || registry.host_id != host_id;
+        let registry = registry.for_identity_generation(generation, host_id);
+        if changed { persistence::write(path, &registry, false)?; }
+        Ok(registry)
+    }
+
+    pub fn load(dir: &Path) -> Result<Self> {
+        let identity = super::identity::HostIdentity::load_or_create(dir, "Host")?;
+        let generation = identity.generation;
+        let host_id = identity.id.as_str();
+        let path = persistence::remote(dir)?.join("devices.json");
+        match persistence::read::<Self>(&path) {
+            Ok(_) => Self::read(&path, generation, host_id),
+            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                let value = Self { host_id: host_id.to_string(), identity_generation: generation, ..Self::default() };
+                match persistence::write(&path, &value, true) {
+                    Ok(()) => Ok(value),
+                    Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        Self::read(&path, generation, host_id)
+                    }
+                    Err(e) => Err(e),
+                }
+            },
+            Err(e) => Err(e),
+        }
+    }
+    /// Read the durable registry without creating missing identity/registry
+    /// files and without writing back an identity-generation invalidation.
+    /// The generation projection still clears devices in memory, exactly as
+    /// [`Self::load`], so callers never trust devices from a prior host
+    /// identity generation.
+    pub fn load_existing(dir: &Path) -> Result<Self> {
+        let identity = super::identity::HostIdentity::load_existing(dir)?;
+        let path = persistence::remote_existing(dir)?.join("devices.json");
+        let registry = persistence::read::<Self>(&path)?;
+        Ok(registry.for_identity_generation(identity.generation, identity.id.as_str()))
+    }
+
+    pub fn save(&self, dir: &Path) -> Result<()> { persistence::write(&persistence::remote(dir)?.join("devices.json"), self, false) }
+    fn change(&mut self, dir: &Path, edit: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        let mut next = self.clone();
+        edit(&mut next)?;
+        match next.save(dir) {
+            Ok(()) => {
+                *self = next;
+                Ok(())
+            }
+            Err(error) => {
+                // `save` can fail after its rename already committed the new
+                // registry (the directory sync is fallible). Re-read the
+                // durable file before answering: when it carries exactly this
+                // mutation the operation committed and memory must match it;
+                // otherwise memory still converges to the durable state while
+                // the caller receives the original failure.
+                if let Ok(persisted) = Self::load(dir) {
+                    let committed = serde_json::to_value(&persisted).ok() == serde_json::to_value(&next).ok();
+                    *self = persisted;
+                    if committed {
+                        return Ok(());
+                    }
+                }
+                Err(error)
+            }
+        }
+    }
+    pub fn upsert(&mut self, dir: &Path, device: Device) -> Result<()> {
+        self.change(dir, |s| { s.devices.retain(|d| d.id != device.id); s.devices.push(device); Ok(()) })
+    }
+    pub fn revoke(&mut self, dir: &Path, id: &str) -> Result<()> {
+        self.change(dir, |s| { s.device(id)?.revoked = true; Ok(()) })
+    }
+    pub fn approve(&mut self, dir: &Path, id: &str, access: Access) -> Result<()> {
+        self.change(dir, |s| {
+            let d = s.device(id)?;
+            d.approval = Approval::Approved;
+            d.access = access;
+            d.approval_code_hash = None;
+            Ok(())
+        })
+    }
+    /// Change the access of an already-registered device. Approval state,
+    /// revocation and credentials are untouched; callers check those first.
+    pub fn set_access(&mut self, dir: &Path, id: &str, access: Access) -> Result<()> {
+        // Any access change settles an open request to make changes.
+        self.change(dir, |s| {
+            let d = s.device(id)?;
+            d.access = access;
+            if matches!(d.approval, Approval::Approved) {
+                d.approval_code_hash = None;
+            }
+            Ok(())
+        })
+    }
+    /// Open (`Some(hash)`) or close (`None`) an approved device's request to
+    /// make changes. Approval state and access are untouched.
+    pub fn set_change_request(&mut self, dir: &Path, id: &str, code_hash: Option<String>) -> Result<()> {
+        self.change(dir, |s| { s.device(id)?.approval_code_hash = code_hash; Ok(()) })
+    }
+    pub fn reject(&mut self, dir: &Path, id: &str) -> Result<()> {
+        self.change(dir, |s| {
+            let d = s.device(id)?;
+            d.approval = Approval::Rejected;
+            d.approval_code_hash = None;
+            Ok(())
+        })
+    }
+    pub fn touch_last_seen(&mut self, dir: &Path, id: &str, time: u64) -> Result<()> {
+        self.change(dir, |s| { s.device(id)?.last_seen = time; Ok(()) })
+    }
+    fn device(&mut self, id: &str) -> Result<&mut Device> { self.devices.iter_mut().find(|d| d.id == id).ok_or(Error::MissingDevice) }
+    pub fn list_public(&self) -> Vec<PublicDevice> {
+        self.devices.iter().map(|d| {
+            let compat = matches!(d.origin, DeviceOrigin::Compat);
+            PublicDevice { id: d.id.clone(), name: d.name.clone(), platform: d.platform.clone(), first_seen: d.first_seen, last_seen: d.last_seen, access: d.access.clone(), approval: d.approval.clone(), revoked: d.revoked, origin: d.origin, compat, requires_token_rotation: compat, changes_requested: d.changes_requested() }
+        }).collect()
+    }
+}
+#[cfg(test)]
+#[path = "registry_tests.rs"]
+mod tests;

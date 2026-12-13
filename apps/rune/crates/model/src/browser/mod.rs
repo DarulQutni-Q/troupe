@@ -6,8 +6,13 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub mod annotation;
 pub mod session;
 
+pub use annotation::{
+    AnnotateTool, AnnotationKind, PendingAnnotationItem, RulerAxis, RulerGuideItem,
+    copyable_ruler_guides, format_annotations_for_clipboard,
+};
 pub use session::{
     BrowserDialog, BrowserDialogKind, BrowserFileChooser, BrowserLoadError, BrowserTab,
     BrowserTabView, MAX_BROWSER_ZOOM, MIN_BROWSER_ZOOM, RecentBrowserUrl, SessionEvent,
@@ -32,7 +37,8 @@ pub fn normalize_browser_input_url(raw: &str) -> Option<String> {
         return None;
     }
     let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("about:") {
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("about:")
+    {
         return Some(trimmed.to_owned());
     }
     if is_localhost_input(&lower) {
@@ -162,9 +168,7 @@ pub fn same_origin_and_path(a: &str, b: &str) -> bool {
         (Some(ua), Some(ub)) => {
             let path_a = ua.path.split(['?', '#']).next().unwrap_or("");
             let path_b = ub.path.split(['?', '#']).next().unwrap_or("");
-            ua.scheme == ub.scheme
-                && ua.host.eq_ignore_ascii_case(&ub.host)
-                && path_a == path_b
+            ua.scheme == ub.scheme && ua.host.eq_ignore_ascii_case(&ub.host) && path_a == path_b
         }
         _ => a == b,
     }
@@ -201,7 +205,10 @@ fn is_absolute_path(p: &str) -> bool {
     let b = p.as_bytes();
     p.starts_with('/')
         || p.starts_with('\\')
-        || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/'))
+        || (b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && matches!(b[2], b'\\' | b'/'))
 }
 
 /// The file chooser's typed answer as host paths: comma- or line-separated
@@ -209,7 +216,11 @@ fn is_absolute_path(p: &str) -> bool {
 /// The host still checks every path lies inside the project.
 #[must_use]
 pub fn resolve_chosen_files(root: &str, input: &str) -> Vec<String> {
-    let sep = if root.contains('\\') && !root.contains('/') { '\\' } else { '/' };
+    let sep = if root.contains('\\') && !root.contains('/') {
+        '\\'
+    } else {
+        '/'
+    };
     let base = root.trim_end_matches(['/', '\\']);
     input
         .split([',', '\n'])
@@ -243,7 +254,10 @@ impl ControlState {
 
     #[must_use]
     pub fn is_session_stopped(&self, session_id: &str) -> bool {
-        self.stopped_sessions.get(session_id).copied().unwrap_or(false)
+        self.stopped_sessions
+            .get(session_id)
+            .copied()
+            .unwrap_or(false)
     }
 
     #[must_use]
@@ -327,12 +341,18 @@ impl BrowserActionClass {
 
 pub const ACTION_LABELS: [(BrowserActionClass, &str); 7] = [
     (BrowserActionClass::Navigate, "Open a site"),
-    (BrowserActionClass::LocalNetwork, "Open a local network address"),
+    (
+        BrowserActionClass::LocalNetwork,
+        "Open a local network address",
+    ),
     (BrowserActionClass::PasswordSubmit, "Submit a password form"),
     (BrowserActionClass::PaymentSubmit, "Submit a payment form"),
     (BrowserActionClass::Upload, "Upload a file"),
     (BrowserActionClass::Download, "Download a file"),
-    (BrowserActionClass::TaintedExfil, "Send page data to another site"),
+    (
+        BrowserActionClass::TaintedExfil,
+        "Send page data to another site",
+    ),
 ];
 
 pub const APP_PREAPPROVABLE_ACTIONS: [BrowserActionClass; 4] = [
@@ -372,12 +392,19 @@ pub struct AppBrowserPolicy {
     pub read_only: bool,
     pub ask_before_opening_sites: bool,
     pub ask_before_password_submit: bool,
+    /// Older hosts do not send it: they always show the effect.
+    #[serde(default = "show_agent_overlay_default")]
+    pub show_agent_overlay: bool,
     pub global_profile_enabled: bool,
     pub effective_global_profile: bool,
     #[serde(default)]
     pub preapprovals: Vec<BrowserPreapproval>,
     #[serde(default)]
     pub clear_impact: ClearImpact,
+}
+
+fn show_agent_overlay_default() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -3,6 +3,7 @@
 //! phone breakpoint it is the phone variant: a 48 px header, stacked cards with their actions
 //! always shown, and dialogs whose buttons stack full width with the confirm on top.
 
+use ui::overlay::FieldMenu as _;
 use model::snapshots::Snapshot;
 use rune::{El, Tx, col, icon, row, text, text_input};
 use theme::Tokens;
@@ -16,6 +17,9 @@ use crate::snapshots::{CREATE, DELETE, RESTORE};
 fn glyph(name: &str) -> &'static rune::Icon {
     theme::icons::named(name).unwrap_or(&theme::icons::X)
 }
+
+/// The phone card's inline rename field, as `WorkspaceSnapshots`' `MobileSnapshotCard` draws it.
+const RENAME_FIELD: &str = "snapshot-rename";
 
 fn camera_button(t: &Tokens, label: &str, phone: bool) -> El {
     let size = if phone { ButtonSize::Touch } else { ButtonSize::Sm };
@@ -73,7 +77,7 @@ pub fn page(s: &State, t: &'static Tokens, phone: bool, caption: f32) -> El {
             .fill(c.card)
             .border_sides([0.0, 0.0, 1.0, 0.0], c.border)
             .child(title)
-            .child(camera_button(t, "Create New Snapshot", false))
+            .child(camera_button(t, "Create new snapshot", false))
     };
     let mut cards = col().key("snapshot-list").w_full().max_w(1024.0).gap(if phone { 12.0 } else { 16.0 });
     if list.is_empty() {
@@ -120,7 +124,7 @@ fn empty(t: &Tokens, phone: bool) -> El {
                 .color(c.muted_foreground)
                 .mb(16.0),
         )
-        .child(camera_button(t, "Create First Snapshot", phone))
+        .child(camera_button(t, "Create first snapshot", phone))
 }
 
 /// The terminal-ish thumbnail (`SnapshotThumbnail`): four bars whose colours follow the tag.
@@ -283,7 +287,8 @@ fn phone_card(s: &State, t: &Tokens, snapshot: &Snapshot) -> El {
         title = title.child(
             text_input(&s.snapshots.rename, sans(16.0, 400.0, 24.0))
                 .single_line()
-                .key("snapshot-rename")
+                .align_y(rune::Align::Center)
+                .key(RENAME_FIELD)
                 .label("Rename snapshot")
                 .color(c.foreground)
                 .grow(1.0)
@@ -293,9 +298,8 @@ fn phone_card(s: &State, t: &Tokens, snapshot: &Snapshot) -> El {
                 .radius(4.0)
                 .fill(c.background)
                 .border(1.0, c.border)
-                .focus_ring(1.0, 0.0, c.focus_ring)
-                .autofocus()
-                .on_edit(|s: &mut State| &mut s.snapshots.rename)
+                .focus_within_ring(1.0, -1.0, c.focus_ring)
+                .on_edit_menu(|s: &mut State| &mut s.snapshots.rename)
                 .on_submit(|s: &mut State, _tx: &mut Tx| s.confirm_snapshot_rename()),
         );
     } else {
@@ -348,7 +352,13 @@ fn phone_card(s: &State, t: &Tokens, snapshot: &Snapshot) -> El {
     if !renaming {
         actions = actions.child(
             touch("Edit", "Rename snapshot", format!("rename-{}", snapshot.id))
-                .on_press(move |s: &mut State| s.start_snapshot_rename(&rename_pick)),
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.start_snapshot_rename(&rename_pick);
+                    // `autoFocus` on React's inline field: it takes the keyboard with the old
+                    // name in it. An inline field is no modal's, so rune's `autofocus()` does
+                    // nothing here; the press asks for the focus itself.
+                    tx.focus(RENAME_FIELD, false);
+                }),
         );
     }
     actions = actions.child(
@@ -395,8 +405,9 @@ fn create(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) {
     let field_font = sans(if phone { 16.0 } else { 14.0 }, 400.0, 20.0);
     let name = text_input(&ui.name, field_font)
         .single_line()
+        .align_y(rune::Align::Center)
         .key("snapshot-name")
-        .label("Snapshot Name")
+        .label("Snapshot name")
         .placeholder("Pre-deployment state".to_owned(), c.muted_foreground)
         .color(c.foreground)
         .w_full()
@@ -405,9 +416,9 @@ fn create(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) {
         .radius(4.0)
         .fill(c.secondary)
         .border(1.0, c.border)
-        .focus_ring(1.0, 0.0, c.focus_ring)
+        .focus_within_ring(1.0, -1.0, c.focus_ring)
         .autofocus()
-        .on_edit(|s: &mut State| &mut s.snapshots.name)
+        .on_edit_menu(|s: &mut State| &mut s.snapshots.name)
         .on_submit(|s: &mut State, _tx: &mut Tx| s.create_snapshot());
     let description = text_input(&ui.description, field_font)
         .key("snapshot-description")
@@ -421,8 +432,8 @@ fn create(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) {
         .radius(4.0)
         .fill(c.secondary)
         .border(1.0, c.border)
-        .focus_ring(1.0, 0.0, c.focus_ring)
-        .on_edit(|s: &mut State| &mut s.snapshots.description);
+        .focus_within_ring(1.0, -1.0, c.focus_ring)
+        .on_edit_menu(|s: &mut State| &mut s.snapshots.description);
     let can_create = !ui.name.text.trim().is_empty() && !ui.creating;
     let cancel = Button::new("Cancel")
         .variant(ButtonVariant::Ghost)
@@ -436,9 +447,9 @@ fn create(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) {
         .build(t)
         .key("create")
         .on_press(|s: &mut State| s.create_snapshot());
-    let modal = Modal::new(CREATE, "Create Snapshot")
+    let modal = Modal::new(CREATE, "Create snapshot")
         .width(480.0)
-        .child(col().w_full().child(caption(t, "Snapshot Name")).child(name))
+        .child(col().w_full().child(caption(t, "Snapshot name")).child(name))
         .child(col().w_full().child(caption(t, "Description (optional)")).child(description));
     footer(modal, phone, cancel, confirm)
         .open(true)

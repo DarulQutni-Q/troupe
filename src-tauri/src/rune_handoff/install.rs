@@ -1,129 +1,60 @@
-//! Fetching, verifying and unpacking a Rune desktop archive from `rune-nightly.json`
-//! (`scripts/rune/rune-nightly-manifest.mjs` writes it). An archive is checked against the
-//! manifest's size and sha256 and its minisign signature (the updater key in
-//! `tauri.conf.json`) before a byte of it is unpacked. The unpacker takes only the three
-//! regular files the packer puts at the archive root, so a path that climbs out, a link or any
-//! other entry fails the install. Installs land in `<root>/<version>/` through a staging
-//! folder and a rename, so a failed install leaves the folder as it was.
+//! Fetching a Rune desktop archive from the channel's Rune manifest and installing it. The manifest
+//! parse, the size, sha256 and minisign checks, the unpacker and the versioned install live in
+//! the shared `troupe-update` crate (the Rune desktop updater uses them too); this module adds
+//! the updater key from `tauri.conf.json`, the manifest source and the async download.
 
-use std::collections::HashMap;
 use std::fs;
-use std::io::{Cursor, Read};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use futures::StreamExt;
 use minisign_verify::PublicKey;
-use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
-use crate::server_update::{resolve_public_key, validate_binary_url, verify_signature};
+use crate::server_update::{resolve_public_key, validate_binary_url};
 
-/// The manifest beside the nightly release's Rune archives.
-pub const MANIFEST_URL: &str =
-    "https://github.com/gnoviawan/troupe/releases/download/nightly/rune-nightly.json";
-/// The marker the install writes last; a version folder without it is not installed.
-pub const INSTALLED_MARKER: &str = ".installed";
-/// The largest archive the install downloads (a nightly Linux archive is about 120 MB).
-const MAX_ARCHIVE_BYTES: usize = 512 * 1024 * 1024;
-const MANIFEST_SCHEMA: u32 = 1;
+pub use troupe_update::archive::{
+    install, installed_versions, is_installed, platform_key, remove_older_versions, rune_exe_name,
+    rune_manifest_url, Asset, Channel, Installed, Manifest, MAX_ARCHIVE_BYTES,
+};
+#[cfg(test)]
+pub use troupe_update::archive::is_version;
+// Only the unix test reads the unpacker directly (the fixtures' names are unix names).
+#[cfg(all(test, unix))]
+pub use troupe_update::archive::unpack;
 
-#[derive(Clone, Debug, Deserialize)]
-pub struct Asset {
-    pub file: String,
-    pub url: String,
-    pub sha256: String,
-    pub size: u64,
-    pub signature: String,
-}
+use super::{Install, Shell};
 
-#[derive(Clone, Debug, Deserialize)]
-pub struct Manifest {
-    pub schema: u32,
-    pub version: String,
-    pub platforms: HashMap<String, Asset>,
-}
+/// The file in `<root>/<version>/` that marks an install whose Rune failed twice at start.
+const FAILED_MARKER: &str = ".failed";
 
-/// The manifest's key for this build's OS and CPU; None where no archive is published.
-pub fn platform_key() -> Option<&'static str> {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("linux", "x86_64") => Some("linux-x64"),
-        ("windows", "x86_64") => Some("windows-x64"),
-        ("macos", "aarch64") => Some("macos-aarch64"),
-        ("macos", "x86_64") => Some("macos-x64"),
-        _ => None,
-    }
-}
-
-/// The Rune desktop binary's file name in an archive and an install.
-pub fn rune_exe_name() -> &'static str {
-    if cfg!(windows) {
-        "troupe-rune.exe"
-    } else {
-        "troupe-rune"
-    }
-}
-
-/// A semver version with nothing a path could use to climb out of the install root.
-pub fn is_version(version: &str) -> bool {
-    let (core, pre) = match version.split_once('-') {
-        Some((core, pre)) => (core, Some(pre)),
-        None => (version, None),
-    };
-    let parts: Vec<&str> = core.split('.').collect();
-    parts.len() == 3
-        && parts
-            .iter()
-            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-        && pre.is_none_or(|pre| {
-            !pre.is_empty()
-                && !pre.starts_with('.')
-                && !pre.contains("..")
-                && pre
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+/// The finished installs under `root`, newest first, with their failure marks.
+pub fn installs(root: &Path) -> Vec<Install> {
+    installed_versions(root)
+        .into_iter()
+        .map(|version| Install {
+            failed: root.join(&version).join(FAILED_MARKER).is_file(),
+            version,
         })
+        .collect()
 }
 
-/// The archive file name the packer writes for `version` on `platform`.
-pub fn archive_name(version: &str, platform: &str) -> String {
-    let ext = if platform.starts_with("windows-") {
-        "zip"
-    } else {
-        "tar.gz"
-    };
-    format!("troupe-rune-{version}-{platform}.{ext}")
+/// Marks `version` failed, then removes every failed install but the newest. That one stays so
+/// the background fetch does not download it again; older ones are never offered again.
+pub fn mark_failed(root: &Path, version: &str) -> std::io::Result<()> {
+    fs::write(root.join(version).join(FAILED_MARKER), b"")?;
+    for old in installs(root).into_iter().filter(|i| i.failed).skip(1) {
+        let _ = fs::remove_dir_all(root.join(old.version));
+    }
+    Ok(())
 }
 
-impl Manifest {
-    /// The asset for `platform`, after the checks `validateManifest` makes on the parts the
-    /// install reads.
-    pub fn asset(&self, platform: &str) -> Result<&Asset> {
-        if self.schema != MANIFEST_SCHEMA {
-            bail!(
-                "rune-nightly.json schema {} is not {MANIFEST_SCHEMA}",
-                self.schema
-            );
-        }
-        if !is_version(&self.version) {
-            bail!("rune-nightly.json version is not a semver version");
-        }
-        let asset = self
-            .platforms
-            .get(platform)
-            .ok_or_else(|| anyhow!("rune-nightly.json has no {platform} archive"))?;
-        if asset.file != archive_name(&self.version, platform) {
-            bail!("rune-nightly.json names an unexpected {platform} archive");
-        }
-        if asset.sha256.len() != 64 || !asset.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
-            bail!("rune-nightly.json {platform} sha256 is not a sha256");
-        }
-        if asset.size == 0 || asset.size > MAX_ARCHIVE_BYTES as u64 {
-            bail!("rune-nightly.json {platform} size is out of range");
-        }
-        Ok(asset)
+/// Clears every failure mark, so each install is tried again.
+pub fn clear_failed(root: &Path) {
+    for version in installed_versions(root) {
+        let _ = fs::remove_file(root.join(version).join(FAILED_MARKER));
     }
 }
 
@@ -146,241 +77,81 @@ pub fn public_key() -> Result<PublicKey> {
     resolve_public_key(outer)
 }
 
-/// Checks `bytes` against the manifest's size, sha256 and minisign signature.
-pub fn verify(bytes: &[u8], asset: &Asset, key: &PublicKey) -> Result<()> {
-    if bytes.len() as u64 != asset.size {
-        bail!(
-            "the archive is {} bytes, the manifest says {}",
-            bytes.len(),
-            asset.size
-        );
-    }
-    let digest = Sha256::digest(bytes);
-    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    if !hex.eq_ignore_ascii_case(asset.sha256.trim()) {
-        bail!("the archive's sha256 does not match the manifest");
-    }
-    verify_signature(bytes, &asset.signature, key)
-}
+/// How long a download may go without a byte before it is cut off. A slow download that keeps
+/// arriving runs to the end: the archive is over 100 MB, which a total limit cut off on slow
+/// links (#2731).
+const STALL: Duration = Duration::from_secs(60);
 
-/// The files an archive may hold, all at its root: the two binaries and `VERSION`.
-fn allowed_entry(name: &str) -> bool {
-    let exe = |stem: &str| {
-        if cfg!(windows) {
-            name == format!("{stem}.exe")
-        } else {
-            name == stem
-        }
-    };
-    exe("troupe-rune") || exe("troupe-server") || name == "VERSION"
-}
-
-/// The entry's file name when it is one plain path component the archive may hold.
-fn entry_name(path: &Path) -> Result<String> {
-    let mut components = path
-        .components()
-        .filter(|c| !matches!(c, Component::CurDir));
-    let name = match (components.next(), components.next()) {
-        (Some(Component::Normal(name)), None) => name.to_string_lossy().into_owned(),
-        _ => bail!("the archive holds a path outside its root"),
-    };
-    if !allowed_entry(&name) {
-        bail!("the archive holds an unexpected file");
-    }
-    Ok(name)
-}
-
-/// Writes one archive entry into `dest`, once.
-fn write_entry(
-    dest: &Path,
-    name: &str,
-    mut reader: impl Read,
-    seen: &mut Vec<String>,
-) -> Result<()> {
-    if seen.iter().any(|s| s == name) {
-        bail!("the archive holds {name} twice");
-    }
-    seen.push(name.to_owned());
-    let path = dest.join(name);
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .with_context(|| format!("cannot create {name}"))?;
-    std::io::copy(&mut reader, &mut file).with_context(|| format!("cannot write {name}"))?;
-    #[cfg(unix)]
-    if name != "VERSION" {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
-    }
-    Ok(())
-}
-
-/// Unpacks a verified archive (`.tar.gz`, or `.zip` when `zip`) into the empty folder `dest`.
-/// Only regular files named by `allowed_entry` are taken; anything else fails the unpack.
-pub fn unpack(bytes: &[u8], zip: bool, dest: &Path) -> Result<()> {
-    let mut seen = Vec::new();
-    if zip {
-        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).context("not a zip archive")?;
-        for i in 0..archive.len() {
-            let entry = archive.by_index(i)?;
-            if entry.is_dir() || entry.is_symlink() || !entry.is_file() {
-                bail!("the archive holds an entry that is not a regular file");
-            }
-            let path = entry
-                .enclosed_name()
-                .ok_or_else(|| anyhow!("the archive holds a path outside its root"))?;
-            let name = entry_name(&path)?;
-            write_entry(dest, &name, entry, &mut seen)?;
-        }
-    } else {
-        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(Cursor::new(bytes)));
-        for entry in archive.entries().context("not a tar.gz archive")? {
-            let entry = entry.context("the archive is damaged")?;
-            if entry.header().entry_type() != tar::EntryType::Regular {
-                bail!("the archive holds an entry that is not a regular file");
-            }
-            let name = entry_name(&entry.path().context("the archive holds a bad path")?)?;
-            write_entry(dest, &name, entry, &mut seen)?;
-        }
-    }
-    if !seen.iter().any(|s| s == rune_exe_name()) {
-        bail!("the archive has no {}", rune_exe_name());
-    }
-    Ok(())
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum Installed {
-    /// The version was unpacked now.
-    New,
-    /// The version was already installed; nothing changed.
-    Already,
-}
-
-/// Whether `<root>/<version>` is a finished install.
-pub fn is_installed(root: &Path, version: &str) -> bool {
-    is_version(version)
-        && root.join(version).join(INSTALLED_MARKER).is_file()
-        && root.join(version).join(rune_exe_name()).is_file()
-}
-
-/// Installs `version` into `<root>/<version>/` from the archive `bytes`, after `verify`. A
-/// version already installed is left alone. A failed check or unpack changes nothing under
-/// `root` but its own staging folder, which it removes.
-pub fn install(
-    root: &Path,
-    version: &str,
-    asset: &Asset,
-    bytes: &[u8],
-    key: &PublicKey,
-) -> Result<Installed> {
-    if !is_version(version) {
-        bail!("not a semver version");
-    }
-    if is_installed(root, version) {
-        return Ok(Installed::Already);
-    }
-    verify(bytes, asset, key)?;
-    fs::create_dir_all(root).context("cannot create the Rune folder")?;
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default();
-    let staging = root.join(format!(".staging-{version}-{}-{nanos}", std::process::id()));
-    fs::create_dir(&staging).context("cannot create the staging folder")?;
-    let result = place(root, version, asset, bytes, &staging);
-    if staging.exists() {
-        let _ = fs::remove_dir_all(&staging);
-    }
-    result
-}
-
-/// Unpacks into `staging`, marks it installed and moves it to `<root>/<version>`.
-fn place(
-    root: &Path,
-    version: &str,
-    asset: &Asset,
-    bytes: &[u8],
-    staging: &Path,
-) -> Result<Installed> {
-    unpack(bytes, asset.file.ends_with(".zip"), staging)?;
-    fs::write(staging.join(INSTALLED_MARKER), version)?;
-    let target = root.join(version);
-    if target.exists() {
-        if is_installed(root, version) {
-            return Ok(Installed::Already);
-        }
-        // A folder left by an interrupted install of the same version.
-        fs::remove_dir_all(&target).context("cannot clear an unfinished install")?;
-    }
-    match fs::rename(staging, &target) {
-        Ok(()) => Ok(Installed::New),
-        // Another process finished the same install first.
-        Err(_) if is_installed(root, version) => Ok(Installed::Already),
-        Err(e) => Err(anyhow!(e).context("cannot move the install into place")),
-    }
-}
-
-/// The finished installs under `root`, newest first.
-pub fn installed_versions(root: &Path) -> Vec<String> {
-    let mut versions: Vec<String> = fs::read_dir(root)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|v| is_installed(root, v))
-        .collect();
-    versions.sort_by(|a, b| crate::server_update::compare_versions(b, a));
-    versions
-}
-
-/// Removes every install under `root` but `keep`, and leftover staging folders. Best effort: a
-/// file still in use stays for a later start.
-pub fn remove_other_versions(root: &Path, keep: &str) {
-    for entry in fs::read_dir(root).into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let stale = (is_version(&name) && name != keep) || name.starts_with(".staging-");
-        if stale && entry.path().is_dir() {
-            let _ = fs::remove_dir_all(entry.path());
-        }
-    }
+pub(super) fn client(stall: Duration) -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent("troupe-rune-handoff")
+        .connect_timeout(Duration::from_secs(30))
+        .read_timeout(stall)
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
 }
 
 fn http_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .user_agent("troupe-rune-handoff")
-            .timeout(Duration::from_secs(600))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new())
-    })
+    CLIENT.get_or_init(|| client(STALL))
 }
 
-/// Where the manifest comes from: the nightly release, or the `TROUPE_RUNE_MANIFEST_URL`
-/// override.
-#[derive(Clone, Debug)]
+/// The archive download's bytes so far and its size (0 when unknown), for the Settings row.
+static RECEIVED: AtomicU64 = AtomicU64::new(0);
+static TOTAL: AtomicU64 = AtomicU64::new(0);
+
+pub fn progress() -> (u64, u64) {
+    (
+        RECEIVED.load(Ordering::Relaxed),
+        TOTAL.load(Ordering::Relaxed),
+    )
+}
+
+pub(super) fn report(received: u64, total: u64) {
+    RECEIVED.store(received, Ordering::Relaxed);
+    TOTAL.store(total, Ordering::Relaxed);
+}
+
+/// Where the manifest comes from: the project's release ([`rune_manifest_url`] for the
+/// shell's channel and version), or the `TROUPE_RUNE_MANIFEST_URL` override.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
-    Release,
+    Release(String),
     Url(String),
     File(PathBuf),
 }
 
 impl Source {
-    pub fn from_env() -> Source {
+    /// The override when set, else the release manifest for `shell` on `channel`.
+    pub fn for_shell(shell: &Shell, channel: Channel) -> Source {
         match crate::brand_env::value("RUNE_MANIFEST_URL").map(|v| v.trim().to_owned()) {
             Some(v) if v.starts_with("https://") || v.starts_with("http://") => Source::Url(v),
             Some(v) if !v.is_empty() => {
                 Source::File(PathBuf::from(v.strip_prefix("file://").unwrap_or(&v)))
             }
-            _ => Source::Release,
+            _ => Source::release(shell, channel),
         }
+    }
+
+    /// The release manifest for `shell` on `channel`: on stable the immutable manifest of the
+    /// shell's own release, on nightly the moving one.
+    pub fn release(shell: &Shell, channel: Channel) -> Source {
+        Source::Release(rune_manifest_url(channel, &shell.version))
     }
 }
 
 async fn get(url: &str, cap: usize) -> Result<Vec<u8>> {
-    let response = http_client()
+    get_with(http_client(), url, cap, |_, _| {}).await
+}
+
+/// Reads `url` into memory, at most `cap` bytes, reporting `(received, total)` as it goes.
+pub(super) async fn get_with(
+    client: &reqwest::Client,
+    url: &str,
+    cap: usize,
+    mut progress: impl FnMut(u64, u64),
+) -> Result<Vec<u8>> {
+    let response = client
         .get(url)
         .send()
         .await
@@ -394,6 +165,7 @@ async fn get(url: &str, cap: usize) -> Result<Vec<u8>> {
     {
         bail!("the download is larger than {cap} bytes");
     }
+    let total = response.content_length().unwrap_or(0);
     let mut buf = Vec::new();
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
@@ -402,26 +174,38 @@ async fn get(url: &str, cap: usize) -> Result<Vec<u8>> {
             bail!("the download is larger than {cap} bytes");
         }
         buf.extend_from_slice(&chunk);
+        progress(buf.len() as u64, total);
     }
     Ok(buf)
 }
 
 pub async fn fetch_manifest(source: &Source) -> Result<Manifest> {
     let bytes = match source {
-        Source::Release => get(MANIFEST_URL, 1024 * 1024).await?,
-        Source::Url(url) => get(url, 1024 * 1024).await?,
-        Source::File(path) => fs::read(path).context("cannot read the local rune-nightly.json")?,
+        Source::Release(url) | Source::Url(url) => get(url, 1024 * 1024).await?,
+        Source::File(path) => fs::read(path).context("cannot read the local Rune manifest")?,
     };
-    serde_json::from_slice(&bytes).context("rune-nightly.json is not a manifest")
+    serde_json::from_slice(&bytes).context("the Rune manifest is not a manifest")
 }
 
-pub async fn fetch_archive(source: &Source, asset: &Asset) -> Result<Vec<u8>> {
+/// Downloads `asset`. `show` feeds the Settings row's progress; only the foreground "Use
+/// Rune" install sets it, so a background download never moves the row (#2793).
+pub async fn fetch_archive(source: &Source, asset: &Asset, show: bool) -> Result<Vec<u8>> {
     match source {
-        Source::Release => {
-            validate_binary_url(&asset.url)?;
-            get(&asset.url, MAX_ARCHIVE_BYTES).await
+        Source::Release(_) | Source::Url(_) => {
+            // Only the project's releases; a local override may point anywhere.
+            if matches!(source, Source::Release(_)) {
+                validate_binary_url(&asset.url)?;
+            }
+            if show {
+                report(0, asset.size);
+            }
+            get_with(http_client(), &asset.url, MAX_ARCHIVE_BYTES, |got, len| {
+                if show {
+                    report(got, if len > 0 { len } else { asset.size })
+                }
+            })
+            .await
         }
-        Source::Url(_) => get(&asset.url, MAX_ARCHIVE_BYTES).await,
         // A local manifest's archives sit beside it, under the names it gives.
         Source::File(path) => {
             let dir = path.parent().unwrap_or(Path::new("."));
@@ -430,17 +214,33 @@ pub async fn fetch_archive(source: &Source, asset: &Asset) -> Result<Vec<u8>> {
     }
 }
 
-/// Downloads and installs the manifest's archive for this platform into `root`, newer or not.
-/// Returns the manifest's version.
-pub async fn fetch_and_install(root: &Path, source: &Source) -> Result<(String, Installed)> {
+/// Whether `shell` may run the manifest's `offered` version: on stable only its own version,
+/// on nightly any.
+pub fn runs_on(shell: &Shell, offered: &str) -> bool {
+    shell.newest_fallback || offered == shell.version
+}
+
+/// The foreground "Use Rune" install: downloads and installs the manifest's archive for this
+/// platform into `root`, reporting progress from 0. On stable the manifest must be this app's
+/// own version. Returns the manifest's version.
+pub async fn fetch_and_install(
+    root: &Path,
+    source: &Source,
+    shell: &Shell,
+) -> Result<(String, Installed)> {
+    // A retry starts from 0, not from where the last attempt stopped (#2793).
+    report(0, 0);
     let platform = platform_key().ok_or_else(|| anyhow!("no Rune build for this computer"))?;
     let manifest = fetch_manifest(source).await?;
+    if !runs_on(shell, &manifest.version) {
+        bail!("the Rune manifest is not for this Troupe version");
+    }
     let asset = manifest.asset(platform)?.clone();
     if is_installed(root, &manifest.version) {
         return Ok((manifest.version, Installed::Already));
     }
     let key = public_key()?;
-    let bytes = fetch_archive(source, &asset).await?;
+    let bytes = fetch_archive(source, &asset, true).await?;
     let installed = install(root, &manifest.version, &asset, &bytes, &key)?;
     Ok((manifest.version, installed))
 }

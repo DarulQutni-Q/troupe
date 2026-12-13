@@ -1,6 +1,7 @@
-//! `troupe-server --browser-host`: register an agent browser host backed by
+//! `troupe-server`'s agent browser host: register a browser host backed by
 //! a Chromium on this host, so the `browser` tool works without the desktop
-//! app. Off by default; without the flag the tool keeps answering
+//! app. On by default when a browser is found; with `--no-browser-host`,
+//! `TROUPE_BROWSER_HOST=0` or no browser the tool keeps answering
 //! `capability_unavailable`.
 //!
 //! The host reuses the desktop's automation core unchanged: origin consent
@@ -23,30 +24,39 @@ use crate::browser_automation::engine::chromium::{launch, ChromiumEngine, Tabs};
 use crate::browser_automation::hosted::HostedSurface;
 use crate::browser_automation::{self, DesktopBrowserHost, HostServices};
 use crate::browser_host::BrowserHost;
-use crate::web::desktop_mode::BrowserHostOptions;
+use crate::web::desktop_mode::{BrowserHostOptions, NO_SANDBOX_FLAG};
 use crate::web::{EventSink, ProjectRegistry, WsRelaySink};
 
 /// State-dir folder of everything the browser host writes.
 const ROOT_DIR: &str = "browser-host";
 
-/// Find a browser, start the perimeter and register the host. On error
-/// the server keeps running without a browser host.
+/// Find a browser, start the perimeter and register the host. No browser on
+/// this host is one info line and `Ok`: the server runs without a browser
+/// host. On error the server also keeps running without one.
 ///
 /// # Errors
-/// No browser on this host, or the perimeter could not bind.
+/// The perimeter could not bind, or the permission rendezvous is missing.
 pub async fn install(
     options: BrowserHostOptions,
+    no_sandbox_because: Option<&str>,
     state_dir: &Path,
     relay: &Arc<WsRelaySink>,
     persistence: &Arc<SessionPersistence>,
     registry: &Arc<ProjectRegistry>,
 ) -> Result<(), String> {
-    let binary = launch::find().ok_or_else(|| {
-        format!(
-            "no Chrome, Edge or Chromium found; install one or set {}",
+    let Some(binary) = launch::find() else {
+        tracing::info!(
+            "browser host off: no Chrome, Edge or Chromium found; install one or set {}",
             launch::PATH_VAR
-        )
-    })?;
+        );
+        return Ok(());
+    };
+    if options.no_sandbox {
+        tracing::warn!(
+            "Chromium runs without its sandbox ({}); a compromised tab is not contained by it",
+            no_sandbox_because.unwrap_or(NO_SANDBOX_FLAG)
+        );
+    }
     let internal = if options.allow_internal {
         InternalAddresses::Allow
     } else {
@@ -103,7 +113,6 @@ pub async fn install(
     profile_control.attach(host.profile_control());
     browser_automation::set_browser_host(host);
     tracing::info!(
-        target: "termul::web::hosted_browser",
         internal = ?internal,
         no_sandbox = options.no_sandbox,
         "browser host registered"
@@ -146,9 +155,11 @@ pub async fn conformance_host(
     sinks: Vec<Arc<dyn EventSink>>,
     services: HostServices,
 ) -> Option<Arc<dyn crate::browser_automation::engine::BrowserEngine>> {
-    use crate::browser_automation::engine::chromium::LocalSource;
+    use crate::browser_automation::engine::chromium::{BrowserSource, LocalSource};
+    use crate::browser_automation::engine::profile::DataStore;
 
     let binary = launch::find()?;
+    #[cfg(unix)]
     {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         std::fs::DirBuilder::new()
@@ -157,6 +168,10 @@ pub async fn conformance_host(
             .create(data)
             .ok()?;
         let _ = std::fs::set_permissions(data, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(data).ok()?;
     }
     let perimeter = Perimeter::start(InternalAddresses::Allow).await.ok()?;
     let policy = perimeter.policy();
@@ -168,6 +183,12 @@ pub async fn conformance_host(
         true,
         perimeter,
     ));
+    if let Err(error) = source.browser_for("conformance", &DataStore::Global).await {
+        tracing::warn!(
+            %error,
+            "chromium conformance prewarm failed"
+        );
+    }
     let tabs = Arc::new(Tabs::new(source, policy));
     let host = DesktopBrowserHost::hosted(
         Arc::new(HostedSurface {

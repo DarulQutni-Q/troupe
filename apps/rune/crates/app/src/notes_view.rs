@@ -2,6 +2,7 @@
 //! the chat's note cards newest-on-top, excerpt wells that jump back to their source message,
 //! comment editing, deletion with undo, and the foot's quick-add field.
 
+use ui::overlay::FieldMenu as _;
 use model::note_markdown::{CheckItem, NoteSegment};
 use model::notes::{self, NoteColor, NoteKind, ThreadNote};
 use rune::{Color, El, Key, col, el, row, text, text_input};
@@ -29,7 +30,7 @@ fn source_of(s: &State, chat: &str, note: &ThreadNote) -> notes::NoteSource {
     notes::resolve_source(note, messages, s.chat.acp.history_complete(chat))
 }
 
-fn note_card(s: &State, t: &'static Tokens, chat: &str, note: &ThreadNote, phone: bool) -> El {
+fn note_card(s: &State, t: &'static Tokens, chat: &str, note: &ThreadNote, phone: bool, wide: bool) -> El {
     let c = &t.colors;
     let ink = color(t, note);
     let editing = s.chat.notes.editing.as_deref() == Some(&note.id);
@@ -38,44 +39,58 @@ fn note_card(s: &State, t: &'static Tokens, chat: &str, note: &ThreadNote, phone
     let can_jump = matches!(source, notes::NoteSource::Live { .. }) || (matches!(source, notes::NoteSource::Unloaded) && note.source_message_id.is_some());
     let title = notes::note_title(note);
     let id = note.id.clone();
-    let mut head = row()
-        .w_full()
-        .min_h(if phone { 36.0 } else { 28.0 })
-        .gap(6.0)
-        .items_center()
-        .child(el().size(8.0, 8.0).radius(4.0).fill(ink).a11y_hidden())
-        .child(
-            text(notes::note_kind_label(note))
-                .font(sans(11.0, 600.0, 14.0))
-                .color(c.muted_foreground)
-                .single_line(),
-        )
-        .child(el().grow(1.0));
-    let (mention_chat, mention_id) = (chat.to_owned(), id.clone());
-    head = head.child(
-        IconActionButton::new(&i::AT_SIGN, "Mention in the composer")
-            .size(IconActionSize::Sm)
-            .build(t)
-            .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| s.mention_note(&mention_chat, &mention_id, tx)),
-    );
+    // The card's footer meta (`NoteCard`'s footer): the author, a middle dot, then the relative
+    // time. The kind lives in the card's accessible label.
+    let relative = model::remote_cache::format_relative_time_ms(note.created_at.max(0.0) as u64, crate::ids::now_ms() as u64);
+    let mut meta = row().items_center().gap(4.0).min_w(0.0).grow(1.0).help(notes::note_kind_label(note));
+    if let Some(author) = note.source_author.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+        meta = meta
+            .child(text(author.to_owned()).font(sans(11.0, 400.0, 15.0)).color(c.muted_foreground).single_line().truncate().min_w(0.0))
+            .child(text("·").font(sans(11.0, 400.0, 15.0)).color(c.muted_foreground).a11y_hidden());
+    }
+    meta = meta.child(text(relative).font(sans(11.0, 400.0, 15.0)).color(c.muted_foreground).single_line());
+    // The card's actions: hidden until the card is hovered or holds focus, and always shown on a
+    // touch screen (`NoteCard`'s `opacity-0 … pointer-coarse:opacity-100`). Editing hides them.
+    let mut actions = row().key(format!("note-actions-{id}")).gap(if phone { 12.0 } else { 2.0 }).items_center();
+    if !phone {
+        actions = actions.group_opacity(0.0, 1.0);
+    }
     if !editing {
+        let (mention_chat, mention_id) = (chat.to_owned(), id.clone());
+        actions = actions.child(
+            IconActionButton::new(&i::AT_SIGN, "Mention in the composer")
+                .size(IconActionSize::Sm)
+                .build(t)
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| s.mention_note(&mention_chat, &mention_id, tx)),
+        );
         let edit_id = id.clone();
-        head = head.child(
+        actions = actions.child(
             IconActionButton::new(&i::EDIT, "Edit note")
                 .size(IconActionSize::Sm)
                 .build(t)
                 .on_press(move |s: &mut State| s.note_start_edit(&edit_id)),
         );
+        let (delete_chat, delete_id) = (chat.to_owned(), id.clone());
+        actions = actions.child(
+            IconActionButton::new(&i::TRASH2, "Delete note")
+                .size(IconActionSize::Sm)
+                .build(t)
+                .on_press(move |s: &mut State| s.note_delete(&delete_chat, &delete_id)),
+        );
     }
-    let (delete_chat, delete_id) = (chat.to_owned(), id.clone());
-    head = head.child(
-        IconActionButton::new(&i::TRASH2, "Delete note")
-            .size(IconActionSize::Sm)
-            .build(t)
-            .on_press(move |s: &mut State| s.note_delete(&delete_chat, &delete_id)),
-    );
+    // Its own line under the note, as React's `<footer>`; the meta hides on a narrow panel
+    // (`@[220px]/notes:flex`) while the actions stay.
+    let mut footer = row()
+        .key(format!("note-footer-{id}"))
+        .w_full()
+        .min_h(if phone { 36.0 } else { 24.0 })
+        .gap(6.0)
+        .items_center()
+        .child(el().size(8.0, 8.0).radius(4.0).fill(ink).a11y_hidden());
+    footer = if wide { footer.child(meta) } else { footer.child(el().grow(1.0)) };
+    footer = footer.child(actions);
 
-    let mut body = col().w_full().gap(8.0).child(head);
+    let mut body = col().w_full().gap(8.0);
     if note.kind == NoteKind::Excerpt {
         let excerpt = note.excerpt.clone().unwrap_or_default();
         let mut well = col()
@@ -99,7 +114,7 @@ fn note_card(s: &State, t: &'static Tokens, chat: &str, note: &ThreadNote, phone
                 .role("button")
                 .label(format!("Jump to the excerpt in the chat: {title}"))
                 .focusable(true)
-                .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| s.note_jump(&jump_chat, &jump_id, tx));
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| s.note_jump(&jump_chat, &jump_id, tx));
         } else if matches!(source, notes::NoteSource::Gone) {
             well = well.child(
                 text("The message this came from was deleted or compacted")
@@ -114,6 +129,7 @@ fn note_card(s: &State, t: &'static Tokens, chat: &str, note: &ThreadNote, phone
     if editing {
         let edit = s.chat.notes.edits.get(&note.id).cloned().unwrap_or_else(|| rune::TextEdit::new(&note.comment));
         let (edit_chat, edit_id, cancel_id) = (chat.to_owned(), id.clone(), id.clone());
+        let seed = note.comment.clone();
         let field = text_input(&edit, sans(if phone { 15.0 } else { 13.0 }, 400.0, 19.0))
             .key(format!("note-edit-{id}"))
             .label(if note.kind == NoteKind::Excerpt { "Your note on this excerpt" } else { "Note" })
@@ -126,8 +142,8 @@ fn note_card(s: &State, t: &'static Tokens, chat: &str, note: &ThreadNote, phone
             .radius(8.0)
             .fill(c.card)
             .border(1.0, c.field_border)
-            .focus_ring(1.0, 0.0, c.focus_ring)
-            .on_edit(rune::edit_access(move |s: &mut State| s.chat.notes.edits.entry(edit_id.clone()).or_insert_with(|| rune::TextEdit::new(""))));
+            .focus_within_ring(1.0, -1.0, c.focus_ring)
+            .on_edit_menu(rune::edit_access(move |s: &mut State| s.chat.notes.edits.entry(edit_id.clone()).or_insert_with(|| rune::TextEdit::new(&seed))));
         let save_chat = edit_chat.clone();
         let save_id = id.clone();
         let buttons = row()
@@ -160,14 +176,19 @@ fn note_card(s: &State, t: &'static Tokens, chat: &str, note: &ThreadNote, phone
         );
     }
 
-    col()
+    let mut card = col()
         .key(format!("note-card-{id}"))
         .w_full()
+        .gap(8.0)
         .padding(10.0)
         .radius(10.0)
         .fill(c.card)
-        .border(1.0, c.border)
-        .child(body)
+        .border(1.0, c.border);
+    // The hover group its actions read (`group-hover/card`).
+    if !phone {
+        card = card.hover_group();
+    }
+    card.child(body).child(footer)
 }
 
 fn quick_add(s: &State, t: &'static Tokens, chat: &str, phone: bool) -> El {
@@ -194,7 +215,7 @@ fn quick_add_field(t: &'static Tokens, chat: &str, draft: &rune::TextEdit, phone
         .min_h(if phone { 40.0 } else { 28.0 })
         .px(10.0)
         .py(5.0)
-        .on_edit(rune::edit_access(move |s: &mut State| s.chat.notes.draft_mut(&chat_edit)))
+        .on_edit_menu(rune::edit_access(move |s: &mut State| s.chat.notes.draft_mut(&chat_edit)))
         .on_input_key(move |s: &mut State, key: &rune::KeyEvent, _tx: &mut rune::Tx| {
             if key.key == Key::Enter && !key.mods.shift {
                 s.submit_note(&chat_key);
@@ -247,6 +268,9 @@ pub fn panel(s: &State, t: &'static Tokens, chat: Option<&str>, phone: bool) -> 
         );
     }
     let notes = s.notes_of(chat);
+    // React's notes container query (`@[220px]/notes`): the meta line hides on a narrow side
+    // panel. The phone sheet is always wide enough.
+    let wide = phone || s.width(crate::Edge::SidePanel) >= 220.0;
     let mut list = col()
         .key(format!("notes-list-{chat}"))
         .w_full()
@@ -255,7 +279,10 @@ pub fn panel(s: &State, t: &'static Tokens, chat: Option<&str>, phone: bool) -> 
         .gap(8.0)
         .padding(8.0)
         .scroll(rune::ScrollSpec { stick_bottom: false });
+    // The Save to Notes chip held over the list: where its excerpt would land.
+    let slot = s.note_drop_slot(chat);
     if notes.is_empty() {
+        let active = slot.is_some();
         list = list.child(
             col()
                 .key("notes-empty-drop-zone")
@@ -264,15 +291,23 @@ pub fn panel(s: &State, t: &'static Tokens, chat: Option<&str>, phone: bool) -> 
                 .center()
                 .gap(4.0)
                 .radius(8.0)
-                .border(1.0, c.border)
-                .padding(16.0)
-                // Dropping a selection here is not supported in Rune yet, so only the button path.
-                .child(text("No notes yet").font(sans(12.0, 500.0, 16.0)).color(c.foreground))
-                .child(text("Select chat text and click Save to Notes").font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).wrap()),
+                .border(1.0, if active { c.primary_fill } else { c.border })
+                .fill(if active { c.primary_fill.alpha(0.04) } else { rune::Color::TRANSPARENT })
+                .px(16.0)
+                .py(32.0)
+                // Nothing drags onto the phone's Notes sheet, so it names only the button.
+                .child(text(if phone { "No notes yet" } else { "Drop a selection here" }).font(sans(12.0, 500.0, 16.0)).color(c.foreground))
+                .child(text(if phone { "Select chat text and tap Save to Notes" } else { "or select chat text and click Save to Notes" }).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).wrap().center()),
         );
     } else {
-        for note in notes {
-            list = list.child(note_card(s, t, chat, note, phone));
+        for (n, note) in notes.iter().enumerate() {
+            if slot == Some(n) {
+                list = list.child(drop_line(t, n));
+            }
+            list = list.child(note_card(s, t, chat, note, phone, wide));
+        }
+        if slot == Some(notes.len()) {
+            list = list.child(drop_line(t, notes.len()));
         }
     }
     col()
@@ -284,6 +319,12 @@ pub fn panel(s: &State, t: &'static Tokens, chat: Option<&str>, phone: bool) -> 
         .child(col().w_full().border_sides([0.5, 0.0, 0.0, 0.0], c.border).padding(8.0).child(quick_add(s, t, chat, phone)))
 }
 
+/// `DropLine`: a 2 px bar between two cards; its negative margins cancel its height and the
+/// extra gap, so the cards do not move.
+fn drop_line(t: &'static Tokens, slot: usize) -> El {
+    rune::el().key(format!("notes-drop-line-{slot}")).w_full().h(2.0).my(-5.0).radius(1.0).fill(t.colors.primary_fill).a11y_hidden()
+}
+
 /// The phone sheet title's chat notes.
 pub const NOTES_SHEET: &str = "phone-notes";
 
@@ -292,7 +333,11 @@ fn note_markdown(t: &'static Tokens, chat: &str, id: &str, source: &str, phone: 
     let mut out = col().w_full().gap(4.0);
     for (n, segment) in model::note_markdown::note_segments(source).into_iter().enumerate() {
         out = out.child(match segment {
-            NoteSegment::Prose(md) => ui::markdown::prose::<State>(t, &format!("note-md-{id}-{n}"), &md, false, &Hooks::default()),
+            NoteSegment::Prose(md) => {
+                let mut hooks = Hooks::default();
+                crate::link_open::bind(&mut hooks);
+                ui::markdown::prose::<State>(t, &format!("note-md-{id}-{n}"), &md, false, &hooks)
+            },
             NoteSegment::Checklist(items) => col().w_full().children(items.into_iter().map(|item| check_row(t, chat, id, item, phone))),
         });
     }
@@ -401,5 +446,5 @@ fn rail_dot(t: &'static Tokens, chat: &str, note: &ThreadNote) -> El {
         .radius(RAIL_WIDTH / 2.0)
         .focusable(true)
         .child(el().size(6.0, 6.0).radius(3.0).fill(color(t, note)).border(2.0, t.colors.background).a11y_hidden())
-        .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| s.note_jump(&jump_chat, &jump_id, tx))
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| s.note_jump(&jump_chat, &jump_id, tx))
 }

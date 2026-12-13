@@ -1,6 +1,8 @@
 //! One module per base component of `src/renderer/components/ui/`.
 
 pub mod accordion;
+#[cfg(test)]
+mod accordion_tests;
 pub mod badge;
 pub mod bubble;
 pub mod button;
@@ -20,6 +22,8 @@ pub mod resizable;
 pub mod scroll_area;
 pub mod separator;
 pub mod shimmer_text;
+#[cfg(test)]
+mod shimmer_text_tests;
 pub mod skeleton;
 pub mod spinner;
 pub mod switch;
@@ -29,20 +33,20 @@ pub mod write_gate;
 
 pub use accordion::{Accordion, AccordionItem};
 pub use badge::{Badge, BadgeVariant};
-pub use bubble::{Bubble, BubbleAlign, BubbleLink, BubbleVariant, bubble_group, bubble_reactions};
+pub use bubble::{Bubble, BubbleAlign, BubbleChip, BubbleLink, BubbleVariant, ChipGlyph, ChipLink, ChipPaint, bubble_group, bubble_reactions};
 pub use button::{Button, ButtonPin, ButtonSize, ButtonVariant};
 pub use collapsible::Collapsible;
 pub use count_badge::CountBadge;
 pub use diff_stat_counts::diff_stat_counts;
 pub use icon_action_button::{IconActionButton, IconActionSize, icon_action_group};
-pub use icon_swap::icon_swap;
+pub use icon_swap::{icon_swap, icon_swap_hover};
 pub use input::Input;
 pub use kbd::kbd;
 pub use label::label;
 pub use marker::{Marker, MarkerVariant};
 pub use marquee_text::marquee_text;
 pub use message::{Message, MessageAlign};
-pub use panel_styles::{Segmented, panel_field, panel_header, panel_icon_button, pressed_toggle, quiet_icon_button};
+pub use panel_styles::{Segmented, panel_field, panel_header, panel_icon_button, panel_icon_toggle, pressed_toggle, quiet_icon_button};
 pub use resizable::{ResizableDirection, resizable_handle};
 pub use scroll_area::scroll_area;
 pub use separator::{Orientation, separator};

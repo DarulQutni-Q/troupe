@@ -1,7 +1,7 @@
 use model::editor::{Draft, Effect, Event, Read, sha256_hex};
 use rune::{Ime, Key, KeyEvent, Mods};
 
-use super::{Editors, Outcome};
+use super::{EditorSlot, Editors, Outcome};
 
 const PATH: &str = "/p/main.rs";
 
@@ -164,4 +164,58 @@ fn a_line_asked_for_before_the_file_loads_takes_the_caret_once_it_does() {
     let mut ready = loaded("x\ny\n", None, 1.0);
     ready.reveal_line(PATH, 2);
     assert_eq!(ready.docs.docs[PATH].editor.line_col(), (2, 1), "a loaded file moves at once");
+}
+
+#[test]
+fn the_close_slot_names_saving_reloading_and_the_saved_check() {
+    let mut fresh = Editors::default();
+    fresh.open(PATH, None);
+    assert_eq!(fresh.editor_slot(PATH), EditorSlot::Idle, "the first read is not a reload");
+    let mut e = loaded("fn a() {}\n", None, 1.0);
+    e.now = 5_000.0;
+    e.step(Event::Reload { path: PATH.into() });
+    assert_eq!(e.editor_slot(PATH), EditorSlot::Reloading);
+    e.step(Event::Loaded {
+        path: PATH.into(),
+        result: Ok(Read { content: "fn a() {}\n".into(), modified_at: 2.0, content_hash: Some(sha256_hex("fn a() {}\n")) }),
+    });
+    assert_eq!(e.editor_slot(PATH), EditorSlot::Idle);
+    e.step(Event::Save { path: PATH.into() });
+    assert_eq!(e.editor_slot(PATH), EditorSlot::Idle, "a clean file does not flash saved");
+    e.key(PATH, &key(Key::End, Mods::default()));
+    e.key(PATH, &key(Key::Text("!".into()), Mods::default()));
+    e.effects.clear();
+    e.step(Event::Save { path: PATH.into() });
+    assert_eq!(e.editor_slot(PATH), EditorSlot::Saving);
+    let content = e.docs.docs[PATH].editor.text();
+    e.step(Event::Written { path: PATH.into(), content, result: Ok(()) });
+    assert_eq!(e.editor_slot(PATH), EditorSlot::Saved);
+    e.now = 6_400.0;
+    assert!(!e.expire_saved_flash(), "100 ms short of 1500");
+    e.now = 6_500.0;
+    assert!(e.expire_saved_flash());
+    assert_eq!(e.editor_slot(PATH), EditorSlot::Idle);
+}
+
+/// AltGr text (`@` on a German layout, `ą` on a Polish one) reaches the web editor as an input
+/// method commit (the page's `altGrTextBridge` keeps its Ctrl+Alt keydown from Rune), and Mod-Alt
+/// chords keep CodeMirror's bindings: Mod-Alt-g is go to line, Mod-Alt-f replace on macOS, and
+/// the window's Ctrl+Alt+B and Ctrl+Shift+Alt+N pass through.
+#[test]
+fn altgr_text_types_and_mod_alt_chords_keep_their_bindings() {
+    let mut e = loaded("ab", None, 1.0);
+    e.focused = Some(PATH.into());
+    assert_eq!(e.key(PATH, &key(Key::End, Mods::default())), Outcome::Handled);
+    assert!(e.ime(&Ime::Commit("@".into())));
+    assert!(e.ime(&Ime::Commit("ą".into())));
+    assert_eq!(text(&e), "ab@ą");
+
+    let mod_alt = Mods { cmd: true, ctrl: !cfg!(target_os = "macos"), alt: true, ..Mods::default() };
+    assert_eq!(e.key(PATH, &key(Key::Command('g'), mod_alt)), Outcome::Focus(super::Field::GoTo));
+    assert_eq!(e.key(PATH, &key(Key::Escape, Mods::default())), Outcome::Handled);
+    let find = if cfg!(target_os = "macos") { super::Field::Replace } else { super::Field::Query };
+    assert_eq!(e.key(PATH, &key(Key::Command('f'), mod_alt)), Outcome::Focus(find));
+    assert_eq!(e.key(PATH, &key(Key::Command('b'), mod_alt)), Outcome::Ignored);
+    assert_eq!(e.key(PATH, &key(Key::Command('n'), Mods { shift: true, ..mod_alt })), Outcome::Ignored);
+    assert_eq!(text(&e), "ab@ą");
 }

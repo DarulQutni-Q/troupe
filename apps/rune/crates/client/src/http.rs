@@ -41,7 +41,7 @@ pub struct HttpRequest {
 }
 
 /// Paths whose request bodies carry secret values.
-const SECRET_PATHS: &[&str] = &["/api/automation-secrets"];
+const SECRET_PATHS: &[&str] = &["/api/automation-secrets", "/host/project-secrets"];
 
 impl std::fmt::Debug for HttpRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -58,6 +58,13 @@ impl std::fmt::Debug for HttpRequest {
     }
 }
 
+/// How long an ordinary request may take, in milliseconds.
+pub const HTTP_BUDGET_MS: u64 = 30_000;
+
+/// `POST /projects/ensure-repo` clones the repository before it answers, and the host gives a
+/// clone 180 s: its reply gets the same 240 s React gives `projects.ensure_repo`.
+pub const ENSURE_REPO_BUDGET_MS: u64 = 240_000;
+
 impl HttpRequest {
     #[must_use]
     pub fn get(path: &str) -> Self {
@@ -66,6 +73,16 @@ impl HttpRequest {
             path: path.to_owned(),
             body: None,
             command_id: None,
+        }
+    }
+
+    /// How long this request may take before it is given up, in milliseconds.
+    #[must_use]
+    pub fn budget_ms(&self) -> u64 {
+        if self.method == Method::Post && self.path == "/projects/ensure-repo" {
+            ENSURE_REPO_BUDGET_MS
+        } else {
+            HTTP_BUDGET_MS
         }
     }
 }

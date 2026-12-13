@@ -95,6 +95,9 @@ pub(crate) struct CreateBook {
     evicting: BTreeMap<CreateId, HostError>,
 }
 
+/// The warning a new chat shows when its agent can't take enabled registry servers.
+pub const MCP_SKIPPED: &str = "Some MCP servers were skipped";
+
 /// `selectMcpServersForAgent`: the enabled registry servers the agent can
 /// start, as the wire sends them, and the names of the ones it cannot.
 pub(crate) fn select_mcp_servers(
@@ -156,6 +159,17 @@ fn is_absolute(path: &str) -> bool {
 }
 
 impl State {
+    /// The enabled registry servers a new chat on `agent_id` starts with, as
+    /// `createSession` picks them when its caller names none, and the names of
+    /// the enabled servers the agent's known capabilities can't take.
+    pub fn registry_mcp_servers(&self, agent_id: &str) -> (Vec<Value>, Vec<String>) {
+        let capabilities = self
+            .agents
+            .get(agent_id)
+            .and_then(|agent| agent.get("capabilities"));
+        select_mcp_servers(&self.mcp_servers, capabilities)
+    }
+
     /// `additionalWorkspaceRoots`: the Project's folder and its worktrees,
     /// for an agent that advertises `additionalDirectories`.
     pub(crate) fn additional_workspace_roots(
@@ -216,16 +230,17 @@ impl State {
         let servers = match mcp_servers {
             Some(servers) => servers,
             None => {
-                let capabilities = self
-                    .agents
-                    .get(&agent_id)
-                    .and_then(|agent| agent.get("capabilities"));
-                let pending = capabilities.is_none_or(Value::is_null);
-                let (servers, skipped) = select_mcp_servers(&self.mcp_servers, capabilities);
-                if !pending && !skipped.is_empty() {
+                let (servers, skipped) = self.registry_mcp_servers(&agent_id);
+                if !skipped.is_empty() {
+                    // The warm prepare is the user-visible createSession this entry serves; a
+                    // launch shows this toast itself with the names. React's createSession gives
+                    // the skipped names as the toast's description, and so does the prepare.
+                    let detail = matches!(by, CreateCaller::Prepare(_))
+                        .then(|| format!("{} require HTTP or SSE support from this agent.", skipped.join(", ")));
                     fx.push(Effect::Toast {
                         level: "warning".into(),
-                        message: "Some MCP servers were skipped".into(),
+                        message: MCP_SKIPPED.into(),
+                        detail,
                     });
                 }
                 servers
@@ -401,6 +416,7 @@ impl State {
             models: advertised("models"),
             config_options: advertised("configOptions")
                 .and_then(|options| options.as_array().cloned()),
+            registry_mcp_servers: None,
         };
         add_advertised_options(&mut session, &created);
         let defaults = carried("creationOptionDefaults").unwrap_or_else(|| {

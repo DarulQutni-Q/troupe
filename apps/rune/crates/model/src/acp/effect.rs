@@ -220,7 +220,13 @@ pub enum Effect {
     /// Save the remembered auth method per config.
     PersistAuthMethods { methods: BTreeMap<String, String> },
     /// Show a toast; `level` is `error`, `warning` or `success`.
-    Toast { level: String, message: String },
+    Toast {
+        level: String,
+        message: String,
+        /// The line under the message (`toast`'s `description`), when the toast has one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
     /// Ask the browser policy views to re-read: a hint may have been lost.
     RequestBrowserPolicyResync,
     /// Hand a `browser_policy_changed` hint to the policy views.
@@ -238,10 +244,13 @@ pub enum Effect {
     /// No session drives this browser tab any more.
     UntrackAgentTab { tab_id: String },
     /// Open the agent's browser tab in the workspace (desktop only).
+    /// `project_id` is the event's project. `None` means the app uses the project on screen.
     OpenAgentBrowserTab {
         tab_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_id: Option<String>,
     },
     /// Close the agent's browser tab and its browser session (desktop only).
     CloseAgentBrowserTab { tab_id: String },

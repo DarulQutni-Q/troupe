@@ -10,6 +10,9 @@
 //! Opened by the classic app (`TROUPE_CLASSIC_EXE`), it offers the way back (`switch_back`).
 
 #![deny(unsafe_code)]
+// A release build on Windows is a GUI app: a console one gets a console window of its own when
+// Explorer or the classic app starts it. Its log goes to the file (`logs`) either way.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod data_lock;
 mod launcher;
@@ -19,6 +22,8 @@ mod paths;
 mod refusal;
 mod services;
 mod switch_back;
+mod whats_new;
+mod updater;
 mod window;
 
 use std::sync::Mutex;
@@ -37,9 +42,11 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let log_file = logs::init(&paths.log_dir);
+    let startup = logs::init(&paths.log_dir);
+    let log_file = startup.file.clone();
     services::set_log_file(log_file.clone());
     troupe_app::set_build_version(env!("CARGO_PKG_VERSION"));
+    whats_new::install(&paths.data_dir);
     troupe_app::set_log_actions(troupe_app::LogActions {
         copy: services::copy_log,
         save_as: |_, tx| services::export_log(tx),
@@ -55,22 +62,26 @@ fn main() {
         paths.data_dir.display(),
         log_file.display()
     );
-    let route = Route::from_hash(&std::env::var("TROUPE_ROUTE").unwrap_or_default());
+    let hash = std::env::var("TROUPE_ROUTE").unwrap_or_default();
+    let route = Route::from_hash(&hash);
     if rune::is_headless() {
         log::info!("[startup] headless run; no server");
-        build(Launch { config: None, route }, None, &paths).run();
+        build(Launch { config: None, route, hash, search: String::new(), device_security: Default::default() }, None, &paths).run();
         return;
     }
     rune::set_app_id("troupe-rune");
+    set_app_icon();
     // The instance id canonicalizes the folder, which needs it to exist.
     if let Err(e) = std::fs::create_dir_all(&paths.data_dir) {
         log::warn!("[startup] cannot create {}: {e}", paths.data_dir.display());
     }
+    updater::wait_for_previous();
     if !rune::single_instance(&paths.instance_id()) {
         log::info!("[instance] troupe-rune already runs on this data dir; it takes focus");
         return;
     }
     let classic = switch_back::classic_exe(|name| std::env::var(name).ok());
+    updater::install(&paths.data_dir, classic.clone());
     if switch_back::install(&paths.data_dir, classic) {
         log::info!("[startup] opened by the classic app; Switch back is offered");
     }
@@ -86,13 +97,48 @@ fn main() {
         }
     };
     log::info!("[startup] server {:?} at {}", started.mode, launcher::redact_url(&started.config.base_url));
-    let app = build(Launch { config: Some(started.config), route }, started.control.as_ref(), &paths);
-    let _tray = services::tray(app.handle());
+    let app = build(Launch { config: Some(started.config), route, hash, search: String::new(), device_security: Default::default() }, started.control.as_ref(), &paths);
+    offer_last_crash(&app, &paths.log_dir, &log_file, startup.rotated);
+    // Linux and Windows run the tray on its own thread, so it can exist before the event loop.
+    // A macOS status item made before NSApplication launches aborts the app on macOS 15, so
+    // there the first ready window makes it (`services::tray_on_ready`).
+    let _tray = if cfg!(target_os = "macos") {
+        services::defer_tray(app.handle());
+        None
+    } else {
+        services::tray(app.handle())
+    };
     *CONTROL.lock().unwrap_or_else(|e| e.into_inner()) = started.control;
     // Rune ends the process right after the quit hooks, so the server stops in its last step.
     rune::fast_exit(stop_server);
     app.run();
     stop_server();
+}
+
+/// Hands the crash the previous run left to the shell, which opens its prompt on the next frame
+/// with the crash file and the end of the application log. The file is consumed as it is read,
+/// so dismissing the prompt, quitting, a re-crash or a prompt that panics can never offer the
+/// same crash twice. Nothing is sent: the prompt only offers to open the report dialog.
+fn offer_last_crash(app: &rune::App<State>, log_dir: &std::path::Path, log_file: &std::path::Path, rotated: bool) {
+    let Some(summary) = logs::read_crash(log_dir) else {
+        return;
+    };
+    // Show once. The shell never renames the file: holding the text is all it does.
+    logs::clear_crash(&logs::crash_file(log_dir));
+    log::info!("[startup] a crash from the previous run is waiting; the shell offers a report");
+    let log = logs::tail(&logs::attached_log(log_file, rotated), logs::ATTACH_MAX_BYTES).map(|tail| tail.text);
+    app.handle().update(move |s, _| s.offer_crash(summary, log));
+}
+
+/// The window's, taskbar's and Dock's icon. On Windows it is the exe's icon resource, which
+/// `build.rs` embeds as id 1; a bare macOS binary has no bundle icon, so it gets the PNG.
+fn set_app_icon() {
+    #[cfg(target_os = "windows")]
+    rune::set_app_icon_resource(1);
+    #[cfg(target_os = "macos")]
+    if let Err(e) = rune::set_app_icon(include_bytes!("../../../../../src-tauri/icons/icon.png").as_slice()) {
+        log::warn!("[startup] no app icon: {e}");
+    }
 }
 
 static CONTROL: Mutex<Option<Control>> = Mutex::new(None);
@@ -104,6 +150,7 @@ fn stop_server() {
     }
     // After the server let go of the data dir, which the classic app locks as it starts.
     switch_back::launch_pending(switch_back::launch);
+    updater::launch_pending();
     log::info!("[startup] quit");
     log::logger().flush();
 }
@@ -113,6 +160,7 @@ fn build(launch: Launch, control: Option<&Control>, paths: &Paths) -> rune::App<
     window::track(&paths.window_file());
     troupe_app::set_notifier(services::notify_notice);
     troupe_app::set_explorer_openers(troupe_app::ExplorerOpeners { open_external: services::open_external, reveal: services::reveal_path });
+    troupe_app::install_remote_hosts_dir(&paths.launcher_dir);
     let mut spec = troupe_app::spec(launch);
     spec.size = window::DEFAULT_SIZE;
     spec.min_size = Some(window::MIN_SIZE);
@@ -126,6 +174,7 @@ fn build(launch: Launch, control: Option<&Control>, paths: &Paths) -> rune::App<
             w.show();
             w.focus();
             log::info!("[window] first frame ready; shown");
+            services::tray_on_ready();
         })
         .on_close(|_, _| window::save())
         .on_quit(|_, _| window::save())
@@ -149,6 +198,9 @@ fn build(launch: Launch, control: Option<&Control>, paths: &Paths) -> rune::App<
         for item in menu::native_items() {
             app = app.menu_item(item);
         }
+        // A titlebar only so the view can hide the traffic lights while the rail is collapsed
+        // (`Cx::set_titlebar`); the window keeps its full-size content and drag regions.
+        app = app.titlebar(ui::shell::mac_titlebar());
         if switch_back::offered() {
             // The app menu (no `.menu(..)`), where macOS apps put a mode switch.
             app = app.menu_item(rune::MenuItem::new(switch_back::LABEL, switch_back::switch_back).id("switch-back-to-classic"));
@@ -158,6 +210,7 @@ fn build(launch: Launch, control: Option<&Control>, paths: &Paths) -> rune::App<
         app = app.titlebar(rune::Titlebar::new(ui::shell::TOP_ROW));
     }
     services::route_clicks(app.handle());
+    updater::attach(app.handle());
     if let Some(control) = control {
         let handle = app.handle();
         control.on_notice(move |notice| {
@@ -168,7 +221,7 @@ fn build(launch: Launch, control: Option<&Control>, paths: &Paths) -> rune::App<
             handle.update(move |s, _| toast(s, notice));
         });
     }
-    automation::install_with(app, troupe_canvas::CanvasCompositor::new())
+    automation::install_with(app, troupe_app::shell_compositor())
 }
 
 /// What the window says when the server stops and comes back. A hidden window says it in a

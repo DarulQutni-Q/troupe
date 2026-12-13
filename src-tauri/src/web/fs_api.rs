@@ -33,7 +33,7 @@ pub(crate) use precondition::Expected;
 pub(crate) use precondition::{sha256_hex, write_checked, write_unchecked, CheckedWrite};
 
 use crate::trackers::git_tracker::GitTracker;
-use crate::web::capabilities::{write_decision, WriteDecision, WriteFlags};
+use crate::web::capabilities::{names_a_proxy, WriteDecision, WriteFlags};
 use crate::web::command_ledger::{fingerprint_of, no_entity, run_http, COMMAND_ID_HEADER};
 use crate::web::ws::AppState;
 
@@ -246,12 +246,107 @@ pub(super) fn check_local_only<T>(
     shared_live_writes_denied: bool,
     route: &str,
 ) -> Option<IpcBody<T>> {
-    let decision = write_decision(
+    check_local_only_with_policy(
+        peer,
+        allow_remote_writes,
+        shared_live_writes_denied,
+        crate::web::host_policy::current(),
+        route,
+    )
+}
+
+fn check_local_only_with_policy<T>(
+    peer: SocketAddr,
+    allow_remote_writes: bool,
+    shared_live_writes_denied: bool,
+    remote_policy: crate::web::host_policy::RemotePolicy,
+    route: &str,
+) -> Option<IpcBody<T>> {
+    check_local_only_with_policy_and_proof(
+        peer,
+        allow_remote_writes,
+        shared_live_writes_denied,
+        remote_policy,
+        false,
+        route,
+    )
+}
+
+/// Whether this HTTP request proved the host-local credential by the same rule
+/// the socket carriers use: the host is token-gated, the peer is a direct
+/// loopback connection (no proxy headers), and shared-live writes are not
+/// denied. The comparison itself is constant-time inside
+/// `WebAuth::accepts_host_local`.
+pub(crate) fn host_local_http_proof(
+    peer: SocketAddr,
+    headers: &HeaderMap,
+    state: &AppState,
+) -> bool {
+    peer.ip().is_loopback()
+        && !state.shared_live_writes_denied
+        && !names_a_proxy(headers)
+        && state.web_auth.as_ref().is_some_and(|gate| {
+            headers
+                .get(troupe_protocol::HOST_LOCAL_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|presented| gate.accepts_host_local(presented))
+        })
+}
+
+fn check_local_only_with_policy_and_headers<T>(
+    peer: SocketAddr,
+    allow_remote_writes: bool,
+    shared_live_writes_denied: bool,
+    remote_policy: crate::web::host_policy::RemotePolicy,
+    state: &AppState,
+    headers: &HeaderMap,
+    route: &str,
+) -> Option<IpcBody<T>> {
+    check_local_only_with_policy_and_proof(
+        peer,
+        allow_remote_writes,
+        shared_live_writes_denied,
+        remote_policy,
+        host_local_http_proof(peer, headers, state),
+        route,
+    )
+}
+
+fn check_local_only_with_headers<T>(
+    peer: SocketAddr,
+    allow_remote_writes: bool,
+    shared_live_writes_denied: bool,
+    state: &AppState,
+    headers: &HeaderMap,
+    route: &str,
+) -> Option<IpcBody<T>> {
+    check_local_only_with_policy_and_headers(
+        peer,
+        allow_remote_writes,
+        shared_live_writes_denied,
+        crate::web::host_policy::current(),
+        state,
+        headers,
+        route,
+    )
+}
+
+pub(crate) fn check_local_only_with_policy_and_proof<T>(
+    peer: SocketAddr,
+    allow_remote_writes: bool,
+    shared_live_writes_denied: bool,
+    remote_policy: crate::web::host_policy::RemotePolicy,
+    host_local_proof: bool,
+    route: &str,
+) -> Option<IpcBody<T>> {
+    let decision = crate::web::capabilities::write_decision_with_policy(
         peer,
         WriteFlags {
             allow_remote_writes,
             shared_live_writes_denied,
         },
+        remote_policy,
+        host_local_proof,
     );
     // Durable boundary log (AGENTS.md): refusals, and non-loopback peers
     // ADMITTED by the operator opt-in (the security-relevant event).
@@ -265,7 +360,9 @@ pub(super) fn check_local_only<T>(
             peer = %peer,
             "remote-write guard ADMITTED (--allow-remote-writes)",
         ),
-        WriteDecision::DeniedSharedLive | WriteDecision::DeniedRemotePeer => tracing::warn!(
+        WriteDecision::DeniedSharedLive
+        | WriteDecision::DeniedRemotePeer
+        | WriteDecision::DeniedAdminPolicy => tracing::warn!(
             target: "termul::web::fs_api",
             route = route,
             peer = %peer,
@@ -294,6 +391,81 @@ pub(super) fn ensure_remote_within_project_root<T>(
         return None;
     }
     crate::web::git_api::ensure_within_project_boundary::<T>(resolved, &state.registry)
+}
+
+fn ensure_remote_within_project_or_scaffolding_root<T>(
+    resolved: &Path,
+    peer: SocketAddr,
+    state: &AppState,
+) -> Option<IpcBody<T>> {
+    if peer.ip().is_loopback() {
+        return None;
+    }
+    if crate::web::connect_api::is_within_linked_connect_scaffolding_workspace(state, resolved) {
+        return None;
+    }
+    crate::web::git_api::ensure_within_project_boundary::<T>(resolved, &state.registry)
+}
+
+/// Where a write to `resolved` lands. `resolve_request_path` keeps a dangling
+/// symlink leaf as is, but the write follows it (`precondition::resolve_symlink`),
+/// so containment and credential checks must see the link's target.
+///
+/// The link target comes from the filesystem, not the request, so a `..` in
+/// it is not request traversal: resolve it the way the kernel will, by
+/// canonicalizing its deepest existing ancestor (which applies `..` after the
+/// preceding components) and re-attaching the missing tail.
+///
+/// A destination that is a host credential (`web::host_secrets`) is refused
+/// with `FORBIDDEN` for every peer, loopback included: a project link to an
+/// absent credential file must not let a write create it.
+fn resolve_write_destination(resolved: &Path) -> Result<PathBuf, (String, &'static str)> {
+    let target = precondition::resolve_symlink(resolved);
+    if target.as_path() == resolved {
+        return Ok(target);
+    }
+    let destination = resolve_existing_ancestor(&target)?;
+    if crate::web::host_secrets::snapshot().covers(&destination) {
+        tracing::warn!("[Security] a file write through a link to a host credential was refused");
+        return Err((
+            "this path holds a host credential and is not served".to_string(),
+            "FORBIDDEN",
+        ));
+    }
+    Ok(destination)
+}
+
+/// Canonicalize the deepest existing ancestor of `path` and re-attach the
+/// missing tail. `..` and `.` may appear in the existing part (the kernel
+/// resolves them); the missing tail must be plain names, because the write
+/// could not create a path through a missing `..` either.
+fn resolve_existing_ancestor(path: &Path) -> Result<PathBuf, (String, &'static str)> {
+    let mut existing = path.to_path_buf();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    while !existing.exists() {
+        match existing.components().next_back() {
+            Some(Component::Normal(name)) => {
+                tail.push(name.to_os_string());
+                existing.pop();
+            }
+            _ => {
+                return Err((
+                    format!("cannot resolve write destination '{}'", path.display()),
+                    "PATH_TRAVERSAL",
+                ));
+            }
+        }
+    }
+    let mut out = existing.canonicalize().map_err(|e| {
+        (
+            format!("failed to resolve path '{}': {e}", path.display()),
+            "READ_ERROR",
+        )
+    })?;
+    for name in tail.iter().rev() {
+        out.push(name);
+    }
+    Ok(out)
 }
 
 /// Return the file extension (including the leading dot) or `None` for files
@@ -543,12 +715,15 @@ fn entry_dto(parent: &Path, name: String, metadata: Option<&fs::Metadata>) -> Di
 pub async fn mkdir(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(req): Json<MkdirRequest>,
 ) -> impl IntoResponse {
-    if let Some(forbidden) = check_local_only::<()>(
+    if let Some(forbidden) = check_local_only_with_headers::<()>(
         peer,
         state.allow_remote_writes,
         state.shared_live_writes_denied,
+        &state,
+        &headers,
         "/fs/mkdir",
     ) {
         return (StatusCode::OK, Json(forbidden));
@@ -559,7 +734,9 @@ pub async fn mkdir(
             return (StatusCode::OK, Json(IpcBody::<()>::err(msg, code)));
         }
     };
-    if let Some(outside) = ensure_remote_within_project_root::<()>(&path, peer, &state) {
+    if let Some(outside) =
+        ensure_remote_within_project_or_scaffolding_root::<()>(&path, peer, &state)
+    {
         return (StatusCode::OK, Json(outside));
     }
     let result = tokio::task::spawn_blocking(move || fs::create_dir_all(&path))
@@ -586,10 +763,12 @@ pub async fn write(
     headers: HeaderMap,
     Json(req): Json<WriteRequest>,
 ) -> impl IntoResponse {
-    if let Some(forbidden) = check_local_only::<()>(
+    if let Some(forbidden) = check_local_only_with_headers::<()>(
         peer,
         state.allow_remote_writes,
         state.shared_live_writes_denied,
+        &state,
+        &headers,
         "/fs/write",
     ) {
         return (StatusCode::OK, Json(forbidden));
@@ -600,7 +779,18 @@ pub async fn write(
             return (StatusCode::OK, Json(IpcBody::<()>::err(msg, code)));
         }
     };
-    if let Some(outside) = ensure_remote_within_project_root::<()>(&path, peer, &state) {
+    // Every peer gets the credential check on the file the write lands on (a
+    // dangling link leaf's target, `..` in it resolved the way the kernel
+    // will); only a remote peer is also confined to the project.
+    let destination = match resolve_write_destination(&path) {
+        Ok(destination) => destination,
+        Err((msg, code)) => {
+            return (StatusCode::OK, Json(IpcBody::<()>::err(msg, code)));
+        }
+    };
+    if let Some(outside) =
+        ensure_remote_within_project_or_scaffolding_root::<()>(&destination, peer, &state)
+    {
         return (StatusCode::OK, Json(outside));
     }
     let content = req.content;
@@ -771,12 +961,15 @@ pub async fn read(State(_state): State<AppState>, Query(q): Query<PathQuery>) ->
 pub async fn info(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Query(q): Query<PathQuery>,
 ) -> impl IntoResponse {
-    if let Some(forbidden) = check_local_only::<FileInfoDto>(
+    if let Some(forbidden) = check_local_only_with_headers::<FileInfoDto>(
         peer,
         state.allow_remote_writes,
         state.shared_live_writes_denied,
+        &state,
+        &headers,
         "/fs/info",
     ) {
         return (StatusCode::OK, Json(forbidden));
@@ -849,12 +1042,15 @@ pub async fn info(
 pub async fn delete(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(req): Json<DeleteRequest>,
 ) -> impl IntoResponse {
-    if let Some(forbidden) = check_local_only::<()>(
+    if let Some(forbidden) = check_local_only_with_headers::<()>(
         peer,
         state.allow_remote_writes,
         state.shared_live_writes_denied,
+        &state,
+        &headers,
         "/fs/delete",
     ) {
         return (StatusCode::OK, Json(forbidden));
@@ -899,10 +1095,12 @@ pub async fn rename(
     headers: HeaderMap,
     Json(req): Json<RenameRequest>,
 ) -> impl IntoResponse {
-    if let Some(forbidden) = check_local_only::<()>(
+    if let Some(forbidden) = check_local_only_with_headers::<()>(
         peer,
         state.allow_remote_writes,
         state.shared_live_writes_denied,
+        &state,
+        &headers,
         "/fs/rename",
     ) {
         return (StatusCode::OK, Json(forbidden));
@@ -968,10 +1166,12 @@ pub async fn copy(
     headers: HeaderMap,
     Json(req): Json<CopyRequest>,
 ) -> impl IntoResponse {
-    if let Some(forbidden) = check_local_only::<()>(
+    if let Some(forbidden) = check_local_only_with_headers::<()>(
         peer,
         state.allow_remote_writes,
         state.shared_live_writes_denied,
+        &state,
+        &headers,
         "/fs/copy",
     ) {
         return (StatusCode::OK, Json(forbidden));
@@ -1015,6 +1215,55 @@ pub async fn copy(
     (StatusCode::OK, Json(body))
 }
 
+/// Where `git init` in `cwd` writes its metadata, when `cwd/.git` redirects
+/// it: the target of a `.git` symlink, or the `gitdir:` of a `.git` file.
+/// `Ok(None)` for an ordinary `.git` directory or no `.git` at all.
+fn git_metadata_redirect(cwd: &Path) -> Result<Option<PathBuf>, (String, &'static str)> {
+    let dot_git = cwd.join(".git");
+    let Ok(meta) = fs::symlink_metadata(&dot_git) else {
+        return Ok(None);
+    };
+    if meta.file_type().is_symlink() {
+        let target = precondition::resolve_symlink(&dot_git);
+        return resolve_existing_ancestor(&target).map(Some);
+    }
+    if !meta.is_file() {
+        return Ok(None);
+    }
+    let content = fs::read_to_string(&dot_git).map_err(|e| {
+        (
+            format!("failed to read '{}': {e}", dot_git.display()),
+            "READ_ERROR",
+        )
+    })?;
+    let Some(gitdir) = content
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("gitdir:"))
+        .map(str::trim)
+        .filter(|gitdir| !gitdir.is_empty())
+    else {
+        // Git refuses a `.git` file without a `gitdir:` line, so nothing is
+        // written through it.
+        return Ok(None);
+    };
+    resolve_existing_ancestor(&cwd.join(gitdir)).map(Some)
+}
+
+/// Refuse `git init` in a scaffolding `cwd` whose `.git` redirects metadata
+/// outside the scaffolding workspace and every registered project root.
+fn ensure_git_metadata_within_allowed_roots<T>(cwd: &Path, state: &AppState) -> Option<IpcBody<T>> {
+    let destination = match git_metadata_redirect(cwd) {
+        Ok(None) => return None,
+        Ok(Some(destination)) => destination,
+        Err((msg, code)) => return Some(IpcBody::err(msg, code)),
+    };
+    if crate::web::connect_api::is_within_linked_connect_scaffolding_workspace(state, &destination)
+    {
+        return None;
+    }
+    crate::web::git_api::ensure_within_project_boundary::<T>(&destination, &state.registry)
+}
+
 /// `POST /git/init` — initialize a git repository in `cwd`. Reuses
 /// `GitTracker::run_git_command(&cwd, &["init"])` (same call the
 /// `#[tauri::command] git_init` makes). Returns `{ success: true }` or
@@ -1032,12 +1281,43 @@ pub async fn copy(
 pub async fn git_init(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(req): Json<GitInitRequest>,
 ) -> impl IntoResponse {
-    let resolved = match super::git_api::resolve_cwd::<()>(&req.cwd, &state, Some(peer), true) {
-        Ok(path) => path,
-        Err((status, body)) => return (status, body),
+    if let Some(forbidden) = check_local_only_with_headers::<()>(
+        peer,
+        state.allow_remote_writes,
+        state.shared_live_writes_denied,
+        &state,
+        &headers,
+        "/git/init",
+    ) {
+        return (StatusCode::OK, Json(forbidden));
+    }
+    let resolved = match resolve_request_path(Path::new(&req.cwd)) {
+        Ok(safe) => safe,
+        Err((msg, code)) => {
+            return (StatusCode::OK, Json(IpcBody::<()>::err(msg, code)));
+        }
     };
+    if crate::web::connect_api::is_within_linked_connect_scaffolding_workspace(&state, &resolved) {
+        // The scaffolding exemption covers `cwd`, but `git init` writes into
+        // `cwd/.git`, which a symlink or a `gitdir:` file can redirect
+        // elsewhere. Admit the redirect only when its destination is itself
+        // inside an allowed root.
+        if let Some(err) = ensure_git_metadata_within_allowed_roots::<()>(&resolved, &state) {
+            tracing::warn!(
+                target: "termul::web::fs_api",
+                route = "/git/init",
+                "git init refused: .git redirects outside the allowed roots",
+            );
+            return (StatusCode::OK, Json(err));
+        }
+    } else if let Some(err) =
+        super::git_api::ensure_within_project_boundary::<()>(&resolved, &state.registry)
+    {
+        return (StatusCode::OK, Json(err));
+    }
     let cwd = match resolved.to_str() {
         Some(s) if !s.is_empty() => s.to_string(),
         _ => {

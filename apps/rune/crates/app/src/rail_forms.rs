@@ -1,6 +1,7 @@
 //! The rail's forms: the new group modal (`NewGroupModal`; the new project modal is
 //! `new_project_view`) and the inline rename field a project or group row turns into.
 
+use ui::overlay::FieldMenu as _;
 use model::projects::{Event as ProjectEvent, ProjectUpdates};
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, text, text_input};
 use theme::Tokens;
@@ -19,6 +20,7 @@ fn field(t: &Tokens, edit: &TextEdit, placeholder: &str, label: &str) -> El {
     let c = &t.colors;
     text_input(edit, sans(14.0, 400.0, 20.0))
         .single_line()
+        .align_y(rune::Align::Center)
         .label(label.to_owned())
         .placeholder(placeholder.to_owned(), c.muted_foreground)
         .color(c.foreground)
@@ -28,7 +30,7 @@ fn field(t: &Tokens, edit: &TextEdit, placeholder: &str, label: &str) -> El {
         .radius(4.0)
         .fill(c.secondary)
         .border(1.0, c.border)
-        .focus_ring(1.0, 0.0, c.focus_ring)
+        .focus_within_ring(1.0, -1.0, c.focus_ring)
 }
 
 /// A field's caption (`block text-xs font-medium text-muted-foreground mb-1`).
@@ -53,11 +55,11 @@ fn new_group(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
         t,
         &s.rail.group_name,
         "Enter group name...",
-        "Group Folder Name",
+        "Group folder name",
     )
     .key("group-name")
     .autofocus()
-    .on_edit(|s: &mut State| &mut s.rail.group_name)
+    .on_edit_menu(|s: &mut State| &mut s.rail.group_name)
     .on_submit(|s: &mut State, _tx: &mut Tx| s.create_group());
     let cancel = Button::new("Cancel")
         .variant(ButtonVariant::Ghost)
@@ -71,11 +73,11 @@ fn new_group(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
         .build(t)
         .key("create")
         .on_press(|s: &mut State| s.create_group());
-    Modal::new(NEW_GROUP, "Create New Group")
+    Modal::new(NEW_GROUP, "Create new group")
         .child(
             col()
                 .w_full()
-                .child(caption(t, "Group Folder Name"))
+                .child(caption(t, "Group folder name"))
                 .child(name),
         )
         .footer(cancel)
@@ -90,6 +92,7 @@ pub fn rename_field(t: &Tokens, edit: &TextEdit) -> El {
     let c = &t.colors;
     text_input(edit, sans(12.0, 400.0, 16.0))
         .single_line()
+        .align_y(rune::Align::Center)
         .key(RENAME_FIELD)
         .label("Rename")
         .color(c.foreground)
@@ -100,7 +103,7 @@ pub fn rename_field(t: &Tokens, edit: &TextEdit) -> El {
         .radius(4.0)
         .fill(c.card)
         .border(1.0, c.border)
-        .on_edit(|s: &mut State| {
+        .on_edit_menu(|s: &mut State| {
             &mut s
                 .rail
                 .rename
@@ -120,7 +123,43 @@ pub fn rename_field(t: &Tokens, edit: &TextEdit) -> El {
         })
 }
 
+/// A chat row's rename field (`RailChatRenameField`), for project and quick chats: 30 px
+/// tall, inset 8 px, Return or focus leaving it saves, and Escape cancels.
+pub fn chat_rename_field(t: &Tokens, edit: &TextEdit, title: &str) -> El {
+    let c = &t.colors;
+    rune::el().w_full().px(8.0).child(
+        rename_field(t, edit)
+            .label(format!("Rename {title}"))
+            .w_full()
+            .h(30.0)
+            .px(8.0)
+            .radius(6.0)
+            .fill(c.background),
+    )
+}
+
 impl State {
+    /// `onBlur={() => onSave(id)}` on the chat rename field: once the field has
+    /// held focus, focus anywhere else saves like Return. Escape and Return already closed the
+    /// field, so they never reach here. True when it saved.
+    pub(crate) fn chat_rename_blur_tick(&mut self, focused: Option<&str>) -> bool {
+        if !self.rail.rename.as_ref().is_some_and(|r| matches!(r.target, Paint::Chat(_))) {
+            self.rail.rename_focused = false;
+            return false;
+        }
+        if focused == Some(RENAME_FIELD) {
+            self.rail.rename_focused = true;
+            return false;
+        }
+        if !self.rail.rename_focused {
+            return false;
+        }
+        self.rail.rename_focused = false;
+        log::info!("[rail] the chat rename field lost focus; saving");
+        self.save_rename();
+        true
+    }
+
     fn create_group(&mut self) {
         let name = self.rail.group_name.text.trim().to_owned();
         if name.is_empty() {
@@ -143,6 +182,24 @@ impl State {
         self.close(NEW_GROUP);
     }
 
+    /// Opens a chat row's rename field holding `shown`, the title the row shows (a folded
+    /// chain shows its root's title, not its newest session's).
+    pub fn start_chat_rename(&mut self, session_id: &str, shown: &str, tx: &mut Tx) {
+        if self.chats.get(session_id).is_none() {
+            return;
+        }
+        log::info!("[chat-rename] rename field opened");
+        let mut edit = TextEdit::new(shown);
+        edit.anchor = 0;
+        edit.focus = shown.len();
+        self.rail.rename = Some(Rename { target: Paint::Chat(session_id.to_owned()), edit });
+        self.rail.rename_shown = Some(shown.to_owned());
+        self.rail.rename_focused = false;
+        // A collapsed rail draws the field in its chat peek.
+        self.open_peek_for_chat(session_id);
+        tx.focus_when_shown(RENAME_FIELD, false);
+    }
+
     /// Turns a row's name into the rename field, holding the current name.
     pub fn start_rename(&mut self, target: Paint, tx: &mut Tx) {
         let name = match &target {
@@ -160,12 +217,15 @@ impl State {
                 .iter()
                 .find(|g| g.id == *id)
                 .map(|g| g.name.clone()),
+            Paint::Chat(id) => self.chats.get(id).map(|c| c.title.clone()),
         };
         let Some(name) = name else { return };
         let mut edit = TextEdit::new(&name);
         edit.anchor = 0;
         edit.focus = name.len();
         self.rail.rename = Some(Rename { target, edit });
+        self.rail.rename_shown = None;
+        self.rail.rename_focused = false;
         tx.focus_when_shown(RENAME_FIELD, false);
     }
 
@@ -173,6 +233,16 @@ impl State {
         let Some(Rename { target, edit }) = self.rail.rename.take() else {
             return;
         };
+        let shown = self.rail.rename_shown.take();
+        if let Paint::Chat(id) = &target {
+            // `renameChat`: trims, and a blank or unchanged title does nothing. `onSave`: a
+            // refusal goes back to the title stored on this session (`storedTitleOf`); an
+            // unchanged edit compares with the title the row showed.
+            let previous = self.chats.get(id).map(|c| c.title.clone()).unwrap_or_default();
+            let shown = shown.unwrap_or_else(|| previous.clone());
+            self.rename_chat(id, &edit.text, &previous, &shown);
+            return;
+        }
         let name = edit.text.trim().to_owned();
         if name.is_empty() {
             return;
@@ -186,6 +256,7 @@ impl State {
                 },
             )),
             Paint::Group(id) => self.group_step(ProjectEvent::RenameGroup(id, name)),
+            Paint::Chat(_) => {}
         }
     }
 }

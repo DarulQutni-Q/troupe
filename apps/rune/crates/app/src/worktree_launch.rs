@@ -47,6 +47,8 @@ pub struct LaunchPick {
     /// The local branches, for the base picker.
     pub branches: Vec<String>,
     pub fetched: bool,
+    /// Whether `branches` has been read.
+    pub branches_read: bool,
     /// The agent whose New choice waits for its default base: a late base saves to it only.
     pub base_owner: Option<String>,
 }
@@ -123,16 +125,72 @@ impl State {
         }
     }
 
-    /// The strip a git project's launcher shows; None for a folder that is not a git repo.
+    /// The strip a project's launcher shows; None for a non-git folder unless Troupe Connect has pickers.
     pub(crate) fn launch_workspace(&self, project: &str, branch: Option<&str>) -> Option<Workspace> {
-        let p = self.project_by_id(project)?;
-        if p.client.is_git_repo != Some(true) {
-            return None;
-        }
+        let cm = &self.troupe_connect.model;
+        let is_http = crate::remote_hosts::page_protocol().as_deref() == Some("http:");
+        let computers: Vec<ui::composer::view::ComputerChoice> = cm
+            .fleet_hosts
+            .iter()
+            .map(|h| ui::composer::view::ComputerChoice {
+                id: h.host_id.clone(),
+                label: h.display_name.clone(),
+                status: model::connect::human_fleet_status(h, is_http).to_owned(),
+                online: h.online,
+            })
+            .collect();
+        let project_paths: Vec<Option<String>> = self
+            .projects
+            .store
+            .projects
+            .iter()
+            .map(|p| p.path.clone())
+            .collect();
+        let repos: Vec<ui::composer::view::RepoChoice> = cm
+            .github_repos
+            .iter()
+            .map(|r| ui::composer::view::RepoChoice {
+                full_name: r.full_name.clone(),
+                cloned: model::connect::is_repo_registered(&r.full_name, &project_paths),
+            })
+            .collect();
+        let current_computer_label = cm
+            .host_status
+            .as_ref()
+            .map_or_else(|| "This computer".to_owned(), |h| h.display_name.clone());
         let saved = self.worktrees.picks.get(project).cloned().unwrap_or_default();
+        let p = self.project_by_id(project);
+        let current_project_label = p.map(|proj| proj.name.clone());
+        let is_git = p.is_some_and(|proj| proj.client.is_git_repo == Some(true));
+
+        if !is_git {
+            if !cm.has_composer_pickers() {
+                return None;
+            }
+            return Some(Workspace {
+                is_git_repo: false,
+                computers,
+                computer: cm.composer_target_host_id.clone(),
+                current_computer_label,
+                repos,
+                repo: cm.composer_target_repo.as_ref().map(|r| r.full_name.clone()),
+                current_project_label,
+                open: saved.open,
+                ..Workspace::default()
+            });
+        }
+
+        let p = p.expect("checked is_git");
         let (mode, existing) = self.effective_pick(project);
         let worktrees = p.client.worktrees.clone().unwrap_or_default();
         Some(Workspace {
+            is_git_repo: true,
+            computers,
+            computer: cm.composer_target_host_id.clone(),
+            current_computer_label,
+            repos,
+            repo: cm.composer_target_repo.as_ref().map(|r| r.full_name.clone()),
+            current_project_label,
             mode,
             existing,
             existing_reason: wt::existing_reason(&worktrees).map(str::to_owned),
@@ -154,7 +212,10 @@ impl State {
 
     /// A press in a launcher's strip.
     pub(crate) fn launch_workspace_act(&mut self, host: &Host, act: WorkspaceAct) {
-        let Host::Launcher(project) = host else { return };
+        let project = match host {
+            Host::Launcher(project) => project,
+            Host::Chat(session) => return self.start_pick_act(session, act),
+        };
         // A pending launch keeps the checkout it began with; only closing a menu goes through.
         if self.composer.launching.is_some() && act != WorkspaceAct::Open(None) {
             return;
@@ -166,6 +227,23 @@ impl State {
         match act {
             // Opening or closing a menu changes no choice: nothing to save.
             WorkspaceAct::Open(menu) => return pick.open = menu,
+            WorkspaceAct::Computer(host_id) => {
+                pick.open = None;
+                self.troupe_connect.model.composer_target_host_id = host_id;
+                return;
+            }
+            WorkspaceAct::Repo(slug) => {
+                pick.open = None;
+                self.troupe_connect.model.composer_target_repo = slug.and_then(|s| {
+                    self.troupe_connect
+                        .model
+                        .github_repos
+                        .iter()
+                        .find(|r| r.full_name == s)
+                        .cloned()
+                });
+                return;
+            }
             WorkspaceAct::Mode(Mode::New) if !admitted => return,
             WorkspaceAct::Mode(next) => {
                 pick.touched = true;
@@ -308,7 +386,7 @@ impl State {
     }
 
     /// `resolveBaseBranch` then the local branches, once per project.
-    fn fetch_base(&mut self, project: &str) {
+    pub(crate) fn fetch_base(&mut self, project: &str) {
         let Some(root) = self.project_by_id(project).and_then(|p| p.path.clone()) else { return };
         let pick = self.worktrees.picks.entry(project.to_owned()).or_default();
         if pick.fetched {
@@ -335,7 +413,7 @@ impl State {
                 if let Some(pick) = self.worktrees.picks.get_mut(project) {
                     pick.fetched = false;
                 }
-                return;
+                return self.resume_start_sends(project);
             }
         };
         let root = self.project_by_id(project).and_then(|p| p.path.clone());
@@ -358,6 +436,12 @@ impl State {
     }
 
     pub(crate) fn launch_branches_replied(&mut self, project: &str, result: Result<Value, HttpError>) {
+        self.read_launch_branches(project, result);
+        // An empty chat's first send that waited for the list goes on, read or not.
+        self.resume_start_sends(project);
+    }
+
+    fn read_launch_branches(&mut self, project: &str, result: Result<Value, HttpError>) {
         let Some(pick) = self.worktrees.picks.get_mut(project) else { return };
         let Ok(branches) = result.and_then(|v| client::http::decode::<Vec<wt::Branch>>(v)) else {
             // The next New worktree pick asks again.
@@ -365,6 +449,7 @@ impl State {
             return;
         };
         pick.branches = branches.into_iter().filter(|b| !b.is_remote).map(|b| b.name).collect();
+        pick.branches_read = true;
         // A restored branch may be gone once the list loads: use the default then.
         if let Some(base) = &pick.base
             && !pick.branches.is_empty()

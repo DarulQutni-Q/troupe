@@ -4,6 +4,7 @@
 //! over the tray (`composer-menu.tsx`). The host keeps the field's `TextEdit` and decides what
 //! each press does through [`Hooks`].
 
+use crate::overlay::FieldMenu as _;
 use std::rc::Rc;
 
 use rune::{ClipboardContent, El, KeyEvent, PillStyle, TextEdit, Tx, col, el, icon, row, text, text_input};
@@ -11,7 +12,10 @@ use theme::Tokens;
 use theme::icons as i;
 
 use super::field::pill_of;
-pub use super::foot::{Foot, Mode, OnWorkspace, StripMenu, Workspace, WorkspaceAct, WorktreeChoice};
+pub use super::foot::{
+    ComputerChoice, Foot, Mode, OnWorkspace, RepoChoice, StripMenu, Workspace, WorkspaceAct,
+    WorktreeChoice,
+};
 use super::foot::{phone_strip, worktree};
 use super::menu::{Item, Row, Section};
 use super::{Attachment, Pill};
@@ -28,7 +32,8 @@ type OnPick<S> = Rc<dyn Fn(&mut S, &Item, &mut Tx)>;
 type OnIndex<S> = Rc<dyn Fn(&mut S, usize)>;
 type OnFlag<S> = Rc<dyn Fn(&mut S, bool)>;
 type OnAdd<S> = Rc<dyn Fn(&mut S, &str, &mut Tx)>;
-type OnQueue<S> = Rc<dyn Fn(&mut S, QueueAct, &mut Tx)>;
+type OnWidth<S> = Rc<dyn Fn(&mut S, f32, &mut Tx)>;
+use super::queue::OnQueue;
 type OnAttachment<S> = Rc<dyn Fn(&mut S, AttachAct)>;
 
 /// A staged attachment's chip, or a file drag over the composer (`AttachmentPreviewGroup`,
@@ -46,25 +51,7 @@ pub enum AttachAct {
     DropHover(bool),
 }
 
-/// A press in the queued-prompts panel (`PromptQueuePanel`), by queue id.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum QueueAct {
-    /// Collapse or expand the list.
-    Toggle,
-    Clear,
-    /// Stop the turn and send this one now.
-    Steer(String),
-    /// Take a text-only prompt back into the draft.
-    Edit(String),
-    Remove(String),
-}
-
-/// One queued prompt's row.
-pub struct QueueRow {
-    pub id: String,
-    pub summary: String,
-    pub editable: bool,
-}
+pub use super::queue::{QueueAct, QueueRow};
 
 /// What the composer's presses and keys do. `edit` reaches the field's model.
 pub struct Hooks<S> {
@@ -76,8 +63,17 @@ pub struct Hooks<S> {
     pub cancel: Act<S>,
     /// The field changed: the host reads the trigger again.
     pub changed: Act<S>,
-    /// A key while the field has focus, before the editor (the open menu's keys).
+    /// A key while the field has focus, before the editor (the open menu's keys, Escape).
     pub key: OnKey<S>,
+    /// ArrowUp and ArrowDown prompt recall, before `key` (`useComposerPromptHistory`); the view
+    /// skips it on the phone and while the field is disabled.
+    pub history: OnKey<S>,
+    /// The composer's laid-out width in points, after layout: below [`NARROW_PX`] it lays the
+    /// toolbar out as React's narrow mode does.
+    pub measured: OnWidth<S>,
+    /// The field's laid-out width in points, after layout. Prompt recall reads it to tell a
+    /// soft-wrapped line from the first and last visual line.
+    pub field_width: OnWidth<S>,
     pub paste: OnPaste<S>,
     pub pick: OnPick<S>,
     pub hover: OnIndex<S>,
@@ -117,6 +113,9 @@ impl<S> Clone for Hooks<S> {
             cancel: self.cancel.clone(),
             changed: self.changed.clone(),
             key: self.key.clone(),
+            history: self.history.clone(),
+            measured: self.measured.clone(),
+            field_width: self.field_width.clone(),
             paste: self.paste.clone(),
             pick: self.pick.clone(),
             hover: self.hover.clone(),
@@ -178,9 +177,15 @@ pub struct AgentChoice {
 pub struct Spec<'a> {
     /// Keys the composer's parts (`{key}-tray`, `{key}-field`, `{key}-send`).
     pub key: String,
+    /// A chat's composer (not a launcher's): on the phone Return adds a line, whatever foot it
+    /// shows (an empty chat shows the launcher's strip).
+    pub chat: bool,
     pub edit: &'a TextEdit,
     pub place: Place,
     pub fold: Fold,
+    /// The pane is narrower than [`NARROW_PX`]: React's narrow composer (no docked fold, the
+    /// model chip scrolling in the toolbar's remaining width) so Send stays inside the card.
+    pub narrow: bool,
     pub busy: bool,
     pub disabled: bool,
     pub placeholder: String,
@@ -219,6 +224,10 @@ pub struct Spec<'a> {
     /// The chat's queued prompts, sent top to bottom after the running turn.
     pub queue: Vec<QueueRow>,
     pub queue_open: bool,
+    /// The queue's last reorder, said through its polite live region ("Moved to place 2 of 3").
+    pub queue_announcement: String,
+    /// The recalled prompt's place and the history's length, while one shows ("History 2/6").
+    pub history: Option<(usize, usize)>,
     /// The approval the chat waits on (`PermissionPrompt`), drawn under the queue.
     pub prompt: Option<El>,
     /// A chat's modes, for the chip right of `+`.
@@ -232,6 +241,10 @@ pub struct Spec<'a> {
 
 pub const PLACEHOLDER: &str = "Ask anything… (/ for commands, @ for files and chats)";
 pub const PHONE_PLACEHOLDER: &str = "Ask anything…";
+
+/// React's narrow composer breakpoint (`NARROW_PANE_PX`): a pane narrower than this drops the
+/// docked fold and lets the model chip scroll, so the prompt and Send keep the card's width.
+pub const NARROW_PX: f32 = 400.0;
 
 /// A Troupe tool's glyph (`TERMUL_TOOL_ICONS`).
 pub fn tool_icon(id: &str) -> &'static rune::Icon {
@@ -253,8 +266,13 @@ fn pill_look(t: &Tokens, id: &str) -> PillStyle {
         Some(Pill::Context { .. } | Pill::Conversation { .. }) => &i::MESSAGE_SQUARE,
         Some(Pill::Tool { id }) => tool_icon(&id),
         Some(Pill::Note { .. }) => &i::NOTE,
+        Some(Pill::Canvas { .. }) => &i::LAYERS,
         None => &i::FILE_TEXT,
     };
+    // `CanvasChip`: primary ink on a primary/10 tint.
+    if matches!(pill_of(id), Some(Pill::Canvas { .. })) {
+        return PillStyle::default().bg(c.primary.alpha(0.1)).fg(c.primary).icon(glyph);
+    }
     let ink = if matches!(pill_of(id), Some(Pill::Skill { .. })) {
         c.primary
     } else {
@@ -263,23 +281,33 @@ fn pill_look(t: &Tokens, id: &str) -> PillStyle {
     PillStyle::default().bg(c.muted).fg(ink).icon(glyph)
 }
 
+/// The desktop composer field's text style (14 px on a 22.75 line). Prompt recall measures
+/// soft wraps with this same style.
+pub fn chat_field_style() -> rune::TextStyle {
+    sans(14.0, 400.0, 22.75)
+}
+
 fn field<S: 'static>(t: &'static Tokens, spec: &Spec, hooks: &Hooks<S>) -> El {
     let c = &t.colors;
     // The editor's min and max height (`CHAT_START_INPUT_*`, 26 to 78 in a chat,
     // `COMPOSER_PHONE_INPUT_*`); 14 px text on 1.625 lines, 16 px on the phone.
     // Opens on focus: up to six lines (`COMPOSER_FOLD_MAX_HEIGHT`).
-    let (min_h, max_h, font) = match (spec.place, spec.fold) {
-        (Place::Start, _) => (40.0, 160.0, sans(14.0, 400.0, 22.75)),
-        (Place::Chat, Fold::Off) => (26.0, 78.0, sans(14.0, 400.0, 22.75)),
-        (Place::Chat, _) => (26.0, 22.75 * 6.0, sans(14.0, 400.0, 22.75)),
-        (Place::Phone, _) => (24.0, 120.0, sans(16.0, 400.0, 24.0)),
+    let (min_h, max_h, font) = match (spec.place, spec.fold, spec.narrow) {
+        (Place::Start, ..) => (40.0, 160.0, chat_field_style()),
+        // React keeps the docked composer's six-line cap on a narrow pane even though it
+        // never folds there (`dockedFold`, not `foldEnabled`), so a draft grows the same way.
+        (Place::Chat, _, true) => (26.0, 22.75 * 6.0, chat_field_style()),
+        (Place::Chat, Fold::Off, _) => (26.0, 78.0, chat_field_style()),
+        (Place::Chat, _, _) => (26.0, 22.75 * 6.0, chat_field_style()),
+        (Place::Phone, ..) => (24.0, 120.0, sans(16.0, 400.0, 24.0)),
     };
-    let (edit, change, key, paste, submit) = (
+    let (edit, change, key, paste, submit, field_width) = (
         hooks.edit.clone(),
         hooks.changed.clone(),
-        hooks.key.clone(),
+        field_keys(spec, hooks),
         hooks.paste.clone(),
         hooks.send.clone(),
+        hooks.field_width.clone(),
     );
     let input = text_input(spec.edit, font)
         .key(format!("{}-field", spec.key))
@@ -288,13 +316,56 @@ fn field<S: 'static>(t: &'static Tokens, spec: &Spec, hooks: &Hooks<S>) -> El {
         .color(c.foreground)
         .w_full()
         .pill_style(move |id| pill_look(t, id))
-        .on_edit(rune::edit_access(move |s: &mut S| edit(s)))
+        .on_edit_menu(rune::edit_access(move |s: &mut S| edit(s)))
         .on_input_change(move |s: &mut S, tx| change(s, tx))
         .on_input_key(move |s: &mut S, k, tx| key(s, k, tx))
         .on_input_paste(move |s: &mut S, content, tx| paste(s, content, tx))
         .on_submit(move |s: &mut S, tx| submit(s, tx))
+        .on_layout_tx(move |s: &mut S, rect, tx| field_width(s, rect[2], tx))
         .disabled(spec.disabled);
+    // React's placeholder is one line, clipped with an ellipsis (`::before` out of flow,
+    // `white-space: nowrap; text-overflow: ellipsis`); a wrapped field would instead wrap the
+    // hint over several lines, a character or two per line in a narrow pane. The field is
+    // unwrapped only while it is empty, so typed text keeps its soft wrapping.
+    let input = if spec.edit.text.is_empty() { input.nowrap() } else { input };
     rune::auto_grow(input, 1, 8).min_h(min_h).max_h(max_h)
+}
+
+/// The field's keys before the editor, in `ChatInputBar.handleKeyDown`'s order: prompt recall
+/// (off on the phone), the host's keys (the open menu, Escape), then on a phone chat a plain
+/// Return adds a new line, as a soft keyboard has no Shift+Return; only Send sends there.
+fn field_keys<S: 'static>(spec: &Spec, hooks: &Hooks<S>) -> OnKey<S> {
+    let recall = spec.place != Place::Phone && !spec.disabled;
+    let phone_chat = spec.place == Place::Phone && spec.chat;
+    let (history, key, edit, change) = (hooks.history.clone(), hooks.key.clone(), hooks.edit.clone(), hooks.changed.clone());
+    Rc::new(move |s: &mut S, k: &KeyEvent, tx: &mut Tx| {
+        if recall && history(s, k, tx) {
+            return true;
+        }
+        if key(s, k, tx) {
+            return true;
+        }
+        if phone_chat && phone_newline(k) {
+            let shifted = KeyEvent { key: rune::Key::Enter, mods: rune::Mods { shift: true, ..k.mods } };
+            edit(s).key_in(&shifted, None);
+            change(s, tx);
+            return true;
+        }
+        false
+    })
+}
+
+/// A Return the phone turns into a new line: no Shift (already one), Cmd or Ctrl (they send).
+pub fn phone_newline(k: &KeyEvent) -> bool {
+    k.key == rune::Key::Enter && !k.mods.shift && !k.mods.cmd && !k.mods.ctrl
+}
+
+/// `ComposerHistoryHint`: "History 2/6" over the field while a recalled prompt shows, a 12/16
+/// muted caption.
+fn history_hint(t: &Tokens, key: &str, (index, total): (usize, usize)) -> El {
+    pad(row().key(format!("{key}-history")).w_full(), [10.0, 18.0, 0.0, 18.0])
+        .live_region(rune::LiveRegion::Polite)
+        .child(text(format!("History {index}/{total}")).font(sans(12.0, 400.0, 16.0)).color(t.colors.muted_foreground))
 }
 
 fn send_button<S: 'static>(t: &'static Tokens, spec: &Spec, can_send: bool, hooks: &Hooks<S>) -> El {
@@ -309,7 +380,7 @@ fn send_button<S: 'static>(t: &'static Tokens, spec: &Spec, can_send: bool, hook
             .key(key)
             .w(size)
             .h(size)
-            .on_press_tx(move |s: &mut S, tx| cancel(s, tx));
+            .on_press(move |s: &mut S, tx: &mut rune::Tx| cancel(s, tx));
     }
     let send = hooks.send.clone();
     let label = if spec.busy { "Queue message" } else { "Send message" };
@@ -320,7 +391,7 @@ fn send_button<S: 'static>(t: &'static Tokens, spec: &Spec, can_send: bool, hook
         .key(key)
         .w(size)
         .h(size)
-        .on_press_tx(move |s: &mut S, tx| send(s, tx))
+        .on_press(move |s: &mut S, tx: &mut rune::Tx| send(s, tx))
 }
 
 fn add_button<S: 'static>(t: &'static Tokens, spec: &Spec, hooks: &Hooks<S>, layer: &mut Vec<El>) -> El {
@@ -338,7 +409,7 @@ fn add_button<S: 'static>(t: &'static Tokens, spec: &Spec, hooks: &Hooks<S>, lay
             .label("Add to chat")
             .focusable(!spec.disabled)
             .child(icon(&i::PLUS, 20.0).color(c.muted_foreground))
-            .on_press_tx(move |s: &mut S, tx| sheet(s, tx));
+            .on_press(move |s: &mut S, tx: &mut rune::Tx| sheet(s, tx));
     }
     let open = hooks.add_menu.clone();
     let trigger = row()
@@ -384,118 +455,6 @@ fn add_button<S: 'static>(t: &'static Tokens, spec: &Spec, hooks: &Hooks<S>, lay
         .open(spec.add_open)
         .on_close(move |s: &mut S| close(s, false))
         .build(t, layer, trigger)
-}
-
-/// A 22-point icon action of a queue row.
-fn queue_icon<S: 'static>(t: &Tokens, key: String, glyph: &'static rune::Icon, label: &str, act: QueueAct, hooks: &Hooks<S>) -> El {
-    let c = &t.colors;
-    let on = hooks.queue.clone();
-    row()
-        .key(key)
-        .w(22.0)
-        .h(22.0)
-        .center()
-        .radius(6.0)
-        .role("button")
-        .label(label.to_owned())
-        .hover(c.foreground.alpha(0.08))
-        .child(icon(glyph, 14.0).color(c.muted_foreground))
-        .on_press_tx(move |s: &mut S, tx| on(s, act.clone(), tx))
-}
-
-/// `PromptQueuePanel`: "N queued" (it collapses the list) and Clear, then a row per prompt
-/// with Steer, Edit and Remove, shown on hover. A hairline closes it off from the field.
-fn queue_panel<S: 'static>(t: &'static Tokens, spec: &Spec, hooks: &Hooks<S>) -> Option<El> {
-    if spec.queue.is_empty() {
-        return None;
-    }
-    let c = &t.colors;
-    let key = &spec.key;
-    let toggle = hooks.queue.clone();
-    let header = row()
-        .key(format!("{key}-queue-head"))
-        .w_full()
-        .min_h(28.0)
-        .pr(3.0)
-        .gap(6.0)
-        .items_center()
-        .child(
-            row()
-                .key(format!("{key}-queue-toggle"))
-                .grow(1.0)
-                .min_w(0.0)
-                .h(28.0)
-                .pl(8.0)
-                .gap(6.0)
-                .items_center()
-                .role("button")
-                .label(format!("{} queued", spec.queue.len()))
-                .child(
-                    row().w(16.0).h(16.0).center().child(
-                        icon(if spec.queue_open { &i::CHEVRON_DOWN } else { &i::CHEVRON_RIGHT }, 14.0)
-                            .color(c.muted_foreground),
-                    ),
-                )
-                .child(
-                    text(format!("{} queued", spec.queue.len()))
-                        .font(sans(12.0, 500.0, 16.0))
-                        .color(c.muted_foreground),
-                )
-                .on_press_tx(move |s: &mut S, tx| toggle(s, QueueAct::Toggle, tx)),
-        )
-        .child(queue_icon(t, format!("{key}-queue-clear"), &i::X, "Clear queue", QueueAct::Clear, hooks));
-    let mut panel = crate::paint::pad(col().key(format!("{key}-queue")).w_full().gap(2.0), [6.0; 4]).child(header);
-    if spec.queue_open {
-        for (n, item) in spec.queue.iter().enumerate() {
-            let steer = hooks.queue.clone();
-            let id = item.id.clone();
-            let mut actions = row()
-                .gap(2.0)
-                .items_center()
-                .child(
-                    row()
-                        .key(format!("{key}-queue-steer-{n}"))
-                        .h(22.0)
-                        .px(8.0)
-                        .center()
-                        .radius(6.0)
-                        .fill(c.muted)
-                        .border(0.5, c.border)
-                        .role("button")
-                        .label("Steer")
-                        .child(text("Steer").font(sans(12.0, 500.0, 16.0)).color(c.foreground))
-                        .on_press_tx(move |s: &mut S, tx| steer(s, QueueAct::Steer(id.clone()), tx)),
-                );
-            if item.editable {
-                actions = actions.child(queue_icon(t, format!("{key}-queue-edit-{n}"), &i::EDIT, "Edit", QueueAct::Edit(item.id.clone()), hooks));
-            }
-            actions = actions.child(queue_icon(t, format!("{key}-queue-remove-{n}"), &i::TRASH2, "Remove", QueueAct::Remove(item.id.clone()), hooks));
-            panel = panel.child(
-                row()
-                    .key(format!("{key}-queue-row-{n}"))
-                    .w_full()
-                    .min_h(28.0)
-                    .pl(8.0)
-                    .pr(3.0)
-                    .gap(6.0)
-                    .items_center()
-                    .radius(8.0)
-                    .hover(c.foreground.alpha(0.06))
-                    .hover_group()
-                    .child(el().w(16.0).h(16.0))
-                    .child(
-                        text(item.summary.clone())
-                            .font(sans(12.0, 400.0, 20.0))
-                            .color(c.muted_foreground)
-                            .truncate()
-                            .shrink()
-                            .grow(1.0),
-                    )
-                    .child(actions.group_opacity(0.0, 1.0)),
-            );
-        }
-    }
-    Some(col().w_full().child(panel).child(el().w_full().h(0.5).fill(c.border)))
 }
 
 /// A picture `w` by `h` points at most, its aspect kept; a muted box until it decodes.
@@ -606,7 +565,7 @@ fn attachments<S: 'static>(t: &'static Tokens, spec: &Spec, hooks: &Hooks<S>, la
             .gap(6.0)
             .pt(10.0)
             .px(10.0)
-            .wrap()
+            .flex_wrap()
             .children(chips),
     )
 }
@@ -644,13 +603,15 @@ fn menu_row<S: 'static>(t: &'static Tokens, key: &str, n: usize, item: &Item, li
             matches!(item.row, Row::Conversations),
         ),
         Row::Explorer => (Some(&i::FOLDER), c.muted_foreground, true),
+        Row::Canvas => (Some(&i::CANVAS), c.muted_foreground, true),
+        Row::CanvasLayer(_) => (Some(&i::LAYERS), c.muted_foreground, false),
         Row::Dir(_) => (Some(&i::FOLDER), c.muted_foreground, true),
         Row::UseFolder(_) => (Some(&i::FOLDER), c.muted_foreground, false),
         Row::File(_) => (Some(&i::FILE), c.muted_foreground, false),
         Row::Config { .. } | Row::Mode { .. } => (Some(&i::SLIDERS), c.muted_foreground, false),
     };
     let dimmed = matches!(&item.row, Row::Dir(e) | Row::File(e) if e.ignored);
-    let tile = matches!(item.row, Row::Conversations | Row::Notes | Row::Explorer);
+    let tile = matches!(item.row, Row::Conversations | Row::Notes | Row::Explorer | Row::Canvas);
     let mut e = row()
         .key(format!("{key}-row-{n}"))
         .w_full()
@@ -697,6 +658,14 @@ fn menu_row<S: 'static>(t: &'static Tokens, key: &str, n: usize, item: &Item, li
     } else {
         e = e.child(el().grow(1.0));
     }
+    if let Row::Chat(chat) = &item.row {
+        e = e.child(
+            text(format!("{} · {}", chat.agent.as_deref().unwrap_or("Agent"), chat.age))
+                .key(format!("{key}-row-{n}-meta"))
+                .font(sans(12.0, 400.0, 16.0))
+                .color(c.muted_foreground),
+        );
+    }
     if item.row.selected() {
         e = e.child(icon(&i::CHECK, 14.0).color(c.foreground));
     }
@@ -704,7 +673,7 @@ fn menu_row<S: 'static>(t: &'static Tokens, key: &str, n: usize, item: &Item, li
         e = e.child(icon(&i::CHEVRON_RIGHT, 14.0).color(c.muted_foreground));
     }
     let (pick, hover, picked) = (hooks.pick.clone(), hooks.hover.clone(), item.clone());
-    e.on_press_tx(move |s: &mut S, tx| pick(s, &picked, tx))
+    e.on_press(move |s: &mut S, tx: &mut rune::Tx| pick(s, &picked, tx))
         .on_hover(move |s: &mut S| hover(s, n))
 }
 
@@ -767,7 +736,7 @@ fn menu_surface<S: 'static>(t: &'static Tokens, key: &str, menu: &MenuView, hook
                         .truncate()
                         .shrink(),
                 )
-                .on_press_tx(move |s: &mut S, tx| back(s, tx)),
+                .on_press(move |s: &mut S, tx: &mut rune::Tx| back(s, tx)),
         );
     }
     surface.child(list)
@@ -795,12 +764,12 @@ pub fn composer<S: 'static>(t: &'static Tokens, mut spec: Spec, hooks: &Hooks<S>
     let input_row = if rest { input_row.grow(1.0).min_w(0.0) } else { input_row.w_full() };
     let input_row = if spec.fold == Fold::Off {
         let field_key = format!("{}-field", spec.key);
-        input_row.on_press_tx(move |_: &mut S, tx| tx.focus(field_key.clone(), false))
+        input_row.on_press(move |_: &mut S, tx: &mut rune::Tx| tx.focus(field_key.clone(), false))
     } else {
         let open = hooks.open.clone();
-        input_row.on_press_tx(move |s: &mut S, tx| open(s, tx))
+        input_row.on_press(move |s: &mut S, tx: &mut rune::Tx| open(s, tx))
     };
-    let ring = spec.usage.filter(|u| u.shown()).map(|u| super::controls::context_ring(t, &spec.key, &u, &hooks.control, layer));
+    let ring = spec.usage.as_ref().filter(|u| u.shown()).map(|u| super::controls::context_ring(t, &spec.key, u, &hooks.control, layer));
     // The ring sits on the field's first line; opens on focus (and the phone) put it by Send.
     let (input_row, end_ring) = match ring {
         Some(ring) if spec.place != Place::Phone && spec.fold == Fold::Off => (input_row.child(ring.mr(-8.0).my(-3.0)), None),
@@ -814,11 +783,36 @@ pub fn composer<S: 'static>(t: &'static Tokens, mut spec: Spec, hooks: &Hooks<S>
     if let Some(mode) = spec.mode.as_ref().filter(|m| !m.modes.is_empty() && spec.place != Place::Phone) {
         start = start.child(super::controls::mode_chip(t, &spec.key, mode, rest, &hooks.control, layer));
     }
+    // React's narrow toolbar (`toolbarMode === 'narrow'`): the right group takes the free
+    // width and the model chip scrolls inside it, so the left group and Send always fit. On a
+    // wide pane the group hugs its content and nothing scrolls.
+    let narrow = spec.narrow && spec.place != Place::Phone;
+    let chip_slot = |key: String, chip: El| -> El {
+        if narrow {
+            // A leading grow spacer keeps the chip at the right when it fits; when it is wider
+            // than the slot it starts at the slot's left, so the whole chip scrolls into view
+            // (flex-end alignment would put its leading text out of reach).
+            row()
+                .key(key)
+                .grow(1.0)
+                .min_w(0.0)
+                .items_center()
+                .scroll_x()
+                .child(el().grow(1.0))
+                .child(chip)
+        } else {
+            chip
+        }
+    };
     let mut end = row()
         .key(format!("{}-tools-end", spec.key))
         .gap(4.0)
         .items_center()
-        .min_w(0.0);
+        .min_w(0.0)
+        .justify_end();
+    if narrow {
+        end = end.grow(1.0);
+    }
     let cta = spec.cta.take();
     let (cta, phone_cta) = if spec.place == Place::Phone { (None, cta) } else { (cta, None) };
     if let Some(cta) = cta {
@@ -830,14 +824,14 @@ pub fn composer<S: 'static>(t: &'static Tokens, mut spec: Spec, hooks: &Hooks<S>
         if spec.place == Place::Phone {
             start = start.child(chip);
         } else {
-            end = end.child(chip);
+            end = end.child(chip_slot(format!("{}-tools-chip", spec.key), chip));
         }
     } else if let Some(agent) = &spec.agent {
         let chip = super::agent_menu::agent_chip(t, &spec, agent, hooks, layer);
         if spec.place == Place::Phone {
             start = start.child(chip);
         } else {
-            end = end.child(chip);
+            end = end.child(chip_slot(format!("{}-tools-chip", spec.key), chip));
         }
     }
     // `ClaudeAccountChip` and its twins: right of the mode chip (on the phone, of the pill).
@@ -863,18 +857,22 @@ pub fn composer<S: 'static>(t: &'static Tokens, mut spec: Spec, hooks: &Hooks<S>
     let (toolbar, input_row) = if rest {
         // The body's empty area (between and around the groups) opens it too.
         let open = hooks.open.clone();
-        let toolbar = toolbar.gap(6.0).child(input_row).on_press_tx(move |s: &mut S, tx| open(s, tx));
+        let toolbar = toolbar.gap(6.0).child(input_row).on_press(move |s: &mut S, tx: &mut rune::Tx| open(s, tx));
         (toolbar, None)
     } else {
         (toolbar, Some(input_row))
     };
     let toolbar = toolbar.child(end);
     let mut card = col().key(format!("{}-card", spec.key)).w_full();
-    // `ComposerBeamShell`: the light runs round the phone's card, or the desktop tray below.
-    if spec.busy && spec.place == Place::Phone {
-        card = card.child(super::beam::beam(t, &spec.key, 20.0, c.popover));
+    // `ComposerBeamShell`: the light runs round the card, under its content. On the desktop the
+    // card is flush with the tray's top and sides and opaque, so it carries its own beam there;
+    // the tray's beam below still lights the foot row.
+    if spec.busy {
+        let key = if spec.place == Place::Phone { spec.key.to_string() } else { format!("{}-card", spec.key) };
+        card = card.child(super::beam::beam(t, &key, 20.0, c.popover));
     }
-    if let Some(queue) = queue_panel(t, &spec, hooks) {
+    let queue = super::queue::QueueSpec { key: &spec.key, rows: &spec.queue, open: spec.queue_open, phone: spec.place == Place::Phone, announcement: &spec.queue_announcement };
+    if let Some(queue) = super::queue::queue_panel(t, &queue, &hooks.queue) {
         card = card.child(queue);
     }
     if let Some(prompt) = spec.prompt.take() {
@@ -883,7 +881,7 @@ pub fn composer<S: 'static>(t: &'static Tokens, mut spec: Spec, hooks: &Hooks<S>
     if let Some(row) = attachments(t, &spec, hooks, layer) {
         card = card.child(row);
     }
-    card = card.children(input_row).child(toolbar);
+    card = card.children(spec.history.map(|h| history_hint(t, &spec.key, h))).children(input_row).child(toolbar);
     let tray = if spec.place == Place::Phone {
         let card = shadows(card.radius(20.0).fill(c.popover), &t.shadows.shadow_control);
         match &spec.foot {
@@ -894,7 +892,8 @@ pub fn composer<S: 'static>(t: &'static Tokens, mut spec: Spec, hooks: &Hooks<S>
             Foot::Chat { .. } | Foot::Quick => card.key(format!("{}-tray", spec.key)),
         }
     } else {
-        let card = shadows(card.radius(14.0).fill(c.popover), &t.shadows.shadow_control);
+        // Flush with the tray's top and sides: the tray's radius, no inset (`COMPOSER_RAISED_CLASS`).
+        let card = shadows(card.radius(20.0).fill(c.popover), &t.shadows.shadow_control);
         let foot = row()
             .key(format!("{}-foot", spec.key))
             .w_full()
@@ -911,8 +910,6 @@ pub fn composer<S: 'static>(t: &'static Tokens, mut spec: Spec, hooks: &Hooks<S>
             .radius(20.0)
             .border(0.5, c.border)
             .fill(c.card)
-            .px(6.0)
-            .pt(6.0)
             .children(spec.busy.then(|| super::beam::beam(t, &spec.key, 20.0, c.card)))
             .child(card)
             .child(foot)
@@ -935,7 +932,11 @@ pub fn composer<S: 'static>(t: &'static Tokens, mut spec: Spec, hooks: &Hooks<S>
         Some(id) => tray.matched(id.as_str()),
         None => tray,
     };
-    let mut host = col().key(spec.key.clone()).w_full();
+    let measured = hooks.measured.clone();
+    let mut host = col()
+        .key(spec.key.clone())
+        .w_full()
+        .on_layout_tx(move |s: &mut S, rect, tx| measured(s, rect[2], tx));
     if let Some(menu) = &spec.menu {
         let over = menu_surface(t, &spec.key, menu, hooks).pin(Some(8.0), None, Some(8.0), Some(4.0));
         host = host.child(row().key(format!("{}-menu-host", spec.key)).w_full().h(0.0).child(over));
