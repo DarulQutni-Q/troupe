@@ -6,9 +6,13 @@ import { remoteServerApi } from '@/lib/tauri-remote-api'
 import { isTauriContext, type ServerRemotePolicy } from '@/lib/tauri-runtime'
 import { buildGithubOAuthStartUrl } from '@/lib/troupe-connect/client'
 import { useTroupeConnectStore } from '@/lib/troupe-connect/store'
+import {
+  currentPageSignInRoute,
+  DEFAULT_APP_PUBLIC_URL,
+  openSignInTab
+} from '@/lib/troupe-connect/web-oauth'
 import { useRemoteStatus, useRemoteStatusStore } from '@/stores/remote-status-store'
 
-const DEFAULT_APP_URL = 'https://app.usetroupe.dev'
 const DEFAULT_DEV_LOGIN = 'gnoviawan'
 
 /** This computer's remote-access facts, shared by the popover and the setup flow. */
@@ -61,7 +65,7 @@ export function useRemoteAccessSummary(): RemoteAccessSummary {
       : signedIn && !linked && entitlement && activeHosts >= maxHosts
         ? { n: activeHosts, max: maxHosts }
         : null
-  const appUrl = (meta?.appPublicUrl || DEFAULT_APP_URL).replace(/\/+$/, '')
+  const appUrl = (meta?.appPublicUrl || DEFAULT_APP_PUBLIC_URL).replace(/\/+$/, '')
   const hostId = hostStatus?.hostId || null
 
   return {
@@ -85,8 +89,10 @@ export function useRemoteAccessSummary(): RemoteAccessSummary {
 
 /**
  * Start a GitHub sign-in for Troupe Connect: the dev login when the server
- * allows it, the system browser on desktop, or a redirect on web. `beforeLeave`
- * runs before a web redirect leaves the page.
+ * allows it, the system browser on desktop, a redirect on web pages Connect
+ * redirects back to (the app address, loopback dev), else the poll flow in a
+ * new tab. `beforeLeave` runs before a web redirect leaves the page. Call it
+ * from the click handler itself: the new tab needs the click's gesture.
  */
 export function startRemoteAccessSignIn(
   options: { devLogin?: string; beforeLeave?: () => void; source?: string } = {}
@@ -103,6 +109,13 @@ export function startRemoteAccessSignIn(
   }
   if (isTauriContext()) {
     void connect.signInViaSystemBrowser()
+    return
+  }
+  if (currentPageSignInRoute(connect.meta) === 'poll') {
+    // Connect would send the session to the app address, not back here (a
+    // self-hosted server): GitHub opens in a new tab, opened now while the
+    // click's gesture lasts, and this page polls for the session.
+    void connect.signInViaBrowserTab(openSignInTab())
     return
   }
   try {

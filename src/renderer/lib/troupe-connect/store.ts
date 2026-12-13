@@ -11,7 +11,7 @@
  */
 
 import type { ConnectLinkStatus } from '@shared/types/generated/protocol'
-import { create } from 'zustand'
+import { create, type StoreApi } from 'zustand'
 import type { ContentBlock } from '@/lib/acp-api'
 import { getActiveHostId } from '@/lib/host-context'
 import { logFrontendError } from '@/lib/log-api'
@@ -48,6 +48,7 @@ import {
   unlinkThisHostFromConnect,
   updateThisHostConnectSettings
 } from './host-calls'
+import { closeSignInTab, sendSignInTab } from './web-oauth'
 
 const CROSS_HOST_LAUNCH_KEY = 'troupe.connect.pendingLaunch.v1'
 
@@ -137,6 +138,8 @@ export interface TroupeConnectState {
   /** A new Connect URL is being written to the host; sign-in waits for it. */
   savingConnectUrl: boolean
   error: string | null
+  /** Web poll sign-in whose tab could not open: the GitHub start URL to open on a tap. */
+  signInContinueUrl: string | null
   quotaExceeded: { plan: string; maxHosts: number; activeHosts: number; message: string } | null
   /** Target computer selected in Composer (`null` = current active host). */
   composerTargetHostId: string | null
@@ -153,6 +156,13 @@ export interface TroupeConnectState {
   refresh: () => Promise<void>
   signInDevOrToken: (input: { githubToken?: string; devLogin?: string }) => Promise<boolean>
   signInViaSystemBrowser: () => Promise<boolean>
+  /**
+   * Web GitHub sign-in on a page Connect will not redirect back to (a
+   * self-hosted `troupe-server`): the poll flow, with GitHub in `tab`, opened
+   * by `openSignInTab` inside the click. With no tab, `signInContinueUrl`
+   * carries the start URL for a "Continue to GitHub" link.
+   */
+  signInViaBrowserTab: (tab: Window | null) => Promise<boolean>
   /**
    * Stop waiting for a browser sign-in. A poll that answers later is
    * dropped; nothing on the Connect server changes.
@@ -271,6 +281,48 @@ function ownsSession(gen: number, session: ConnectPersistedSession): boolean {
   )
 }
 
+/**
+ * GitHub sign-in through the poll flow: ask Connect for a poll, hand its start
+ * URL to `open` (the system browser, or a browser tab on web), then poll until
+ * the session arrives.
+ */
+async function runPollSignIn(
+  set: StoreApi<TroupeConnectState>['setState'],
+  get: StoreApi<TroupeConnectState>['getState'],
+  open: (startUrl: string) => Promise<'opened' | { error: string }>
+): Promise<boolean> {
+  if (pendingConnectUrlSave) await pendingConnectUrlSave
+  const gen = ++authGeneration
+  const connectUrl = get().connectUrl
+  set({ loading: true, error: null, quotaExceeded: null, signInContinueUrl: null })
+  try {
+    const { pollId, pollSecret, startUrl } = await startDesktopGithubSignInPoll(connectUrl)
+    if (gen !== authGeneration) return false
+    const opened = await open(startUrl)
+    if (opened !== 'opened') {
+      logSignInFailure(connectUrl, 'open browser', new Error(opened.error))
+      if (gen === authGeneration) {
+        set({ loading: false, error: opened.error, signInContinueUrl: null })
+      }
+      return false
+    }
+    const { session, entitlement } = await pollDesktopGithubSignIn(connectUrl, pollId, pollSecret)
+    if (gen !== authGeneration) {
+      savePersistedConnectSession(get().session)
+      return false
+    }
+    set({ session, entitlement, loading: false, signInContinueUrl: null })
+    await get().refresh()
+    return ownsSession(gen, session)
+  } catch (err) {
+    logSignInFailure(connectUrl, 'sign-in', err)
+    if (gen === authGeneration) {
+      set({ loading: false, signInContinueUrl: null, ...extractErrorState(err) })
+    }
+    return false
+  }
+}
+
 export const useTroupeConnectStore = create<TroupeConnectState>((set, get) => ({
   initialized: false,
   loading: false,
@@ -285,6 +337,7 @@ export const useTroupeConnectStore = create<TroupeConnectState>((set, get) => ({
   hostStatus: null,
   savingConnectUrl: false,
   error: null,
+  signInContinueUrl: null,
   quotaExceeded: null,
   composerTargetHostId: null,
   composerTargetRepo: null,
@@ -519,43 +572,41 @@ export const useTroupeConnectStore = create<TroupeConnectState>((set, get) => ({
     }
   },
 
-  signInViaSystemBrowser: async () => {
-    if (pendingConnectUrlSave) await pendingConnectUrlSave
-    const gen = ++authGeneration
-    const connectUrl = get().connectUrl
-    set({ loading: true, error: null, quotaExceeded: null })
-    try {
-      const { pollId, pollSecret, startUrl } = await startDesktopGithubSignInPoll(connectUrl)
-      if (gen !== authGeneration) return false
+  signInViaSystemBrowser: () =>
+    runPollSignIn(set, get, async (startUrl) => {
       const opened = await openerApi.openUrlWithSystemBrowser(startUrl)
-      if (!opened.success) {
-        logSignInFailure(connectUrl, 'open browser', new Error(opened.error || 'opener failed'))
-        if (gen === authGeneration) {
-          set({ loading: false, error: opened.error })
-        }
-        return false
-      }
-      const { session, entitlement } = await pollDesktopGithubSignIn(connectUrl, pollId, pollSecret)
-      if (gen !== authGeneration) {
-        savePersistedConnectSession(get().session)
-        return false
-      }
-      set({ session, entitlement, loading: false })
-      await get().refresh()
-      return ownsSession(gen, session)
-    } catch (err) {
-      logSignInFailure(connectUrl, 'sign-in', err)
-      if (gen === authGeneration) {
-        set({ loading: false, ...extractErrorState(err) })
-      }
-      return false
-    }
+      return opened.success ? 'opened' : { error: opened.error || 'opener failed' }
+    }),
+
+  signInViaBrowserTab: (tab) => {
+    void logFrontendError({
+      level: 'info',
+      source: 'troupe-connect.signIn',
+      message: `web GitHub sign-in uses the poll flow (tab ${tab ? 'opened' : 'blocked'})`
+    })
+    let sent = false
+    return runPollSignIn(set, get, async (startUrl) => {
+      sent = sendSignInTab(tab, startUrl)
+      if (sent) return 'opened'
+      // No tab (the browser blocked it, or the user closed it): a second
+      // tap on "Continue to GitHub" opens it inside a user gesture.
+      void logFrontendError({
+        level: 'info',
+        source: 'troupe-connect.signIn',
+        message: 'sign-in tab unavailable; offering Continue to GitHub'
+      })
+      set({ signInContinueUrl: startUrl })
+      return 'opened'
+    }).finally(() => {
+      // A blank tab left by a sign-in that never reached GitHub goes away.
+      if (!sent) closeSignInTab(tab)
+    })
   },
 
   cancelSignIn: () => {
     if (get().session) return
     ++authGeneration
-    set({ loading: false })
+    set({ loading: false, signInContinueUrl: null })
     void logFrontendError({
       level: 'info',
       source: 'troupe-connect.signIn',

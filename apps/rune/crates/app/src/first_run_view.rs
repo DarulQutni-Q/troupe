@@ -342,7 +342,7 @@ fn token_gate(s: &State, t: &'static Tokens, phone: bool) -> El {
     let connect_card = if s.troupe_connect.model.session.is_some() {
         crate::first_run_fleet::card(s, t, phone)
     } else {
-        sign_in_card(t, f.submitting, phone)
+        sign_in_card(s, t, f.submitting, phone)
     };
     let mut form = col()
         .key("token-form")
@@ -383,8 +383,37 @@ fn token_gate(s: &State, t: &'static Tokens, phone: bool) -> El {
     col().key("token-gate").w_full().h_full().fill(c.background).px(24.0).center().child(form)
 }
 
-fn sign_in_card(t: &'static Tokens, submitting: bool, phone: bool) -> El {
+fn sign_in_card(s: &State, t: &'static Tokens, submitting: bool, phone: bool) -> El {
     let c = &t.colors;
+    // A poll sign-in is out (React `WebTokenGateScreen`): "Signing in…", and a status line
+    // with "Continue to GitHub" (the tab was blocked) and Cancel.
+    let polling = s.troupe_connect.oauth_poll.is_some();
+    let status = polling.then(|| {
+        row()
+            .key("token-connect-signing-in")
+            .role("status")
+            .w_full()
+            .gap(8.0)
+            .items_center()
+            .flex_wrap()
+            .child(
+                text(model::remote_access::copy("account.signingIn"))
+                    .font(sans(12.0, 400.0, 16.0))
+                    .color(c.muted_foreground)
+                    .wrap()
+                    .grow(1.0)
+                    .min_w(0.0),
+            )
+            .children(crate::settings_remote_access_view::continue_to_github(s, t, "token-connect-continue-to-github"))
+            .child(
+                Button::new(model::remote_access::copy("account.cancel"))
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Xs)
+                    .build(t)
+                    .key("token-connect-cancel")
+                    .on_press(|s: &mut State| s.remote_access_cancel_sign_in()),
+            )
+    });
     col()
         .key("token-connect-card")
         .w_full()
@@ -410,14 +439,15 @@ fn sign_in_card(t: &'static Tokens, submitting: bool, phone: bool) -> El {
                 ),
         )
         .child(
-            Button::new("Sign in with GitHub")
-                .disabled(submitting)
+            Button::new(if polling { "Signing in…" } else { "Sign in with GitHub" })
+                .disabled(submitting || polling)
                 .build(t)
                 .key("token-connect-signin")
                 .w_full()
                 .h(if phone { 44.0 } else { 36.0 })
                 .on_press(|s: &mut State| s.troupe_connect_sign_in_oauth()),
         )
+        .children(status)
 }
 
 fn step_dots(t: &Tokens, index: usize) -> El {

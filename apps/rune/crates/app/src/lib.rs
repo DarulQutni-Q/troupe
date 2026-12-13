@@ -364,6 +364,9 @@ mod settings_troupe_connect_control_tests;
 mod settings_troupe_connect_launch;
 #[cfg(test)]
 mod settings_troupe_connect_launch_tests;
+mod settings_troupe_connect_oauth_route;
+#[cfg(test)]
+mod settings_troupe_connect_oauth_route_tests;
 mod settings_troupe_connect_restore;
 #[cfg(test)]
 mod settings_troupe_connect_restore_tests;

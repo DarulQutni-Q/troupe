@@ -152,6 +152,48 @@ fn signed_out_it_opens_on_sign_in_with_the_step_line_and_own_server_link() {
     assert_eq!(rt.state.remote_access_setup_sign_in_phase(), SignInPhase::Idle);
 }
 
+/// A web poll sign-in whose GitHub tab the browser blocked: the flow stays open on "Finish
+/// signing in", and Continue to GitHub opens the start URL from the tap.
+#[test]
+fn a_blocked_sign_in_tab_offers_continue_to_github_and_the_flow_stays_open() {
+    let mut rt = flow(|s| status(s, false, false));
+    tap(&mut rt, "remote-access-setup-sign-in-action");
+    let url = "https://connect.usetroupe.dev/v1/auth/github/start?poll_ticket=t1";
+    rt.update_if(|s, _| {
+        s.troupe_connect.model.loading = false;
+        s.troupe_connect.oauth_poll = Some(crate::settings_troupe_connect_api::OAuthPollState {
+            connect_url: "https://connect.usetroupe.dev".into(),
+            poll_id: "p1".into(),
+            poll_secret: "ps".into(),
+            started_at: 0.0,
+            expires_at: 600.0,
+            next_poll_at: 1.5,
+            in_flight: false,
+            generation: s.troupe_connect.model.sign_in_generation,
+        });
+        true
+    });
+    redraw(&mut rt);
+    assert_eq!(rt.state.remote_access_setup_sign_in_phase(), SignInPhase::SigningIn);
+    assert!(!present(&rt, "remote-access-setup-continue-to-github"), "no button while the tab opened");
+
+    rt.update_if(move |s, _| {
+        s.troupe_connect.oauth_continue_url = Some(url.to_owned());
+        true
+    });
+    redraw(&mut rt);
+    assert!(rt.state.remote_access_setup.open, "the flow stays open while the poll runs");
+    assert!(shows(&rt, "Continue to GitHub"));
+    let _ = rt.take_url_requests();
+    tap(&mut rt, "remote-access-setup-continue-to-github");
+    assert_eq!(rt.take_url_requests(), [url.to_owned()]);
+    assert!(rt.state.troupe_connect.oauth_poll.is_some(), "the poll keeps running");
+
+    tap(&mut rt, "remote-access-setup-cancel-sign-in");
+    assert_eq!(rt.state.remote_access_setup_sign_in_phase(), SignInPhase::Idle);
+    assert!(rt.state.troupe_connect.oauth_continue_url.is_none());
+}
+
 /// D14: once signed in, this computer links itself, then the flow moves to step 2.
 #[test]
 fn signed_in_it_links_this_computer_and_moves_on() {

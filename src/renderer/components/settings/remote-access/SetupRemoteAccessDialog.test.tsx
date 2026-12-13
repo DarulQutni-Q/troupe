@@ -108,6 +108,7 @@ function connect(over: {
     loading: false,
     linkingHost: false,
     error: null,
+    signInContinueUrl: null,
     savingConnectUrl: false,
     connectUrl: 'https://connect.usetroupe.dev',
     meta: null,
@@ -204,6 +205,22 @@ describe('Set up remote access (#2840 spec section 3.2)', () => {
       expect(await screen.findByText('Finish signing in in your browser…')).toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
       expect(actions.cancelSignIn).toHaveBeenCalled()
+    })
+
+    it('offers Continue to GitHub while it waits when the sign-in tab was blocked', async () => {
+      connect({})
+      const url = 'https://connect.usetroupe.dev/v1/auth/github/start?poll_ticket=t1'
+      actions.signInViaSystemBrowser.mockImplementationOnce(async () => {
+        useTroupeConnectStore.setState({ loading: true, signInContinueUrl: url })
+        return false
+      })
+      renderFlow()
+      fireEvent.click(screen.getByRole('button', { name: 'Sign in with GitHub' }))
+      const link = await screen.findByRole('link', { name: 'Continue to GitHub' })
+      expect(link).toHaveAttribute('href', url)
+      expect(link).toHaveAttribute('target', '_blank')
+      expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+      expect(screen.getByText('Finish signing in in your browser…')).toBeInTheDocument()
     })
 
     it('D14: once signed in, this computer links automatically, then the flow moves on', async () => {

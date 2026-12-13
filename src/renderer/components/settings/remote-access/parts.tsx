@@ -84,3 +84,18 @@ export function ConflictReason({
     </p>
   )
 }
+
+/**
+ * "Continue to GitHub": a web poll sign-in whose tab the browser blocked. A
+ * real link, so the tap that follows opens the GitHub tab inside its gesture.
+ */
+export function ContinueToGithub({ url }: { url: string | null }): React.JSX.Element | null {
+  if (!url) return null
+  return (
+    <Button asChild variant="secondary" size="xs" className="pointer-coarse:min-h-11">
+      <a href={url} target="_blank" rel="noopener noreferrer" data-testid="continue-to-github">
+        {REMOTE_ACCESS_COPY['account.continueToGithub']}
+      </a>
+    </Button>
+  )
+}

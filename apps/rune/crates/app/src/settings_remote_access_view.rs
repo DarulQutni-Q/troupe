@@ -9,7 +9,7 @@
 
 use model::connect::{DEFAULT_MAX_HOSTS, plan_summary_label};
 use model::remote_access::{Card, Lamp, anchor, computer_order, copy, fill};
-use rune::{El, TextEdit, col, el, icon, row, text};
+use rune::{El, TextEdit, Tx, col, el, icon, row, text};
 use serde_json::json;
 use theme::Tokens;
 use ui::overlay::{Menu, MenuItem, Placement};
@@ -44,6 +44,17 @@ pub(crate) fn link(t: &'static Tokens, label: &str, key: impl Into<String>) -> E
 
 fn small(t: &'static Tokens, label: &str, variant: ButtonVariant, key: impl Into<String>) -> El {
     Button::new(label).variant(variant).size(ButtonSize::Xs).build(t).key(key.into())
+}
+
+/// "Continue to GitHub" while a web poll sign-in waits on a GitHub tab the browser blocked
+/// (React `ContinueToGithub`): the tap opens it inside its own gesture.
+pub(crate) fn continue_to_github(s: &State, t: &'static Tokens, key: &str) -> Option<El> {
+    s.troupe_connect.oauth_poll.as_ref()?;
+    s.troupe_connect.oauth_continue_url.as_ref()?;
+    Some(
+        small(t, copy("account.continueToGithub"), ButtonVariant::Secondary, key.to_owned())
+            .on_press(|s: &mut State, tx: &mut Tx| s.troupe_connect_continue_sign_in(tx)),
+    )
 }
 
 /// A muted 12 px line.
@@ -207,7 +218,13 @@ fn account(s: &State, t: &'static Tokens) -> El {
             copy("account.signingIn"),
             Some(Spinner::new().size(12.0).decorative().build(t.colors.muted_foreground, false)),
             vec![],
-            Some(small(t, copy("account.cancel"), ButtonVariant::Ghost, "remote-access-cancel-sign-in").on_press(|s: &mut State| s.remote_access_cancel_sign_in())),
+            Some(
+                row()
+                    .gap(8.0)
+                    .items_center()
+                    .children(continue_to_github(s, t, "remote-access-continue-to-github"))
+                    .child(small(t, copy("account.cancel"), ButtonVariant::Ghost, "remote-access-cancel-sign-in").on_press(|s: &mut State| s.remote_access_cancel_sign_in())),
+            ),
         )
     } else if let Some(session) = &m.session {
         let login = session.user.as_ref().map_or("github", |u| u.github_login.as_str());

@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   fetchHostConnectStatus: vi.fn(),
   updateThisHostConnectSettings: vi.fn(),
   startDesktopGithubSignInPoll: vi.fn(),
+  pollDesktopGithubSignIn: vi.fn(),
   openUrlWithSystemBrowser: vi.fn(),
   logFrontendError: vi.fn(async () => {}),
   upsertHost: vi.fn(async () => {}),
@@ -36,7 +37,8 @@ vi.mock('./client', async (importOriginal) => ({
   signInWithTokenOrDev: mocks.signInWithTokenOrDev,
   signOutFromConnect: mocks.signOutFromConnect,
   deleteConnectFleetHost: mocks.deleteConnectFleetHost,
-  startDesktopGithubSignInPoll: mocks.startDesktopGithubSignInPoll
+  startDesktopGithubSignInPoll: mocks.startDesktopGithubSignInPoll,
+  pollDesktopGithubSignIn: mocks.pollDesktopGithubSignIn
 }))
 vi.mock('./host-calls', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./host-calls')>()),
@@ -299,5 +301,83 @@ describe('troupe connect store', () => {
     expect(useTroupeConnectStore.getState().error).toBeNull()
     expect(useTroupeConnectStore.getState().savingConnectUrl).toBe(false)
     expect(useTroupeConnectStore.getState().connectUrl).toBe('https://connect.self.test:8443')
+  })
+
+  describe('web poll sign-in in a browser tab (self-hosted server)', () => {
+    const startUrl = 'https://connect.example.test/v1/auth/github/start?poll_ticket=ticket-value'
+    const created = { pollId: 'p1', pollSecret: 'poll-secret-value', startUrl, expiresAtMs: 1 }
+    const fakeTab = () =>
+      ({
+        closed: false,
+        close: vi.fn(),
+        location: { href: 'about:blank' }
+      }) as unknown as Window & {
+        close: ReturnType<typeof vi.fn>
+      }
+
+    it('sends the tab to GitHub, polls, then holds the session', async () => {
+      mocks.startDesktopGithubSignInPoll.mockResolvedValueOnce(created)
+      mocks.pollDesktopGithubSignIn.mockResolvedValueOnce({ session, entitlement })
+      const tab = fakeTab()
+
+      await expect(useTroupeConnectStore.getState().signInViaBrowserTab(tab)).resolves.toBe(true)
+
+      expect(tab.location.href).toBe(startUrl)
+      expect(tab.close).not.toHaveBeenCalled()
+      expect(mocks.pollDesktopGithubSignIn).toHaveBeenCalledWith(
+        useTroupeConnectStore.getState().connectUrl,
+        'p1',
+        'poll-secret-value'
+      )
+      expect(mocks.openUrlWithSystemBrowser).not.toHaveBeenCalled()
+      expect(useTroupeConnectStore.getState()).toMatchObject({
+        session,
+        loading: false,
+        signInContinueUrl: null
+      })
+    })
+
+    it('offers Continue to GitHub while it polls when the tab was blocked', async () => {
+      mocks.startDesktopGithubSignInPoll.mockResolvedValueOnce(created)
+      let finish: (v: unknown) => void = () => {}
+      mocks.pollDesktopGithubSignIn.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve
+          })
+      )
+
+      const pending = useTroupeConnectStore.getState().signInViaBrowserTab(null)
+      await vi.waitFor(() =>
+        expect(useTroupeConnectStore.getState().signInContinueUrl).toBe(startUrl)
+      )
+      expect(useTroupeConnectStore.getState().loading).toBe(true)
+
+      finish({ session, entitlement })
+      await expect(pending).resolves.toBe(true)
+      expect(useTroupeConnectStore.getState().signInContinueUrl).toBeNull()
+    })
+
+    it('closes the blank tab when the poll cannot start, and logs no secrets', async () => {
+      mocks.startDesktopGithubSignInPoll.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      const tab = fakeTab()
+
+      await expect(useTroupeConnectStore.getState().signInViaBrowserTab(tab)).resolves.toBe(false)
+
+      expect(tab.close).toHaveBeenCalled()
+      expect(useTroupeConnectStore.getState().error).toBe('Failed to fetch')
+      const logged = JSON.stringify(mocks.logFrontendError.mock.calls)
+      expect(logged).not.toContain('poll-secret-value')
+      expect(logged).not.toContain('ticket-value')
+    })
+
+    it('Cancel drops the Continue link', async () => {
+      useTroupeConnectStore.setState({ loading: true, signInContinueUrl: startUrl })
+      useTroupeConnectStore.getState().cancelSignIn()
+      expect(useTroupeConnectStore.getState()).toMatchObject({
+        loading: false,
+        signInContinueUrl: null
+      })
+    })
   })
 })

@@ -14,6 +14,7 @@ use rune::Waker;
 use serde_json::{Value, json};
 
 use crate::State;
+use crate::settings_troupe_connect_oauth_route::{OAuthSignInRoute, current_page_href, oauth_sign_in_route};
 
 #[cfg(target_arch = "wasm32")]
 const SESSION_STORAGE_KEY: &str = "troupe.connect.session.v1";
@@ -52,7 +53,6 @@ pub enum ConnectControlAsk {
         generation: u64,
     },
     Logout,
-    #[allow(dead_code)]
     StartOAuthPoll {
         connect_url: String,
         /// `TroupeConnectModel::sign_in_generation` at send; an older reply is dropped.
@@ -506,8 +506,29 @@ impl State {
         );
     }
 
+    /// How a GitHub sign-in started now runs: the poll flow natively and on a web page Connect
+    /// does not redirect back to (a self-hosted `troupe-server`), else a redirect.
+    pub(crate) fn troupe_connect_oauth_route(&self) -> OAuthSignInRoute {
+        let meta = self.troupe_connect.model.meta.as_ref();
+        oauth_sign_in_route(
+            cfg!(target_arch = "wasm32"),
+            current_page_href().as_deref(),
+            meta.map(|m| m.app_public_url.as_str()),
+            meta.is_some_and(|m| m.dev_auth_enabled),
+        )
+    }
+
     pub(crate) fn troupe_connect_start_oauth_flow(&mut self) {
         self.troupe_connect.model.clear_error();
+        self.troupe_connect.oauth_continue_url = None;
+        match self.troupe_connect_oauth_route() {
+            OAuthSignInRoute::Redirect => self.troupe_connect_start_oauth_redirect(),
+            OAuthSignInRoute::Poll => self.troupe_connect_start_oauth_poll(),
+        }
+    }
+
+    /// Web sign-in on a page Connect redirects back to (the app address, loopback dev).
+    fn troupe_connect_start_oauth_redirect(&mut self) {
         #[cfg(target_arch = "wasm32")]
         {
             let issuer = self.troupe_connect.model.connect_url.clone();
@@ -544,22 +565,27 @@ impl State {
                 let _ = window.location().assign(&target);
             }
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let connect_url = self.troupe_connect.model.connect_url.clone();
-            self.troupe_connect.model.loading = true;
-            self.troupe_connect.oauth_poll = None;
-            self.troupe_connect_control_send(
-                ConnectControlAsk::StartOAuthPoll {
-                    connect_url: connect_url.clone(),
-                    generation: self.troupe_connect.model.sign_in_generation,
-                },
-                Method::Post,
-                format!("{connect_url}/v1/auth/poll"),
-                Vec::new(),
-                Some(json!({})),
-            );
+    }
+
+    /// The poll flow: `POST /v1/auth/poll`; its reply queues the GitHub start URL to open
+    /// (`pending_open_url`) and `troupe_connect_poll_oauth_tick` polls for the session.
+    fn troupe_connect_start_oauth_poll(&mut self) {
+        if cfg!(target_arch = "wasm32") {
+            log::info!("[troupe-connect] web GitHub sign-in uses the poll flow (Connect does not redirect to this page)");
         }
+        let connect_url = self.troupe_connect.model.connect_url.clone();
+        self.troupe_connect.model.loading = true;
+        self.troupe_connect.oauth_poll = None;
+        self.troupe_connect_control_send(
+            ConnectControlAsk::StartOAuthPoll {
+                connect_url: connect_url.clone(),
+                generation: self.troupe_connect.model.sign_in_generation,
+            },
+            Method::Post,
+            format!("{connect_url}/v1/auth/poll"),
+            Vec::new(),
+            Some(json!({})),
+        );
     }
 
     pub(crate) fn troupe_connect_approve_pending(&mut self, request_id: &str) {

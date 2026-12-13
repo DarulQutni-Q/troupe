@@ -17,6 +17,7 @@ use troupe_protocol::ws::{DeviceAccess, DevicePublic};
 
 use crate::State;
 use crate::first_run::Gate;
+use crate::settings_troupe_connect_oauth_route::OAuthSignInRoute;
 
 /// Overlay key of the dialog.
 pub const KEY: &str = "remote-access-setup";
@@ -195,6 +196,12 @@ fn session_storage() -> Option<web_sys::Storage> {
     web_sys::window()?.session_storage().ok().flatten()
 }
 
+/// Whether a sign-in started from the flow leaves this page (a web redirect), so the flow is
+/// remembered to reopen on return. A dev login and the poll flow stay on the page.
+pub(crate) fn sign_in_leaves_page(is_web: bool, dev_auth: bool, route: OAuthSignInRoute) -> bool {
+    is_web && !dev_auth && route == OAuthSignInRoute::Redirect
+}
+
 fn remember_resume() {
     #[cfg(target_arch = "wasm32")]
     if let Some(storage) = session_storage() {
@@ -304,12 +311,16 @@ impl State {
         }
     }
 
-    /// Step 1's Sign in with GitHub. A web redirect comes back to the flow.
+    /// Step 1's Sign in with GitHub. A web redirect comes back to the flow; the poll flow (native,
+    /// and web pages Connect does not redirect to) keeps the flow open on "Signing in…".
     pub(crate) fn remote_access_setup_sign_in(&mut self) {
         self.remote_access_setup.sign_in_attempted = true;
         log::info!("[remote-access] sign-in started from the setup flow");
-        let dev = self.troupe_connect.model.meta.as_ref().is_some_and(|m| m.dev_auth_enabled);
-        if cfg!(target_arch = "wasm32") && !dev {
+        if sign_in_leaves_page(
+            cfg!(target_arch = "wasm32"),
+            self.troupe_connect.model.meta.as_ref().is_some_and(|m| m.dev_auth_enabled),
+            self.troupe_connect_oauth_route(),
+        ) {
             remember_resume();
         }
         self.troupe_connect_sign_in_oauth();

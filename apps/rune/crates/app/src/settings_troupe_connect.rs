@@ -118,6 +118,9 @@ pub struct TroupeConnectUi {
     pub local_host_repos: Vec<GithubAccessibleRepo>,
     pub oauth_poll: Option<OAuthPollState>,
     pub pending_open_url: Option<String>,
+    /// Web poll sign-in whose GitHub tab the browser blocked (the ticket arrived outside the
+    /// click): the start URL "Continue to GitHub" opens on a tap (React `signInContinueUrl`).
+    pub oauth_continue_url: Option<String>,
     pub pending_repo_prep: Option<PendingRepoPrep>,
     pub waiting_workspace_launch: Option<WaitingWorkspaceLaunch>,
     pub launch_source_project_id: Option<String>,
@@ -186,6 +189,7 @@ impl Default for TroupeConnectUi {
             local_host_repos: Vec::new(),
             oauth_poll: None,
             pending_open_url: None,
+            oauth_continue_url: None,
             pending_repo_prep: None,
             waiting_workspace_launch: None,
             launch_source_project_id: None,

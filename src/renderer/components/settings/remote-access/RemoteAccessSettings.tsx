@@ -368,6 +368,7 @@ export function RemoteAccessSettings({
         maxHosts={meta?.defaultMaxHosts ?? 3}
         busy={loading || savingConnectUrl}
         savingConnectUrl={savingConnectUrl}
+        continueUrl={connect.signInContinueUrl}
         devAuthEnabled={meta?.devAuthEnabled}
         devLogin={devLogin}
         onDevLoginChange={setDevLogin}
