@@ -538,6 +538,9 @@ fn file_drag(s: &mut State, drag: &FileDrag, phase: Phase, cancelled: bool) {
     let Some(DropTarget::Zone { pane, position }) = target else { return };
     let path = drag.path.clone();
     log::info!("[explorer] dropped {path} on pane {pane} ({position:?})");
+    if !s.admit_editor_file(&path) {
+        return;
+    }
     if position == Position::Center {
         s.workspace.step(model::workspace::Event::AddEditorTab(path, Some(pane)));
     } else {
