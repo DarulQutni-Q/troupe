@@ -183,6 +183,9 @@ mod workspace_restore_tests;
 mod file_link;
 #[cfg(test)]
 mod file_link_tests;
+mod host_local;
+#[cfg(test)]
+mod host_local_tests;
 mod host_switcher;
 mod host_switcher_picker;
 #[cfg(test)]
