@@ -234,7 +234,17 @@ export const RUNE_SHELL_SURFACES: ReadonlySet<string> = new Set([
   'phone.commit-more',
   'phone.journey-mobile-text-field-zoom',
   'phone.journey-mobile-terminal-screen-reader-mode',
-  'dialogs.text-context-menu'
+  'dialogs.text-context-menu',
+  // The Rune shell has each of these (worktree_switcher.rs, command_history.rs,
+  // settings_remote_access*.rs, remote_access_setup*.rs, snapshots_view.rs,
+  // phone_recents.rs); none has been driven by a Rune run yet.
+  'rail.worktree-row-menu',
+  'terminal.command-history-clear',
+  'settings.remote-access-add-device',
+  'settings.remote-access-setup',
+  'phone.journey-mobile-back-stack-tail',
+  'phone.journey-mobile-toast-dock-clearance',
+  'phone.journey-text-field-zoom'
 ])
 
 const RUNE_UNIT_BY_AREA: Record<AreaId, string> = {
