@@ -502,6 +502,7 @@ mod remote_access_popover_view;
 mod project_switch;
 mod project_switch_view;
 mod shell_ticks;
+mod crash_screen;
 #[cfg(test)]
 mod connection_tests;
 #[cfg(test)]
@@ -549,6 +550,7 @@ pub use model::notify as notifications;
 pub use notify::{Notifier, set_notifier};
 pub use push::{DeepLink, ValidatedPush, build_deep_link, parse_deep_link, parse_push_payload};
 pub use settings_about::{LogActions, set_build_version, set_log_actions, set_switch_back};
+pub use crash_screen::set_recovered_hook as set_panic_recovered_hook;
 pub use updater::{ShellHooks, UpdaterHooks, set_updater, updater_available};
 pub use view::view;
 
@@ -1330,6 +1332,10 @@ pub fn spec(launch: Launch) -> AppSpec<State> {
 pub fn app_with(spec: AppSpec<State>) -> rune::App<State> {
     // Chromium's text on Linux: the autohinted outline on whole-pixel pens.
     rune::App::new(spec)
+        // A panic while building a frame or running a handler shows the crash screen, not a
+        // closed window (React's `ErrorBoundary`).
+        .recover_panics_with(crash_screen::view)
+        .on_panic(crash_screen::caught)
         .font_smoothing(FontSmoothing::HintedGpu)
         .on_ime(editor_host::on_ime)
         .on_focus(notify::on_focus)
