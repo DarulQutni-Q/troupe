@@ -443,7 +443,10 @@ impl State {
         ));
     }
 
-    /// The methods a live agent advertises, classified as `SignInActions` lists them.
+    /// The methods a live agent advertises, classified as `partitionAuthMethods` does: `agent`
+    /// (or untyped) and `terminal` methods run from a button, an agent method that takes a
+    /// typed key (`takesApiKey`) shows its key form, the `gateway` method needs a base URL
+    /// first, and `env_var` or any future type is guidance only.
     fn auth_methods(&self, agent_id: &str) -> Vec<AuthMethodView> {
         let methods = self
             .chat
@@ -457,15 +460,19 @@ impl State {
             .flatten()
             .filter_map(|m| {
                 let id = m.get("id").and_then(Value::as_str)?.to_owned();
+                if id.trim().is_empty() {
+                    return None;
+                }
                 let name = m
                     .get("name")
                     .and_then(Value::as_str)
                     .unwrap_or(&id)
                     .to_owned();
+                let takes_key = m.get("takesApiKey") == Some(&Value::Bool(true));
                 let kind = match (m.get("type").and_then(Value::as_str), id.as_str()) {
                     (_, "gateway") => "gateway",
                     (Some("terminal"), _) => "terminal",
-                    (Some("env_var" | "api-key" | "api_key"), _) => "api-key",
+                    (Some("agent") | None, _) if takes_key => "api-key",
                     (Some("agent") | None, _) => "agent",
                     _ => "guidance",
                 };
