@@ -7,7 +7,8 @@
 //! `src/shared/remote-access/status-vectors.json`, which the TS tests read too.
 //!
 //! Placeholders are `{name}`, `{login}`, `{url}`, `{lanUrl}`, `{n}`, `{max}`, `{device}`,
-//! `{code}`, `{platform}`, `{rel}`, `{server}` and `{hostId}`; fill them with [`fill`].
+//! `{code}`, `{platform}`, `{rel}`, `{server}`, `{hostId}` and `{app}` (the Troupe Connect app
+//! address without its scheme); fill them with [`fill`].
 
 /// The page id (`REMOTE_ACCESS_PAGE_ID`).
 pub const PAGE: &str = "remote-access";
