@@ -189,6 +189,8 @@ mod explorer_host;
 #[cfg(test)]
 mod explorer_host_tests;
 #[cfg(test)]
+mod workspace_browser_url_tests;
+#[cfg(test)]
 mod workspace_restore_tests;
 mod file_link;
 #[cfg(test)]
