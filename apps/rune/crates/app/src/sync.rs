@@ -42,7 +42,7 @@ pub enum Shared {
 }
 
 impl Shared {
-    fn host_key(self) -> &'static str {
+    pub(crate) fn host_key(self) -> &'static str {
         match self {
             Shared::AppSettings => "shared/lww/settings/app",
             Shared::Shortcuts => "shared/lww/settings/keyboard-shortcuts",
@@ -247,6 +247,9 @@ pub struct Sync {
     writing: HashSet<Shared>,
     /// The newest value written while its key had a write on the wire; it goes next.
     queued: HashMap<Shared, Value>,
+    /// The newest write to each shared key not read yet, held until a read lands
+    /// (`sync_unread`).
+    pub(crate) unread: HashMap<Shared, crate::sync_unread::Unread>,
     /// `AcpAuthMethods` has a read on the wire.
     auth_methods_reading: bool,
     /// A read of `AcpAuthMethods` failed for a reason other than a dropped socket.
@@ -262,14 +265,22 @@ pub struct Sync {
     #[cfg(test)]
     pub(crate) sent: Vec<Command>,
     /// The project whose workspace record is being read.
-    reading: Option<String>,
+    pub(crate) reading: Option<String>,
     /// The last record written per project, so an unchanged one is not written again.
     written: HashMap<String, Value>,
     /// The workspace revision the last persist saw.
     persisted_revision: u64,
+    /// The browser tabs' pages the last persist saw: a page changes no tree, but its record.
+    persisted_pages: Vec<(String, String)>,
+    /// Pages that changed alone, waiting out `PAGES_DEBOUNCE`: the pages and when to write.
+    pages_due: Option<(Vec<(String, String)>, f64)>,
     /// Projects whose stored record failed to read or decode: this session never writes over it.
     unwritable: HashSet<String>,
 }
+
+/// `schedulePersist`'s delay (`use-editor-persistence.ts`): a page change is written once no
+/// other change follows for this many seconds.
+const PAGES_DEBOUNCE: f64 = 0.5;
 
 /// Fresh ids for groups and projects: UUID v4 text, as `randomUUID` gives.
 pub struct Uuid;
@@ -957,10 +968,11 @@ impl State {
                         self.sync.auth_methods_reading = false;
                         self.sync.auth_methods_gave_up = false;
                     }
-                    self.shared_loaded(shared, stored_value(reply));
+                    self.shared_read_settled(shared, stored_value(reply));
                 }
                 Err(e) => {
                     log::warn!("[app] reading {} failed: {}", shared.host_key(), e.code);
+                    self.shared_read_failed(shared, &e.code);
                     match shared {
                         Shared::AppSettings => self.settings_loaded(Err(e.code.clone())),
                         Shared::PinnedCommands => self.pinned_commands_unread(&e.code),
@@ -1122,6 +1134,9 @@ impl State {
                         json!({ "key": key }),
                         Pending::ReadTerminals { project_id, record },
                     );
+                }
+                Err(e) if self.sync.reading.as_deref() == Some(project_id.as_str()) && self.project_switch_failed(&project_id) => {
+                    log::warn!("[app] reading the workspace of {project_id} failed: {}; the switch went back", e.code);
                 }
                 Err(e) => {
                     log::warn!(
@@ -1304,6 +1319,14 @@ impl State {
                 "[editor] abandoned bulk close saves: the project switched while they were in flight"
             );
         }
+        // The pages the restored browser tabs were saved at.
+        if let Some(hydrated) = &hydrated {
+            let saved = hydrated.browser_urls.iter().filter(|(_, page)| !page.is_empty());
+            self.browser.restored.extend(saved.map(|(id, page)| (id.clone(), page.clone())));
+            if !hydrated.browser_urls.is_empty() {
+                log::info!("[browser] {} restored browser tabs carry a saved page", self.browser.restored.len());
+            }
+        }
         self.workspace.activate(project_id, hydrated);
         self.troupe_connect_check_waiting_launch();
     }
@@ -1324,7 +1347,7 @@ impl State {
         self.flush_auto_saves();
         self.flush_drafts();
         self.note_open_folders();
-        self.persist_workspace();
+        self.flush_pages();
         if self.workspace.has_tree(&project_id) {
             self.activate_workspace(&project_id, None);
             return;
@@ -1422,12 +1445,28 @@ impl State {
                     self.kill_terminal_process(&terminal_id)
                 }
                 ui::workspace::Request::ReloadChat { session_id } => self.reload_chat(&session_id),
+                ui::workspace::Request::StopBrowserAgent { session_id } => {
+                    self.stop_browser_agent(session_id)
+                }
                 ui::workspace::Request::SaveAndCloseBulk { token, tabs } => {
                     self.save_and_close_bulk(token, tabs)
                 }
             }
         }
         asked
+    }
+
+    /// When a page change waiting out its debounce is due, for the poll's wake.
+    pub(crate) fn pages_wake(&self) -> Option<f64> {
+        self.sync.pages_due.as_ref().map(|(_, at)| *at)
+    }
+
+    /// Writes a waiting page change now (the project is being left, as `persistState(leaving)`).
+    fn flush_pages(&mut self) {
+        if let Some((_, at)) = self.sync.pages_due.as_mut() {
+            *at = 0.0;
+        }
+        self.persist_workspace();
     }
 
     pub(crate) fn persist_workspace(&mut self) {
@@ -1440,10 +1479,28 @@ impl State {
                 self.write_workspace_record(project_id, record);
             }
         }
-        if self.workspace.revision == self.sync.persisted_revision {
+        let pages = self.browser_pages();
+        let tree_changed = self.workspace.revision != self.sync.persisted_revision;
+        if !tree_changed && pages == self.sync.persisted_pages {
+            self.sync.pages_due = None;
             return;
         }
+        if !tree_changed {
+            // Only a page moved. A redirect chain or an in-page navigation passes many pages:
+            // the record is written once they settle for `PAGES_DEBOUNCE`, as React's
+            // `schedulePersist` does on a browser session change.
+            match &self.sync.pages_due {
+                Some((seen, at)) if *seen == pages && self.now >= *at => {}
+                Some((seen, _)) if *seen == pages => return,
+                _ => {
+                    self.sync.pages_due = Some((pages, self.now + PAGES_DEBOUNCE));
+                    return;
+                }
+            }
+        }
+        self.sync.pages_due = None;
         self.sync.persisted_revision = self.workspace.revision;
+        self.sync.persisted_pages = pages;
         let (Some(project_id), Some(record)) = (
             self.workspace.project().map(str::to_owned),
             self.workspace.record(),
@@ -1453,9 +1510,31 @@ impl State {
         self.write_workspace_record(project_id, record);
     }
 
-    fn write_workspace_record(&mut self, project_id: String, record: persistence::Record) {
+    /// The pages of the visible project's browser tabs, which `persistState` stores with them.
+    fn browser_pages(&self) -> Vec<(String, String)> {
+        let mut pages: Vec<(String, String)> = model::workspace::leaves(self.workspace.root())
+            .into_iter()
+            .flat_map(|leaf| leaf.tabs.iter())
+            .filter_map(|tab| match tab {
+                model::workspace::Tab::Browser { browser_tab_id, .. } => {
+                    let page = self.browser.session.tabs.get(browser_tab_id)?;
+                    Some((browser_tab_id.clone(), page.url.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        pages.sort();
+        pages
+    }
+
+    fn write_workspace_record(&mut self, project_id: String, mut record: persistence::Record) {
         if self.sync.unwritable.contains(&project_id) {
             return;
+        }
+        // The browser session's page of each browser tab (`serializePaneTree`).
+        if let Some(layout) = record.pane_layout.as_mut() {
+            let session = &self.browser.session.tabs;
+            persistence::pane_tree::with_browser_urls(layout, &|id| session.get(id).map(|tab| tab.url.clone()));
         }
         let value = persistence::js_numbers(serde_json::to_value(record).unwrap_or(Value::Null));
         if self.sync.written.get(&project_id) == Some(&value) {
@@ -1513,6 +1592,13 @@ impl State {
         self.sync.revisions.contains_key(&shared)
     }
 
+    /// A test state past its boot reads: `shared` counts as read at `revision`, the way the
+    /// answer of the boot read leaves it.
+    #[cfg(test)]
+    pub(crate) fn mark_shared_read(&mut self, shared: Shared, revision: u64) {
+        self.sync.revisions.insert(shared, revision);
+    }
+
     /// A remember is waiting, or a newer write is queued behind one on the wire.
     pub(crate) fn auth_methods_held(&self) -> bool {
         self.sync.auth_methods_pending || self.sync.queued.contains_key(&Shared::AcpAuthMethods)
@@ -1535,8 +1621,9 @@ impl State {
         self.sync.revisions.insert(shared, revision);
     }
 
-    /// Writes a shared key over the revision this client read; a key never read stays
-    /// unwritten, so defaults cannot overwrite what another device saved.
+    /// Writes a shared key over the revision this client read; a key never read is not
+    /// written, so defaults cannot overwrite what another device saved. The settings and
+    /// shortcuts are held until the read lands instead (`write_unread_shared`).
     /// While the key has a write on the wire the value waits, and a newer one replaces it.
     pub(crate) fn write_shared(&mut self, shared: Shared, data: Value) {
         let Some(&base) = self.sync.revisions.get(&shared) else {
@@ -1546,7 +1633,7 @@ impl State {
                 self.sync.auth_methods_gave_up = false;
                 self.read_auth_methods();
             } else {
-                log::warn!("[app] not writing {}: it was never read", shared.host_key());
+                self.write_unread_shared(shared, data);
             }
             return;
         };
