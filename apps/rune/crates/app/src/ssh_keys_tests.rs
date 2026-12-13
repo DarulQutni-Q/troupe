@@ -251,3 +251,46 @@ fn the_password_field_says_what_leaving_it_empty_does() {
     assert!(present(&rt, "ssh-form-password"));
     assert!(shows(&rt, "Saved in your system keychain. Leave empty to keep it."));
 }
+
+fn info_of(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap_or_else(|| panic!("no {key}"))
+}
+
+#[test]
+fn the_password_field_has_a_show_hide_button() {
+    let mut s = desktop();
+    s.ssh_edit_host(None);
+    s.ssh.form.auth = "password".into();
+    s.ssh.form.password = TextEdit::new("hunter2");
+    let mut rt = editor(s);
+    assert_eq!(info_of(&rt, "ssh-form-password-toggle").label.as_deref(), Some("Show"));
+    assert!(!rt.state.ssh.form.show_password);
+    crate::tests::tap(&mut rt, "ssh-form-password-toggle");
+    assert!(rt.state.ssh.form.show_password);
+    assert_eq!(info_of(&rt, "ssh-form-password-toggle").label.as_deref(), Some("Hide"));
+    crate::tests::tap(&mut rt, "ssh-form-password-toggle");
+    assert!(!rt.state.ssh.form.show_password, "Hide goes back");
+    assert_eq!(rt.state.ssh.form.password.text, "hunter2", "toggling never touches the secret");
+}
+
+#[test]
+fn the_passphrase_field_toggles_on_its_own() {
+    let mut s = desktop();
+    s.ssh_edit_host(None);
+    s.ssh.form.key_path = TextEdit::new("/k");
+    s.ssh.form.keys.info = Some(info("/k", KeyStatus::Ok, true, None));
+    let mut rt = editor(s);
+    crate::tests::tap(&mut rt, "ssh-form-passphrase-toggle");
+    assert!(rt.state.ssh.form.show_passphrase && !rt.state.ssh.form.show_password);
+    assert_eq!(info_of(&rt, "ssh-form-passphrase-toggle").label.as_deref(), Some("Hide"));
+}
+
+#[test]
+fn reopening_the_editor_hides_the_secrets_again() {
+    let mut s = desktop();
+    s.ssh_edit_host(None);
+    s.ssh.form.show_password = true;
+    s.ssh.form.show_passphrase = true;
+    s.ssh_edit_host(None);
+    assert!(!s.ssh.form.show_password && !s.ssh.form.show_passphrase);
+}

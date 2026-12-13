@@ -100,7 +100,7 @@ pub(crate) fn key_fields(s: &State, t: &'static Tokens, layer: &mut Vec<El>) -> 
             col()
                 .w_full()
                 .gap(4.0)
-                .child(field(t, "Key passphrase", &form.passphrase, "ssh-form-passphrase", |s| &mut s.ssh.form.passphrase, true, placeholder))
+                .child(secret_input(t, "Key passphrase", &form.passphrase, "ssh-form-passphrase", |s| &mut s.ssh.form.passphrase, form.show_passphrase, |s| s.ssh.form.show_passphrase = !s.ssh.form.show_passphrase, placeholder))
                 .child(help(t, "ssh-form-passphrase-help", hint, false)),
         );
     }
@@ -114,6 +114,60 @@ pub(crate) fn password_field(s: &State, t: &'static Tokens) -> El {
     col()
         .w_full()
         .gap(4.0)
-        .child(field(t, "Password", &s.ssh.form.password, "ssh-form-password", |s| &mut s.ssh.form.password, true, placeholder))
+        .child(secret_input(t, "Password", &s.ssh.form.password, "ssh-form-password", |s| &mut s.ssh.form.password, s.ssh.form.show_password, |s| s.ssh.form.show_password = !s.ssh.form.show_password, placeholder))
         .child(help(t, "ssh-form-password-help", hint, false))
+}
+
+/// `SecretInput`: a secret field with a Show/Hide button inside its right edge (`aria-label`
+/// `Show` or `Hide`, pressed while the text shows). `key` names the input; the button is
+/// `{key}-toggle`.
+#[allow(clippy::too_many_arguments)]
+fn secret_input(
+    t: &'static Tokens,
+    caption: &str,
+    edit: &rune::TextEdit,
+    key: &str,
+    on_edit: fn(&mut State) -> &mut rune::TextEdit,
+    shown: bool,
+    toggle: fn(&mut State),
+    placeholder: &str,
+) -> El {
+    let c = &t.colors;
+    let input = text_input(edit, sans(14.0, 400.0, 20.0))
+        .single_line()
+        .align_y(rune::Align::Center)
+        .secure()
+        .revealed(shown)
+        .key(key.to_owned())
+        .label(caption.to_owned())
+        .color(c.foreground)
+        .w_full()
+        .h(34.0)
+        .pl(12.0)
+        .pr(36.0)
+        .radius(4.0)
+        .fill(c.secondary)
+        .border(1.0, c.border)
+        .focus_ring(1.0, 0.0, c.focus_ring)
+        .placeholder(placeholder.to_owned(), c.muted_foreground)
+        .on_edit_menu(on_edit);
+    let button = row()
+        .key(format!("{key}-toggle"))
+        .role("button")
+        .label(if shown { "Hide" } else { "Show" })
+        .checked(shown)
+        .size(28.0, 28.0)
+        .radius(6.0)
+        .center()
+        .focusable(true)
+        .focus_ring(2.0, 0.0, c.focus_ring)
+        .hover(c.row_hover)
+        .child(rune::icon(glyph(if shown { "EyeOff" } else { "Eye" }), 14.0).color(c.muted_foreground).a11y_hidden())
+        .on_press(move |s: &mut State| toggle(s))
+        .pin(None, Some(3.0), Some(4.0), None);
+    col()
+        .w_full()
+        .gap(4.0)
+        .child(label(t, caption))
+        .child(row().w_full().child(input).child(button))
 }
