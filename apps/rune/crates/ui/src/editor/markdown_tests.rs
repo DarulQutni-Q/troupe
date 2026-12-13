@@ -569,3 +569,26 @@ fn a_link_press_in_the_document_view_reaches_the_apps_link_hook() {
     (inert.on_link)(&mut Editors::default(), classify("https://example.com"), &mut rune::Tx::default());
     assert_eq!(seen.borrow().len(), 1);
 }
+
+/// The tooltip of segment `i` of `path`'s view-mode track.
+fn mode_help(rt: &Runtime<Editors>, path: &str, i: usize) -> Option<String> {
+    let key = format!("editor-view-mode-{path}/{i}");
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key.as_str())).and_then(|e| e.help)
+}
+
+#[test]
+fn the_view_mode_buttons_carry_reacts_titles() {
+    // `EditorToolbar.tsx` VIEW_MODE_SEGMENTS: Markdown has Preview and Source.
+    let md = open("/p/m.md", "# a\n");
+    assert_eq!(mode_help(&md, "/p/m.md", 0).as_deref(), Some("Switch to preview mode"));
+    assert_eq!(mode_help(&md, "/p/m.md", 1).as_deref(), Some("Switch to source mode"));
+    // HTML adds Split between them.
+    let html = open_html(false);
+    let path = "/p/site/index.html";
+    assert_eq!(mode_help(&html, path, 0).as_deref(), Some("Switch to preview mode"));
+    assert_eq!(mode_help(&html, path, 1).as_deref(), Some("Show source and preview side by side"));
+    assert_eq!(mode_help(&html, path, 2).as_deref(), Some("Switch to source mode"));
+    // A source file's only mode is Source.
+    let rs = open("/p/main.rs", "fn main() {}\n");
+    assert_eq!(mode_help(&rs, "/p/main.rs", 0).as_deref(), Some("Switch to source mode"));
+}
