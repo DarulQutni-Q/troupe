@@ -318,7 +318,7 @@ fn editor_body(s: &State, t: &'static Tokens, tab: &model::workspace::Tab, phone
         return None;
     };
     let html = move |s: &State, path: &str| s.html_preview_pane(t, path, phone);
-    let host = ui::editor::PreviewHost { phone, html: &html, diagrams: Some(crate::editor_diagrams::hooks(s)) };
+    let host = ui::editor::PreviewHost { phone, html: &html, diagrams: Some(crate::editor_diagrams::hooks(s)), on_link: Some(crate::markdown_links::editor_on_link()) };
     ui::viewers::view(s, |s: &State| &s.viewers, |s: &mut State| &mut s.viewers, t, file_path)
         .or_else(|| ui::editor::view_with(s, editors, editors_mut, t, file_path, &host))
 }
@@ -655,8 +655,8 @@ fn side_panel(s: &State, t: &'static Tokens, caption: f32, layer: &mut Vec<El>) 
     let (mut actions, badge, body) = match tab {
         Tab::Explorer => {
             let actions = ui::explorer::header_actions(s, explorer_host::get, explorer_host::lens, t, layer);
-            ui::explorer::layer(s, explorer_host::get, explorer_host::lens, t, explorer_host::hooks(), layer);
-            (actions, None, ui::explorer::view(s, explorer_host::get, explorer_host::lens, t, explorer_host::hooks()))
+            ui::explorer::layer(s, explorer_host::get, explorer_host::lens, t, explorer_host::hooks(s), layer);
+            (actions, None, ui::explorer::view(s, explorer_host::get, explorer_host::lens, t, explorer_host::hooks(s)))
         }
         Tab::Changes => (crate::git_view::header_actions(s, t, layer), None, crate::git_view::changes_panel(s, t, false)),
         Tab::Github => (Vec::new(), None, crate::github_view::panel(s, t, false, layer)),

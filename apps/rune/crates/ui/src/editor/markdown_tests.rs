@@ -38,7 +38,7 @@ fn view_with_diagrams(s: &Editors, _cx: &mut rune::Cx<Editors>) -> El {
     let t = theme::tokens("termul", true);
     let path = s.docs.docs.keys().next().cloned().unwrap_or_default();
     let pane = |_: &Editors, _: &str| rune::el();
-    let host = super::PreviewHost { phone: false, html: &pane, diagrams: Some(diagram_hooks()) };
+    let host = super::PreviewHost { phone: false, html: &pane, diagrams: Some(diagram_hooks()), on_link: None };
     super::view_with(s, |e| e, |e| e, t, &path, &host).unwrap_or_else(rune::el)
 }
 
@@ -47,7 +47,7 @@ fn view_phone(s: &Editors, _cx: &mut rune::Cx<Editors>) -> El {
     let t = theme::tokens("termul", true);
     let path = s.docs.docs.keys().next().cloned().unwrap_or_default();
     let pane = |_: &Editors, _: &str| rune::el();
-    let host = super::PreviewHost { phone: true, html: &pane, diagrams: None };
+    let host = super::PreviewHost { phone: true, html: &pane, diagrams: None, on_link: None };
     super::view_with(s, |e| e, |e| e, t, &path, &host).unwrap_or_else(rune::el)
 }
 
@@ -289,7 +289,7 @@ fn html_view(s: &Editors, _cx: &mut rune::Cx<Editors>, phone: bool) -> El {
     let t = theme::tokens("termul", true);
     let path = s.docs.docs.keys().next().cloned().unwrap_or_default();
     let pane = |_: &Editors, p: &str| rune::el().key(format!("app-preview-{p}"));
-    let host = super::PreviewHost { phone, html: &pane, diagrams: None };
+    let host = super::PreviewHost { phone, html: &pane, diagrams: None, on_link: None };
     super::view_with(s, |e| e, |e| e, t, &path, &host).unwrap_or_else(rune::el)
 }
 
@@ -547,4 +547,23 @@ fn closing_a_file_drops_the_diagram_views_it_kept() {
         e.diagram_views.contains_key("editor-diagram-/p/a.md-notes.md-0-0"),
         "a file whose name starts with the closed file's name keeps its views"
     );
+}
+
+#[test]
+fn a_link_press_in_the_document_view_reaches_the_apps_link_hook() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use crate::markdown::{LinkTarget, OnLink, classify};
+
+    let seen: Rc<RefCell<Vec<LinkTarget>>> = Rc::default();
+    let sink = seen.clone();
+    let on_link: OnLink<Editors> = Rc::new(move |_, target, _| sink.borrow_mut().push(target));
+    let hooks = super::markdown::hooks::<Editors>("/p/a.md", None, Some(&on_link));
+    (hooks.on_link)(&mut Editors::default(), classify("https://example.com"), &mut rune::Tx::default());
+    assert_eq!(*seen.borrow(), [LinkTarget::Url("https://example.com".into())]);
+    // No hook given: a press does nothing and does not panic.
+    let inert = super::markdown::hooks::<Editors>("/p/a.md", None, None);
+    (inert.on_link)(&mut Editors::default(), classify("https://example.com"), &mut rune::Tx::default());
+    assert_eq!(seen.borrow().len(), 1);
 }
