@@ -1267,6 +1267,9 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     state.session.workspace.reveal_active_tabs(tx);
     state.persist_workspace();
+    if let Some(due) = state.pages_wake() {
+        tx.wake_at(due);
+    }
     // Last: the route the app moved to this poll, after the store effects wrote theirs.
     state.chat_route_sync();
     changed
