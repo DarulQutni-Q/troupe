@@ -3877,7 +3877,7 @@ describe('Standalone troupe-server QR parity (CLI, Web tool strip, Settings -> S
     expect(readRust('server_qr.rs')).toMatch(/target\.has_token && !is_tty/)
   })
 
-  it('the Web UI mounts ServerQrPopover in the tool strip (explicitly desktop-gated) and ServerQrPanel in Settings -> Server', () => {
+  it('the Web UI mounts ServerQrPopover in the tool strip (explicitly desktop-gated) and ServerQrPanel in Settings -> Remote access', () => {
     const popover = readUi('ServerQrPopover.tsx')
     expect(popover).toMatch(/if \(isTauriContext\(\) \|\| !isStandalone\) return null/)
     expect(readUi('shell', 'tool-strip', 'ShellToolStrip.tsx')).toMatch(/<ServerQrPopover \/>/)
@@ -3886,7 +3886,9 @@ describe('Standalone troupe-server QR parity (CLI, Web tool strip, Settings -> S
       'utf-8'
     )
     expect(serverSection).toMatch(/if \(isTauriContext\(\)\) return null/)
-    expect(serverSection).toMatch(/<ServerQrPanel/)
+    // #2840: pairing moved to Remote access > Add a device, on every runtime.
+    expect(serverSection).not.toMatch(/<ServerQrPanel/)
+    expect(readUi('settings', 'remote-access', 'AddDeviceSheet.tsx')).toMatch(/<ServerQrPanel/)
   })
 })
 
@@ -4114,6 +4116,48 @@ describe('Saved host switcher parity (desktop, web, mobile)', () => {
   })
 })
 
+describe('Remote access copy and status parity (React, Rune)', () => {
+  const ROOT = join(LIB_DIR, '..', '..', '..')
+  const RUNE_REMOTE_ACCESS = join(
+    ROOT,
+    'apps',
+    'rune',
+    'crates',
+    'model',
+    'src',
+    'remote_access.rs'
+  )
+  const rustCopyPairs = (src: string): Map<string, string> => {
+    const out = new Map<string, string>()
+    const table = src.match(/REMOTE_ACCESS_COPY[^=]*=\s*&\[([\s\S]*?)\n\s*\];/)
+    if (!table) return out
+    const pair = /\(\s*"((?:[^"\\]|\\.)*)"\s*,\s*"((?:[^"\\]|\\.)*)"\s*,?\s*\)/g
+    for (const m of table[1].matchAll(pair)) {
+      out.set(m[1], m[2].replace(/\\"/g, '"').replace(/\\\\/g, '\\'))
+    }
+    return out
+  }
+
+  it('the status vectors live in src/shared/remote-access and cover every input', () => {
+    const vectors = JSON.parse(
+      readFileSync(join(ROOT, 'src', 'shared', 'remote-access', 'status-vectors.json'), 'utf-8')
+    ) as { cases: unknown[] }
+    expect(vectors.cases).toHaveLength(64)
+  })
+
+  it.skipIf(!existsSync(RUNE_REMOTE_ACCESS))(
+    'Rune REMOTE_ACCESS_COPY matches remote-access-copy.ts string for string',
+    async () => {
+      const { REMOTE_ACCESS_COPY } = await import(
+        '../../components/settings/remote-access/remote-access-copy'
+      )
+      const rust = rustCopyPairs(readFileSync(RUNE_REMOTE_ACCESS, 'utf-8'))
+      expect(Object.fromEntries(rust)).toEqual({ ...REMOTE_ACCESS_COPY })
+      expect(readFileSync(RUNE_REMOTE_ACCESS, 'utf-8')).toContain('status-vectors.json')
+    }
+  )
+})
+
 describe('Device trust parity (desktop, web, shared-live, standalone server)', () => {
   const SRC_TAURI = join(LIB_DIR, '..', '..', '..', 'src-tauri', 'src')
 
@@ -4169,12 +4213,16 @@ describe('Device trust parity (desktop, web, shared-live, standalone server)', (
     )
   })
 
-  it('mounts DevicesSection in AboutSection for both desktop and web and uses pairing.create across all QR surfaces', () => {
+  it('mounts Devices in Remote access for both desktop and web and uses pairing.create across all QR surfaces', () => {
+    const remoteAccess = join(LIB_DIR, '..', 'components', 'settings', 'remote-access')
+    const page = readFileSync(join(remoteAccess, 'RemoteAccessSettings.tsx'), 'utf-8')
+    expect(page).toContain('<DevicesGroup')
+    expect(page).toContain('<AddDeviceSheet')
     const about = readFileSync(
       join(LIB_DIR, '..', 'pages', 'app-preferences', 'about-section.tsx'),
       'utf-8'
     )
-    expect(about).toContain('<DevicesSection />')
+    expect(about).not.toContain('DevicesSection')
     const qrPanel = readFileSync(join(LIB_DIR, '..', 'components', 'ServerQrPanel.tsx'), 'utf-8')
     expect(qrPanel).toContain('useDevicePairing')
     const remotePopover = readFileSync(
@@ -4183,11 +4231,8 @@ describe('Device trust parity (desktop, web, shared-live, standalone server)', (
     )
     expect(remotePopover).toContain('<ServerQrPanel')
     expect(remotePopover).not.toContain('QRCodeSVG')
-    const devicesSection = readFileSync(
-      join(LIB_DIR, '..', 'pages', 'app-preferences', 'devices-section.tsx'),
-      'utf-8'
-    )
-    expect(devicesSection).toContain('<ServerQrPanel')
-    expect(devicesSection).toContain('isApprovedFullControlDevice')
+    const sheet = readFileSync(join(remoteAccess, 'AddDeviceSheet.tsx'), 'utf-8')
+    expect(sheet).toContain('<ServerQrPanel')
+    expect(readFileSync(join(remoteAccess, 'DevicesGroup.tsx'), 'utf-8')).toContain('useDeviceList')
   })
 })

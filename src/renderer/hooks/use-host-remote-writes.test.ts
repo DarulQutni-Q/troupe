@@ -1,0 +1,69 @@
+import { act, renderHook, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  HOST_REMOTE_WRITES_HOST_ONLY,
+  useHostRemoteWrites,
+  useSetHostRemoteWrites
+} from './use-host-remote-writes'
+
+// Moved from the deleted TroupeConnectSettings test (#2842): the page's
+// "Let my devices make changes" switch writes through this hook.
+const { postJson } = vi.hoisted(() => ({ postJson: vi.fn() }))
+vi.mock('@/lib/tauri-runtime', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/tauri-runtime')>('@/lib/tauri-runtime')
+  return { ...actual, isTauriContext: () => false }
+})
+vi.mock('@/lib/ipc/http', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/ipc/http')>('@/lib/ipc/http')
+  return { ...actual, postJson, serverBase: () => '' }
+})
+vi.mock('@/lib/log-api', () => ({ logFrontendError: vi.fn(() => Promise.resolve()) }))
+
+describe('host remote writes (web)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    postJson.mockResolvedValue({ success: true, data: { remoteWrites: false } })
+  })
+  afterEach(() => {
+    window.sessionStorage.removeItem('troupe.hostLocalToken')
+    vi.restoreAllMocks()
+  })
+
+  it('sends the host-local credential to /server/remote-writes and every reader sees the new value', async () => {
+    window.sessionStorage.setItem('troupe.hostLocalToken', 'host-local-proof')
+    const sent: Array<{ url: string; headers: Record<string, string>; body: unknown }> = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      const body = JSON.parse(String(init?.body)) as { allowWrites: boolean }
+      sent.push({ url, headers: init?.headers as Record<string, string>, body })
+      return new Response(
+        JSON.stringify({ success: true, data: { remoteWrites: body.allowWrites } }),
+        { headers: { 'content-type': 'application/json' } }
+      )
+    })
+    const reader = renderHook(() => useHostRemoteWrites(true))
+    await waitFor(() => expect(reader.result.current).toBe(false))
+    const { result } = renderHook(() => useSetHostRemoteWrites())
+    expect(result.current.unavailableReason).toBeNull()
+    await act(async () => {
+      await result.current.setAllowWrites(true)
+    })
+    expect(sent).toHaveLength(1)
+    expect(sent[0].url.endsWith('/server/remote-writes')).toBe(true)
+    expect(sent[0].body).toEqual({ allowWrites: true })
+    expect(sent[0].headers['x-troupe-host-local']).toBe('host-local-proof')
+    expect(postJson).not.toHaveBeenCalledWith('/server/remote-writes', expect.anything())
+    expect(reader.result.current).toBe(true)
+    expect(result.current.error).toBeNull()
+  })
+
+  it('is unavailable, with the reason, in a browser without the host-local credential', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    const { result } = renderHook(() => useSetHostRemoteWrites())
+    expect(result.current.unavailableReason).toBe(HOST_REMOTE_WRITES_HOST_ONLY)
+    await act(async () => {
+      await result.current.setAllowWrites(true)
+    })
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+})

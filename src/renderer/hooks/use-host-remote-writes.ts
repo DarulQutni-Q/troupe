@@ -13,6 +13,20 @@ export const HOST_REMOTE_WRITES_POLL_MS = 5_000
 /** Host route that changes "Allow full control" while the server runs (#2840). */
 export const HOST_REMOTE_WRITES_PATH = '/server/remote-writes'
 
+let desktopRemoteChain: Promise<unknown> = Promise.resolve()
+
+/**
+ * Run one desktop remote-access stop/start after every earlier one finished.
+ * "Let my devices make changes" and the Remote access address and Same Wi-Fi
+ * rows all restart the desktop host; serializing them means a restart reads
+ * the write level the previous change left, never a stale one (#2852 review).
+ */
+export function withDesktopRemoteLock<T>(run: () => Promise<T>): Promise<T> {
+  const next = desktopRemoteChain.then(run, run)
+  desktopRemoteChain = next.catch(() => undefined)
+  return next
+}
+
 /** Fired after this window changed the host setting, so every reader re-reads it. */
 const HOST_REMOTE_WRITES_CHANGED = 'troupe:host-remote-writes-changed'
 
@@ -139,9 +153,10 @@ export function useSetHostRemoteWrites(): HostRemoteWritesControl {
       })
       try {
         if (isTauriContext()) {
-          const store = useRemoteStatusStore.getState()
-          store.setAllowWritesChoice(allow)
-          if (store.status?.running) {
+          await withDesktopRemoteLock(async () => {
+            const store = useRemoteStatusStore.getState()
+            store.setAllowWritesChoice(allow)
+            if (!store.status?.running) return
             const stopped = await remoteServerApi.stop()
             if (!stopped.success) throw new Error(stopped.error)
             const started = await remoteServerApi.start({ allowWrites: allow })
@@ -150,7 +165,7 @@ export function useSetHostRemoteWrites(): HostRemoteWritesControl {
               throw new Error(started.error)
             }
             store.setStatus(started.data)
-          }
+          })
         } else {
           const data = await postHostRemoteWrites(allow, credential ?? '')
           window.dispatchEvent(

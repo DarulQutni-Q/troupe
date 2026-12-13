@@ -648,7 +648,7 @@ fn browser_failures_log_code_and_arg_key_names_never_values() {
         let expect_message = [
             (
                 "list_tabs",
-                "browser automation is only available on the desktop app",
+                "browser automation is unavailable: no Chrome, Edge or Chromium was found, or the server was started with --no-browser-host",
             ),
             ("navigate", &format!("invalid url: {SECRET_URL}")),
             ("click", "tab 'agent-gone' not found"),

@@ -47,28 +47,10 @@ fn ours(index: &[Entry]) -> Vec<(String, String, String, Vec<String>)> {
         .collect()
 }
 
-/// Rows the React Remote access page (#2852) adds to or removes from the index.
-fn remote_access_row(entry: &(String, String, String, Vec<String>)) -> bool {
-    let (page, label, ..) = entry;
-    page == "remote-access"
-        || page == "troupe-connect"
-        || (page == "about"
-            && ["Paired devices", "Connect another device", "Tunnel address", "Who can connect"].contains(&label.as_str()))
-}
-
 #[test]
 fn the_app_index_is_reacts() {
-    let react = react_entries("app-preferences/search-index.ts", "APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = [");
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src/renderer/pages/app-preferences/search-index.ts");
-    let landed = std::fs::read_to_string(path).is_ok_and(|text| text.contains("REMOTE_ACCESS_PAGE_ID"));
-    if landed {
-        assert_eq!(ours(&APP), react);
-    } else {
-        // Until the React Remote access page lands, compare every other row; the Remote access
-        // rows are checked in full once React's index carries them.
-        let others = |v: Vec<_>| v.into_iter().filter(|e| !remote_access_row(e)).collect::<Vec<_>>();
-        assert_eq!(others(ours(&APP)), others(react));
-    }
+    // React's Remote access page (#2852) is in: every row, Remote access included, matches.
+    assert_eq!(ours(&APP), react_entries("app-preferences/search-index.ts", "APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = ["));
 }
 
 #[test]

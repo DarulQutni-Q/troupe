@@ -223,7 +223,7 @@ pub async fn dispatch(
 /// What every call gets when no automation host is registered (the
 /// standalone server, tests): fail closed, never hang or succeed.
 pub fn no_host_error() -> BrowserError {
-    BrowserError::capability("browser automation is only available on the desktop app")
+    BrowserError::capability("browser automation is unavailable: no Chrome, Edge or Chromium was found, or the server was started with --no-browser-host")
         .with_reason("no_automation_host")
 }
 

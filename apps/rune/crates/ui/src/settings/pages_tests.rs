@@ -1,8 +1,7 @@
 use super::{APP_PAGES, Owner, PROJECT_PAGES, Page, resolve_app_page};
 
 /// The `id: '...'` of each page entry in a `categories.tsx`, in file order. React's Remote
-/// access page (#2852) writes its id as `REMOTE_ACCESS_PAGE_ID` ('remote-access'); until that
-/// PR is in, the file still names the retired 'troupe-connect' page, which is now an alias of it.
+/// access page writes its id as `REMOTE_ACCESS_PAGE_ID` ('remote-access').
 fn ids_in(file: &str) -> Vec<String> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../../src/renderer/pages")
@@ -16,8 +15,7 @@ fn ids_in(file: &str) -> Vec<String> {
             if line.starts_with("id: REMOTE_ACCESS_PAGE_ID") {
                 return Some("remote-access".to_owned());
             }
-            let id = line.strip_prefix("id: '")?.split('\'').next().unwrap_or_default();
-            Some(if id == "troupe-connect" { "remote-access" } else { id }.to_owned())
+            Some(line.strip_prefix("id: '")?.split('\'').next().unwrap_or_default().to_owned())
         })
         .collect()
 }

@@ -168,7 +168,7 @@ pub(super) async fn handle(id: String, type_: &str, payload: &Value, env: &Handl
         return WsReply::err_with_code(
             id,
             NO_HOST,
-            "this server has no browser host (--browser-host)",
+            "no browser host: no Chrome, Edge or Chromium was found, or the server was started with --no-browser-host",
         );
     };
     handle_with_host(id, type_, payload, env, &host).await
@@ -698,7 +698,7 @@ pub(super) fn screencast_watch_allowed(
         return Err(Box::new(WsReply::err_with_code(
             id,
             NO_HOST,
-            "this server has no browser host (--browser-host)",
+            "no browser host: no Chrome, Edge or Chromium was found, or the server was started with --no-browser-host",
         )));
     };
     screencast_watch_allowed_with_host(id, scope, env, host)
