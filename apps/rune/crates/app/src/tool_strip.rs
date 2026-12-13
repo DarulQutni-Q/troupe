@@ -257,6 +257,12 @@ pub(crate) fn strip(s: &State, t: &'static Tokens, under_caption: bool) -> El {
         );
     }
     strip = strip.child(crate::host_switcher_view::tool_strip_button(s, t));
+    // React mounts the Remote access popover in the desktop app only; the web client shows the
+    // server QR and the connection lamp in that slot.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        strip = strip.child(crate::remote_access_popover_view::strip_button(s, t));
+    }
     // React's connection lamp is the web client. The desktop app hides it.
     #[cfg(target_arch = "wasm32")]
     {

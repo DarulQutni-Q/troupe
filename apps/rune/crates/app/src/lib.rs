@@ -495,6 +495,8 @@ mod connection;
 mod link_open;
 mod tool_strip;
 mod strip_qr;
+mod remote_access_popover;
+mod remote_access_popover_view;
 #[cfg(test)]
 mod connection_tests;
 #[cfg(test)]
@@ -503,6 +505,8 @@ mod link_open_tests;
 mod tool_strip_tests;
 #[cfg(test)]
 mod strip_qr_tests;
+#[cfg(test)]
+mod remote_access_popover_tests;
 mod terminal;
 mod terminal_view;
 mod theme_picker;
@@ -607,6 +611,8 @@ pub struct State {
     /// The tool strip terminal button's shell menu.
     pub strip_menu: Option<rune::PointerPress>,
     pub(crate) strip_qr: strip_qr::StripQr,
+    /// The desktop strip's Remote access popover.
+    pub(crate) remote_popover: remote_access_popover::RemoteAccessPopover,
     pub layout: shell_layout::State,
     pub overlays: Overlays,
     pub route: Route,
@@ -779,6 +785,7 @@ impl Default for State {
             link_menu: None,
             strip_menu: None,
             strip_qr: strip_qr::StripQr::default(),
+            remote_popover: remote_access_popover::RemoteAccessPopover::default(),
             layout: shell_layout::State::default(),
             overlays: Overlays::default(),
             route: launch.route,
