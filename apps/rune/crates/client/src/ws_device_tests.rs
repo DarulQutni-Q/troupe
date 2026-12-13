@@ -634,3 +634,17 @@ fn host_key_changed_from_a_pairing_fragment_discards_the_pairing_and_keeps_the_h
         "the served host's valid credential survives the recovery"
     );
 }
+
+#[test]
+fn the_authenticate_reply_says_whether_this_device_may_ask_to_make_changes() {
+    let decode = |payload: Value| -> crate::ws::AuthenticatedReply {
+        serde_json::from_value::<crate::ws::AuthenticatedReplyWire>(payload).unwrap().into()
+    };
+    let offered = decode(json!({ "canRequestChanges": true }));
+    assert!(offered.can_request_changes);
+    assert!(!offered.changes_requested);
+    let open = decode(json!({ "changesRequested": true, "approvalCode": "482913" }));
+    assert!(!open.can_request_changes);
+    assert_eq!(open.changes_code.as_deref(), Some("482913"));
+    assert!(!decode(json!({})).can_request_changes);
+}
