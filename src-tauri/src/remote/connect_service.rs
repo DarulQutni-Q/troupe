@@ -731,6 +731,9 @@ pub struct HeadlessHostRequestTicket {
     pub request_id: String,
     pub code: String,
     pub expires_at_ms: u64,
+    /// Absent from Connect servers that predate one-click links.
+    #[serde(default)]
+    pub link_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -747,10 +750,13 @@ struct PollHeadlessWire {
     managed_tunnel_token: Option<String>,
 }
 
+/// Start a headless link request. With `target_github_login`, only that
+/// account may approve it (6-digit code or link); without one, Connect issues
+/// a 15-minute one-click link any signed-in account can confirm.
 pub async fn start_headless_link_request(
     state_dir: &Path,
     connect_url: Option<&str>,
-    target_github_login: &str,
+    target_github_login: Option<&str>,
     display_name: Option<&str>,
 ) -> Result<(String, HeadlessHostRequestTicket), (String, String)> {
     let cfg = ConnectConfigFile::load_or_default(state_dir);
@@ -758,10 +764,16 @@ pub async fn start_headless_link_request(
         Some(u) if !u.trim().is_empty() => validate_connect_url(u)?,
         _ => validate_connect_url(&cfg.connect_url).unwrap_or_else(|_| DEFAULT_CONNECT_URL.into()),
     };
-    let login = target_github_login.trim().trim_start_matches('@');
-    if login.is_empty() {
-        return Err(("INVALID_GITHUB_LOGIN".into(), "GitHub username cannot be empty.".into()));
-    }
+    let login = match target_github_login {
+        Some(raw) => {
+            let login = raw.trim().trim_start_matches('@');
+            if login.is_empty() {
+                return Err(("INVALID_GITHUB_LOGIN".into(), "GitHub username cannot be empty.".into()));
+            }
+            Some(login.to_string())
+        }
+        None => None,
+    };
     let host = HostIdentity::load_or_create(state_dir, &default_host_display_name())
         .map_err(|e| ("HOST_IDENTITY_ERROR".into(), format!("Cannot load host identity: {e:?}")))?;
     let name = display_name
@@ -771,44 +783,67 @@ pub async fn start_headless_link_request(
         .or(cfg.display_name)
         .unwrap_or_else(default_host_display_name);
 
+    let mut body = serde_json::json!({
+        "hostId": host.id,
+        "displayName": name,
+        "publicSpki": host.public_spki,
+    });
+    if let Some(login) = &login {
+        body["targetGithubLogin"] = serde_json::Value::String(login.clone());
+    }
     let client = http_client()?;
     let resp = client
         .post(format!("{url}/v1/host-requests"))
-        .json(&serde_json::json!({
-            "targetGithubLogin": login,
-            "hostId": host.id,
-            "displayName": name,
-            "publicSpki": host.public_spki,
-        }))
+        .json(&body)
         .send()
         .await
         .map_err(|e| ("CONNECT_UNREACHABLE".to_string(), e.to_string()))?;
+    if login.is_none() && resp.status() == reqwest::StatusCode::BAD_REQUEST {
+        return Err((
+            "CONNECT_NEEDS_TARGET".into(),
+            "This Troupe Connect server predates one-click links. Run `troupe-server connect --for <github_login>` instead.".into(),
+        ));
+    }
     if !resp.status().is_success() {
         return Err(("REQUEST_FAILED".into(), format!("Troupe Connect returned HTTP {}", resp.status())));
     }
-    let ticket: HeadlessHostRequestTicket = resp
+    let mut ticket: HeadlessHostRequestTicket = resp
         .json()
         .await
         .map_err(|e| ("CONNECT_PROTOCOL_ERROR".to_string(), e.to_string()))?;
-    let url_for_pending = url.clone();
-    let req_id_for_pending = ticket.request_id.clone();
-    let code_for_pending = ticket.code.clone();
-    let expires_for_pending = ticket.expires_at_ms;
+    ticket.link_url = ticket.link_url.filter(|u| is_printable_link_url(u));
+    if login.is_none() && ticket.link_url.is_none() {
+        return Err((
+            "CONNECT_PROTOCOL_ERROR".into(),
+            "Troupe Connect did not return a link for this computer.".into(),
+        ));
+    }
+    let pending = PendingHeadlessRequest {
+        version: 1,
+        connect_url: url.clone(),
+        request_id: ticket.request_id.clone(),
+        code: ticket.code.clone(),
+        target_github_login: login.clone(),
+        link_url: ticket.link_url.clone(),
+        display_name: Some(name),
+        expires_at_ms: ticket.expires_at_ms,
+    };
     with_connect_state_lock(state_dir, || {
-        PendingHeadlessRequest {
-            version: 1,
-            connect_url: url_for_pending,
-            request_id: req_id_for_pending,
-            code: code_for_pending,
-            target_github_login: login.to_string(),
-            display_name: Some(name),
-            expires_at_ms: expires_for_pending,
-        }
-        .save(state_dir)
-        .map_err(|e| save_err("pending link request", e))
+        pending.save(state_dir).map_err(|e| save_err("pending link request", e))
     })?;
+    log::info!(
+        "Troupe Connect link request started (targeted: {}, expires in {}s)",
+        login.is_some(),
+        ticket.expires_at_ms.saturating_sub(now_ms()) / 1000
+    );
     notify_config_changed(state_dir);
     Ok((url, ticket))
+}
+
+/// Only an http(s) URL with no control characters reaches the terminal or a QR code.
+fn is_printable_link_url(raw: &str) -> bool {
+    reqwest::Url::parse(raw).is_ok_and(|u| matches!(u.scheme(), "https" | "http"))
+        && !raw.chars().any(char::is_control)
 }
 
 /// Poll once for headless link approval. Returns `Ok(Some(status))` when

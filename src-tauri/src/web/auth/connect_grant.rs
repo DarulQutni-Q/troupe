@@ -565,7 +565,12 @@ pub struct PendingHeadlessRequest {
     pub connect_url: String,
     pub request_id: String,
     pub code: String,
-    pub target_github_login: String,
+    /// The only account that may approve; `None` lets any signed-in account open the link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_github_login: Option<String>,
+    /// The one-click `.../link?code=` URL. It is a bearer secret until the request ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
     pub expires_at_ms: u64,

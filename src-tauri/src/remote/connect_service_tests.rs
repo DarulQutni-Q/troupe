@@ -316,7 +316,7 @@ async fn headless_request_persists_pending_file_retries_transient_errors_and_cac
     let (resolved_url, ticket) = start_headless_link_request(
         dir.path(),
         Some(&base_url),
-        "@gnoviawan",
+        Some("@gnoviawan"),
         Some("Headless Box"),
     )
     .await
@@ -548,7 +548,8 @@ fn superseded_headless_request_is_not_cleared_by_a_stale_poll() {
         connect_url: "https://connect.usetroupe.dev".into(),
         request_id: "req-b".into(),
         code: "123456".into(),
-        target_github_login: "gnoviawan".into(),
+        target_github_login: Some("gnoviawan".into()),
+        link_url: None,
         display_name: None,
         expires_at_ms: now_ms() + 60_000,
     }
@@ -776,4 +777,113 @@ async fn update_settings_renames_the_device_trust_identity_too() {
     assert_eq!(after.display_name, "HOME");
     assert_eq!(after.id, before.id);
     assert_eq!(after.public_spki, before.public_spki);
+}
+
+async fn serve_host_requests(reply: (StatusCode, Value)) -> (String, Arc<Mutex<Option<Value>>>) {
+    let seen = Arc::new(Mutex::new(None));
+    let seen_for_route = Arc::clone(&seen);
+    let app = Router::new().route(
+        "/v1/host-requests",
+        post(move |Json(body): Json<Value>| {
+            *seen_for_route.lock() = Some(body);
+            let reply = reply.clone();
+            async move { (reply.0, Json(reply.1)) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (base_url, seen)
+}
+
+#[tokio::test]
+async fn untargeted_request_omits_the_login_and_saves_the_one_click_link() {
+    let dir = TempDir::new().unwrap();
+    let link = "https://app.usetroupe.dev/link?code=abcDEF123_-";
+    let (base_url, seen) = serve_host_requests((
+        StatusCode::OK,
+        json!({
+            "requestId": "req-link-1",
+            "code": "111222",
+            "expiresAtMs": now_ms() + 900_000,
+            "linkCode": "abcDEF123_-",
+            "linkUrl": link
+        }),
+    ))
+    .await;
+
+    let (_, ticket) = start_headless_link_request(dir.path(), Some(&base_url), None, Some("vps"))
+        .await
+        .expect("untargeted request created");
+
+    assert_eq!(ticket.link_url.as_deref(), Some(link));
+    let body = seen.lock().clone().expect("request body seen");
+    assert!(
+        body.get("targetGithubLogin").is_none(),
+        "no login is sent: {body}"
+    );
+    let pending = PendingHeadlessRequest::load(dir.path()).expect("pending saved");
+    assert_eq!(pending.target_github_login, None);
+    assert_eq!(pending.link_url.as_deref(), Some(link));
+}
+
+#[tokio::test]
+async fn untargeted_request_against_an_old_connect_server_asks_for_for() {
+    let dir = TempDir::new().unwrap();
+    let (base_url, _) = serve_host_requests((
+        StatusCode::BAD_REQUEST,
+        json!({ "error": "Invalid host request", "code": "INVALID_REQUEST" }),
+    ))
+    .await;
+
+    let (code, msg) = start_headless_link_request(dir.path(), Some(&base_url), None, None)
+        .await
+        .expect_err("old server refuses a request without a login");
+    assert_eq!(code, "CONNECT_NEEDS_TARGET");
+    assert!(msg.contains("--for"));
+    assert!(PendingHeadlessRequest::load(dir.path()).is_none());
+}
+
+#[tokio::test]
+async fn targeted_request_against_an_old_connect_server_still_works_without_a_link() {
+    let dir = TempDir::new().unwrap();
+    let (base_url, seen) = serve_host_requests((
+        StatusCode::OK,
+        json!({ "requestId": "req-old", "code": "654321", "expiresAtMs": now_ms() + 120_000 }),
+    ))
+    .await;
+
+    let (_, ticket) = start_headless_link_request(dir.path(), Some(&base_url), Some("octo"), None)
+        .await
+        .expect("targeted request created");
+    assert_eq!(ticket.link_url, None);
+    assert_eq!(ticket.code, "654321");
+    assert_eq!(
+        seen.lock()
+            .clone()
+            .and_then(|b| b.get("targetGithubLogin").cloned()),
+        Some(json!("octo"))
+    );
+}
+
+#[tokio::test]
+async fn a_link_url_that_is_not_http_is_never_printed() {
+    let dir = TempDir::new().unwrap();
+    let (base_url, _) = serve_host_requests((
+        StatusCode::OK,
+        json!({
+            "requestId": "req-bad",
+            "code": "111222",
+            "expiresAtMs": now_ms() + 900_000,
+            "linkUrl": "javascript:alert(1)\u{1b}[2J"
+        }),
+    ))
+    .await;
+
+    let (code, _) = start_headless_link_request(dir.path(), Some(&base_url), None, None)
+        .await
+        .expect_err("an unusable link is refused");
+    assert_eq!(code, "CONNECT_PROTOCOL_ERROR");
 }
