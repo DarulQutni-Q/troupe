@@ -165,7 +165,7 @@ fn screen(s: &State, t: &'static Tokens, cx: &mut Cx<State>, caption: Caption, l
         // `ComuConsentCardHost` mounts outside the router, so a consent stays answerable here.
         // No chat draws on this screen: every pending card goes to the corner.
         crate::consent_host::corner(s, t, phone, window, true, layer);
-        toaster(s, t, layer);
+        toaster(s, t, phone, layer);
         return root.child(banded(screen, caption));
     }
     if let Route::ThreadWindow(id) = &s.route {
@@ -182,7 +182,7 @@ fn screen(s: &State, t: &'static Tokens, cx: &mut Cx<State>, caption: Caption, l
         crate::link_open::menu(s, t, layer);
         // The thread's composer and other fields have the text field menu too.
         ui::overlay::text_menu::build::<State>(t, layer);
-        toaster(s, t, layer);
+        toaster(s, t, phone, layer);
         return root.child(banded(screen, caption));
     }
     if let Some(screen) = crate::offline_host_view::offline_screen(s, t, phone, layer) {
@@ -259,29 +259,32 @@ fn screen(s: &State, t: &'static Tokens, cx: &mut Cx<State>, caption: Caption, l
     // The open phone drawer is a modal in the frame, and a modal leaves what is outside it
     // inert: the toasts draw inside it while it is on top (`phone::drawer`).
     if !(phone && crate::phone::toasts_in_drawer(s)) {
-        toaster(s, t, layer);
+        toaster(s, t, phone, layer);
     }
     root
 }
 
 /// The toasts, above every overlay. Like React's `<Toaster />`, which `App.tsx` mounts outside
 /// the setup gate and the router, they draw over the first-run screens too.
-fn toaster(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
+fn toaster(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) {
     // THIS device's "View only for now" line sits under the toasts.
     if let Some(banner) = crate::device_trust_changes_view::this_device_changes_banner(s, t) {
         layer.push(banner);
     }
-    layer.push(toaster_el(s, t));
+    // The desktop collapses a stack into sonner's hover pile; the phone shell keeps it spread
+    // (`expand={isMobileWebShell}`).
+    layer.push(toaster_el(s, t, !phone));
 }
 
 /// The toasts' region, pinned to the bottom-right of what holds it.
-pub(crate) fn toaster_el(s: &State, t: &'static Tokens) -> El {
+pub(crate) fn toaster_el(s: &State, t: &'static Tokens, collapse: bool) -> El {
     row()
             .key("toaster-layer")
             .paint_order(1)
             .pin(None, None, Some(16.0), Some(16.0))
-            .child(s.toasts.build_with_actions(
+            .child(s.toasts.build_stacked(
                 t,
+                collapse,
                 |id| {
                     Box::new(move |s: &mut State| {
                         s.forget_fs_reload(id);

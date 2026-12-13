@@ -498,6 +498,8 @@ mod link_open;
 mod tool_strip;
 mod strip_qr;
 mod remote_access_popover;
+#[cfg(test)]
+mod toast_pile_tests;
 mod remote_access_popover_view;
 mod project_switch;
 mod project_switch_view;
