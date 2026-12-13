@@ -206,10 +206,10 @@ export function HostedFleetLobby(): React.JSX.Element {
                     <strong className="font-medium text-foreground">
                       2. Headless VPS / Linux:
                     </strong>{' '}
-                    Run this command on your server, then approve its 6-digit code above:
+                    Run this command on your server, then open the link it prints:
                   </p>
                   <pre className="overflow-x-auto rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-[11px] text-foreground">
-                    {`troupe-server connect request --for ${login}${isDefaultConnectUrl ? '' : ` --url ${connectUrl}`}`}
+                    {`troupe-server connect${isDefaultConnectUrl ? '' : ` --url ${connectUrl}`}`}
                   </pre>
                 </div>
               </div>

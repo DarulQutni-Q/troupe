@@ -21,6 +21,11 @@ import {
 } from './crypto'
 import { listUserGithubRepos, mintEphemeralRepoCloneToken } from './github'
 import {
+  handleLookupHostLinkCode,
+  handleRedeemHostLinkCode,
+  LinkCodeFailureLimiter
+} from './host-link-codes'
+import {
   handleBrowserPollClaim,
   handleCreateBrowserPoll,
   handleGithubOAuthCallback,
@@ -51,6 +56,7 @@ export interface ConnectRuntime {
   issuerPublicSpki: string
   atRestSecret: string
   hostLocks: KeyedMutex
+  linkCodeFailures: LinkCodeFailureLimiter
   isHostRelayOnline?: (hostId: string, expectedPublicSpki?: string) => Promise<boolean> | boolean
   now?: () => number
   fetchImpl?: typeof fetch
@@ -129,7 +135,8 @@ export async function createConnectRuntime(input: {
     issuerPrivatePkcs8,
     issuerPublicSpki,
     atRestSecret,
-    hostLocks: new KeyedMutex()
+    hostLocks: new KeyedMutex(),
+    linkCodeFailures: new LinkCodeFailureLimiter()
   }
 }
 
@@ -599,6 +606,13 @@ export async function handleConnectHttp(rt: ConnectRuntime, request: Request): P
   }
   if (request.method === 'POST' && path === '/v1/host-requests') {
     return handleCreateHostRequest(rt, request, nowMs)
+  }
+  // One-click link codes travel in the body so they never land in a request URL.
+  if (request.method === 'POST' && path === '/v1/host-link-codes/lookup') {
+    return handleLookupHostLinkCode(rt, request, nowMs)
+  }
+  if (request.method === 'POST' && path === '/v1/host-link-codes/redeem') {
+    return handleRedeemHostLinkCode(rt, request, nowMs)
   }
   if (
     request.method === 'POST' &&

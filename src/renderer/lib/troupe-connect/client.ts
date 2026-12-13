@@ -614,6 +614,38 @@ export async function approveHeadlessHostRequest(
   )
 }
 
+export interface HostLinkCodePreview {
+  hostId: string
+  displayName: string
+  expiresAtMs: number
+  targetGithubLogin: string | null
+}
+
+/** What a `troupe-server connect` link would add. Read-only: it never links. */
+export async function lookupHostLinkCode(
+  session: ConnectPersistedSession,
+  code: string
+): Promise<HostLinkCodePreview> {
+  return connectFetchJson<HostLinkCodePreview>(
+    session.connectUrl,
+    '/v1/host-link-codes/lookup',
+    { method: 'POST', body: JSON.stringify({ code }) },
+    session.sessionToken
+  )
+}
+
+export async function redeemHostLinkCode(
+  session: ConnectPersistedSession,
+  code: string
+): Promise<{ hostId: string; displayName: string }> {
+  return connectFetchJson<{ hostId: string; displayName: string }>(
+    session.connectUrl,
+    '/v1/host-link-codes/redeem',
+    { method: 'POST', body: JSON.stringify({ code }) },
+    session.sessionToken
+  )
+}
+
 export async function deleteConnectFleetHost(
   session: ConnectPersistedSession,
   hostId: string

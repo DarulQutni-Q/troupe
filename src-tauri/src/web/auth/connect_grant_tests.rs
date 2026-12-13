@@ -255,7 +255,8 @@ fn fallible_load_pending_request_and_workspace_root_validation_enforce_boundarie
         connect_url: "https://connect.usetroupe.dev".into(),
         request_id: "req-99".into(),
         code: "123456".into(),
-        target_github_login: "gnoviawan".into(),
+        target_github_login: Some("gnoviawan".into()),
+        link_url: None,
         display_name: Some("VPS".into()),
         expires_at_ms: 9_999_999_999_999,
     };
@@ -490,7 +491,8 @@ fn sample_pending_request(id: &str) -> super::PendingHeadlessRequest {
         connect_url: "https://connect.usetroupe.dev".into(),
         request_id: id.into(),
         code: "123456".into(),
-        target_github_login: "gnoviawan".into(),
+        target_github_login: Some("gnoviawan".into()),
+        link_url: None,
         display_name: None,
         expires_at_ms: 9_999_999_999_999,
     }

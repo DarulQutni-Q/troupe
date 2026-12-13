@@ -69,6 +69,7 @@ function RouteFallback(): React.JSX.Element {
 import { isWindows } from '@/lib/platform'
 import { isTauriContext, primeServerCapability } from '@/lib/tauri-runtime'
 import { consumeConnectSessionFragment } from '@/lib/troupe-connect/client'
+import { captureHostLinkCode } from '@/lib/troupe-connect/host-link-code'
 import { getWebAuthToken } from '@/lib/web-auth-token'
 import { ensureClientIdentity } from '@/lib/web-client-identity'
 import { checkWebSetupGate } from '@/lib/web-setup-gate'
@@ -261,6 +262,7 @@ function AppEffects(): null {
 // call; the module-scope call must stay above the router creation below.
 getWebAuthToken()
 consumeConnectSessionFragment()
+captureHostLinkCode()
 
 const router = createHashRouter(
   [
