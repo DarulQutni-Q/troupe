@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::transcript::{split_read_only_guard, strip_handoff_preamble};
+use super::wire_display::wire_blocks_to_display;
 use super::types::{ChatMessage, PlanEntry, Role};
 use super::{Effect, Env, State, js};
 
@@ -146,8 +147,9 @@ fn append_plan_snapshot(messages: &mut [ChatMessage], plan: &[PlanEntry]) {
         .push(json!({ "type": "text", "text": format!("```termul-plan\n{plan}\n```") }));
 }
 
-/// `normalizeUserMessageBlocks` without the composer's wire reverse (ported
-/// with the composer): the read-only guard and a handoff preamble come off.
+/// `normalizeUserMessageBlocks`: the read-only guard and a handoff preamble come off, and the
+/// wire framing of the prompt (skill paths, file markers, chat envelopes) reads as the chips
+/// the sender's bubble showed.
 pub(crate) fn normalize_user_message(message: &mut ChatMessage) {
     if message.role != Role::User {
         return;
@@ -158,33 +160,33 @@ pub(crate) fn normalize_user_message(message: &mut ChatMessage) {
         message.read_only_guard = guard;
     }
     let boundary = message.rest.get("handoffBoundary") == Some(&Value::Bool(true));
-    let Some(first) = message
+    let first = message
         .blocks
         .first()
         .filter(|first| first.get("type").and_then(Value::as_str) == Some("text"))
         .and_then(|first| first.get("text"))
         .and_then(Value::as_str)
-        .map(str::to_owned)
-    else {
-        return;
-    };
-    match strip_handoff_preamble(&first) {
-        None if message.blocks.len() == 1 && boundary => {}
-        None => {
-            message.blocks.remove(0);
-            let boundary = message.blocks.is_empty();
-            message
-                .rest
-                .insert("handoffBoundary".into(), json!(boundary));
+        .map(str::to_owned);
+    if let Some(first) = first {
+        match strip_handoff_preamble(&first) {
+            None if message.blocks.len() == 1 && boundary => return,
+            None => {
+                message.blocks.remove(0);
+                let boundary = message.blocks.is_empty();
+                message
+                    .rest
+                    .insert("handoffBoundary".into(), json!(boundary));
+            }
+            Some(stripped) if stripped != first => {
+                message.blocks[0]["text"] = json!(stripped);
+                message
+                    .rest
+                    .insert("handoffBoundary".into(), json!(boundary));
+            }
+            Some(_) => {}
         }
-        Some(stripped) if stripped != first => {
-            message.blocks[0]["text"] = json!(stripped);
-            message
-                .rest
-                .insert("handoffBoundary".into(), json!(boundary));
-        }
-        Some(_) => {}
     }
+    message.blocks = wire_blocks_to_display(std::mem::take(&mut message.blocks));
 }
 
 /// `finalizeStreaming`: every streaming message of the session stops.
