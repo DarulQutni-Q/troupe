@@ -83,7 +83,7 @@ pub(crate) fn approval_code_hash(code: &str) -> String {
     B64.encode(Sha256::digest(code.as_bytes()))
 }
 
-fn approval_code_matches(code: &str, hash: &str) -> bool {
+pub(crate) fn approval_code_matches(code: &str, hash: &str) -> bool {
     if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
         return false;
     }

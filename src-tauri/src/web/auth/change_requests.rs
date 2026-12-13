@@ -192,7 +192,7 @@ pub(crate) fn request_device_changes(
     }
     let code = super::connect_grant::random_approval_code().map_err(|_| unavailable)?;
     registry
-        .set_change_request(auth.dir(), device_id, Some(approval_code_hash(&code)))
+        .open_device_request(auth.dir(), device_id, approval_code_hash(&code))
         .map_err(|_| unavailable)?;
     memos.record_issued(device_id, &code, now);
     drop(memos);

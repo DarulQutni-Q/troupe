@@ -106,10 +106,15 @@ pub struct DeviceRegistry {
     pub host_id: String,
     pub identity_generation: u64,
     pub devices: Vec<Device>,
+    /// Ids of devices whose open request to make changes the device opened
+    /// itself (`devices.request_changes`). Only the owner settles those; an
+    /// account device is never upgraded past them automatically.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub device_opened_requests: Vec<String>,
 }
 impl Default for DeviceRegistry {
     fn default() -> Self {
-        Self { host_id: String::new(), version: 1, require_approval: false, identity_generation: 0, devices: vec![] }
+        Self { host_id: String::new(), version: 1, require_approval: false, identity_generation: 0, devices: vec![], device_opened_requests: vec![] }
     }
 }
 impl DeviceRegistry {
@@ -221,6 +226,16 @@ impl DeviceRegistry {
     /// make changes. Approval state and access are untouched.
     pub fn set_change_request(&mut self, dir: &Path, id: &str, code_hash: Option<String>) -> Result<()> {
         self.change(dir, |s| { s.device(id)?.approval_code_hash = code_hash; Ok(()) })
+    }
+    /// Open a request to make changes that the device itself asked for.
+    pub fn open_device_request(&mut self, dir: &Path, id: &str, code_hash: String) -> Result<()> {
+        self.change(dir, |s| {
+            s.device(id)?.approval_code_hash = Some(code_hash);
+            if !s.device_opened_requests.iter().any(|known| known == id) {
+                s.device_opened_requests.push(id.to_string());
+            }
+            Ok(())
+        })
     }
     pub fn reject(&mut self, dir: &Path, id: &str) -> Result<()> {
         self.change(dir, |s| {

@@ -108,12 +108,12 @@ fn connect_grant_enrolls_device_honors_require_approval_and_blocks_revoked_keys(
         .unwrap();
     assert_eq!(device.origin, DeviceOrigin::Connect);
     assert_eq!(reply.device.approval, DeviceApproval::Approved);
-    // The linked owner's device opens view-only and asks to make changes.
-    assert_eq!(reply.device.access, troupe_protocol::ws::DeviceAccess::ViewOnly);
-    assert!(reply.changes_requested);
-    // With a request already open there is nothing more to ask for.
+    // The device proved the linked owner's account: full control at once,
+    // with no code to compare and nothing to ask for.
+    assert_eq!(reply.device.access, troupe_protocol::ws::DeviceAccess::FullControl);
+    assert!(!reply.changes_requested);
     assert!(!reply.can_request_changes);
-    assert_eq!(reply.approval_code.as_deref().map(str::len), Some(6));
+    assert_eq!(reply.approval_code, None);
     assert!(reply.routes.is_some());
     assert!(reply.credential.is_some());
 
@@ -631,9 +631,9 @@ fn enroll_connect_device_enforces_the_shared_pending_limit_for_new_rows_only() {
 }
 
 #[test]
-fn owner_device_opens_view_only_at_once_with_a_request_to_make_changes() {
+fn a_request_the_device_opened_keeps_its_code_and_waits_for_the_owner() {
     use crate::web::auth::devices::{approval_code_hash, approve_device};
-    use crate::web::auth::principal::{LiveDeviceState, RemoteAuth};
+    use crate::web::auth::principal::RemoteAuth;
     use crate::web::auth::registry::Approval;
     use crate::web::host_policy::RemotePolicy;
 
@@ -641,48 +641,34 @@ fn owner_device_opens_view_only_at_once_with_a_request_to_make_changes() {
     let auth = RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
     let (_pair, spki) = generate_test_p256();
     let t0 = 1_700_000_000_000;
+    // Signed in while the host let devices view only.
     let first = auth
-        .enroll_connect_device(&spki, Some("Pixel 8"), Some("android"), Access::FullControl, t0, RemotePolicy::Unrestricted)
+        .enroll_connect_device(&spki, Some("Pixel 8"), Some("android"), Access::ViewOnly, t0, RemotePolicy::Unrestricted)
         .expect("owner device enrolls");
-    assert!(first.created);
     assert_eq!(first.device.approval, Approval::Approved);
     assert_eq!(first.device.access, Access::ViewOnly);
-    assert!(first.device.changes_requested());
-    assert_eq!(auth.live_state(&first.device.id), LiveDeviceState::Approved);
-    let code = first.approval_code.clone().expect("a six-digit code for the request");
-    assert_eq!(code.len(), 6);
-
-    // A retry inside the window replays the same credential and code.
-    let retry = auth
-        .enroll_connect_device(&spki, Some("Pixel 8"), Some("android"), Access::FullControl, t0 + 5_000, RemotePolicy::Unrestricted)
-        .unwrap();
-    assert_eq!(retry.credential, first.credential);
-    assert_eq!(retry.approval_code.as_deref(), Some(code.as_str()));
-
-    assert!(first.fresh_code);
-    assert!(!retry.fresh_code, "a retry replays the code; nobody hears about it again");
-
-    // A later sign-in while the owner may still be comparing keeps the code
-    // and its stored hash, and tells nobody again.
-    let later = auth
-        .enroll_connect_device(&spki, Some("Pixel 8"), Some("android"), Access::FullControl, t0 + 35_000, RemotePolicy::Unrestricted)
-        .unwrap();
-    assert_eq!(later.approval_code.as_deref(), Some(code.as_str()));
-    assert!(!later.fresh_code);
-    let stored = auth.device(&first.device.id).unwrap();
-    assert_eq!(stored.approval_code_hash.as_deref(), Some(approval_code_hash(&code).as_str()));
-    assert_eq!(stored.access, Access::ViewOnly);
-    // `devices.request_changes` from the same device hands back that code too.
+    assert!(first.approval_code.is_none());
     let asked = crate::web::auth::devices::request_device_changes(
         &auth,
         &first.device.id,
         RemotePolicy::Unrestricted,
         Access::FullControl,
-        t0 + 40_000,
+        t0 + 1_000,
     )
     .unwrap();
-    assert_eq!(asked.approval_code, code);
-    assert!(!asked.fresh);
+    let code = asked.approval_code.clone();
+
+    // A later sign-in with full control on keeps the code and stays view-only:
+    // the device opened that request itself, so only the owner settles it.
+    let later = auth
+        .enroll_connect_device(&spki, Some("Pixel 8"), Some("android"), Access::FullControl, t0 + 35_000, RemotePolicy::Unrestricted)
+        .unwrap();
+    assert_eq!(later.approval_code.as_deref(), Some(code.as_str()));
+    assert!(!later.fresh_code);
+    assert!(!later.upgraded);
+    assert_eq!(later.device.access, Access::ViewOnly);
+    let stored = auth.device(&first.device.id).unwrap();
+    assert_eq!(stored.approval_code_hash.as_deref(), Some(approval_code_hash(&code).as_str()));
 
     // Past the reuse window a sign-in renews the code; the stored hash follows it.
     let renewal = auth
@@ -691,7 +677,7 @@ fn owner_device_opens_view_only_at_once_with_a_request_to_make_changes() {
             Some("Pixel 8"),
             Some("android"),
             Access::FullControl,
-            t0 + crate::web::auth::change_requests::CHANGE_CODE_REUSE_MS + 1_000,
+            t0 + crate::web::auth::change_requests::CHANGE_CODE_REUSE_MS + 2_000,
             RemotePolicy::Unrestricted,
         )
         .unwrap();
@@ -705,7 +691,6 @@ fn owner_device_opens_view_only_at_once_with_a_request_to_make_changes() {
     assert_eq!(approved.access, troupe_protocol::ws::DeviceAccess::FullControl);
     assert!(!approved.changes_requested);
 
-    // Once it can make changes, a new sign-in carries no code.
     let after = auth
         .enroll_connect_device(&spki, None, None, Access::FullControl, t0 + 20 * 60_000, RemotePolicy::Unrestricted)
         .unwrap();
@@ -735,10 +720,15 @@ fn owner_device_gets_no_request_while_the_host_or_policy_is_view_only() {
         // It can still ask later (the host answers whether it lets devices make changes).
         assert!(enrolled.device.can_request_changes());
     }
+    let (_pair, spki) = generate_test_p256();
+    assert!(matches!(
+        auth.enroll_connect_device(&spki, None, None, Access::FullControl, t0, RemotePolicy::Off),
+        Err(crate::web::auth::pairing::Error::PolicyOff)
+    ));
 }
 
 #[test]
-fn owner_device_still_opens_view_only_when_every_approval_slot_is_taken() {
+fn owner_device_gets_full_access_even_when_every_approval_slot_is_taken() {
     use crate::web::auth::pairing::MAX_PENDING_DEVICES;
     use crate::web::auth::principal::RemoteAuth;
     use crate::web::auth::registry::{Approval, Device};
@@ -768,8 +758,238 @@ fn owner_device_still_opens_view_only_when_every_approval_slot_is_taken() {
     let (_pair, spki) = generate_test_p256();
     let enrolled = auth
         .enroll_connect_device(&spki, None, None, Access::FullControl, 1_700_000_000_000, RemotePolicy::Unrestricted)
-        .expect("view-only access does not need a slot");
+        .expect("an account device needs no approval slot");
     assert_eq!(enrolled.device.approval, Approval::Approved);
-    assert_eq!(enrolled.device.access, Access::ViewOnly);
+    assert_eq!(enrolled.device.access, Access::FullControl);
     assert!(enrolled.approval_code.is_none());
+}
+
+struct LinkedHost {
+    dir: tempfile::TempDir,
+    issuer: EcdsaKeyPair,
+    host_id: String,
+}
+
+fn linked_host() -> LinkedHost {
+    let dir = tempfile::tempdir().unwrap();
+    let (issuer, issuer_spki) = generate_test_p256();
+    let host_id = Challenge::new(dir.path().to_path_buf(), "ws").unwrap().payload()["hostId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ConnectConfigFile {
+        linked: true,
+        connect_url: "https://connect.usetroupe.dev".into(),
+        issuer_public_spki: issuer_spki,
+        github_user_id: Some(72639723),
+        github_login: Some("owner".into()),
+        ..Default::default()
+    }
+    .save(dir.path())
+    .unwrap();
+    LinkedHost { dir, issuer, host_id }
+}
+
+impl LinkedHost {
+    fn grant_payload(&self, client: &EcdsaKeyPair, client_spki: &str, github_user_id: u64) -> (Challenge, serde_json::Value) {
+        let mut ch = Challenge::new(self.dir.path().to_path_buf(), "ws").unwrap();
+        let nonce = ch.payload()["nonce"].as_str().unwrap().to_string();
+        let now_ms = crate::web::auth::challenge::now();
+        let grant = mint_grant(
+            &self.issuer,
+            &AccountEnrollmentGrantClaims {
+                version: 1,
+                issuer_url: "https://connect.usetroupe.dev".into(),
+                github_user_id,
+                github_login: "owner".into(),
+                host_id: self.host_id.clone(),
+                device_public_spki: client_spki.to_string(),
+                issued_at_ms: now_ms,
+                expires_at_ms: now_ms + 300_000,
+            },
+        );
+        let signature = sign_fixed(client, &transcript(&self.host_id, "ws", &nonce, &grant, client_spki));
+        let payload = json!({
+            "version": 2,
+            "protocolVersion": 1,
+            "clientInstanceId": "tab",
+            "connectGrant": grant,
+            "publicSpki": client_spki,
+            "signature": signature,
+            "name": "Laptop",
+            "platform": "web"
+        });
+        (ch, payload)
+    }
+
+    fn credential_payload(&self, client: &EcdsaKeyPair, client_spki: &str, credential: &str) -> (Challenge, serde_json::Value) {
+        let mut ch = Challenge::new(self.dir.path().to_path_buf(), "ws").unwrap();
+        let nonce = ch.payload()["nonce"].as_str().unwrap().to_string();
+        let signature = sign_fixed(client, &transcript(&self.host_id, "ws", &nonce, credential, client_spki));
+        let payload = json!({
+            "version": 2,
+            "protocolVersion": 1,
+            "clientInstanceId": "tab",
+            "credential": credential,
+            "publicSpki": client_spki,
+            "signature": signature
+        });
+        (ch, payload)
+    }
+
+    /// A Troupe Connect device as #2840 H2 left it: approved, view-only,
+    /// and (with `request_code`) holding the request H2 opened at enrollment.
+    fn seed_view_only_device(&self, id: &str, spki: &str, credential: &str, request_code: Option<&str>) {
+        use crate::web::auth::devices::approval_code_hash;
+        use crate::web::auth::registry::{Approval, Credential, Device};
+        let mut registry = DeviceRegistry::load(self.dir.path()).unwrap();
+        registry.devices.push(Device {
+            id: id.into(),
+            name: "Laptop".into(),
+            platform: "web".into(),
+            first_seen: 1,
+            last_seen: 1,
+            access: Access::ViewOnly,
+            approval: Approval::Approved,
+            public_spki: spki.into(),
+            credential_hash: B64.encode(<sha2::Sha256 as sha2::Digest>::digest(credential.as_bytes())),
+            revoked: false,
+            approval_code_hash: request_code.map(approval_code_hash),
+            origin: DeviceOrigin::Connect,
+            legacy_device_id: None,
+        });
+        registry.save(self.dir.path()).unwrap();
+        let auth = crate::web::auth::principal::RemoteAuth::shared(self.dir.path().to_path_buf()).unwrap();
+        auth.refresh().unwrap();
+        assert!(Credential::verify(credential, &auth.device(id).unwrap().credential_hash));
+    }
+
+    fn stored_access(&self, id: &str) -> Access {
+        DeviceRegistry::load(self.dir.path())
+            .unwrap()
+            .devices
+            .into_iter()
+            .find(|device| device.id == id)
+            .unwrap()
+            .access
+    }
+}
+
+#[test]
+fn account_proven_device_gets_full_control_when_remote_writes_are_on() {
+    let host = linked_host();
+    let (client, spki) = generate_test_p256();
+    let (mut ch, payload) = host.grant_payload(&client, &spki, 72639723);
+    let (device, reply) = ch.authenticate_with_legacy_token(&payload, None, Access::FullControl).unwrap();
+    assert_eq!(device.access, Access::FullControl);
+    assert_eq!(reply.device.approval, DeviceApproval::Approved);
+    assert_eq!(reply.device.access, troupe_protocol::ws::DeviceAccess::FullControl);
+    assert_eq!(reply.approval_code, None, "no code to compare");
+    assert!(device.approval_code_hash.is_none());
+}
+
+#[test]
+fn account_proven_device_stays_view_only_when_remote_writes_are_off() {
+    let host = linked_host();
+    let (client, spki) = generate_test_p256();
+    let (mut ch, payload) = host.grant_payload(&client, &spki, 72639723);
+    let (device, reply) = ch.authenticate_with_legacy_token(&payload, None, Access::ViewOnly).unwrap();
+    assert_eq!(device.access, Access::ViewOnly);
+    assert_eq!(reply.device.access, troupe_protocol::ws::DeviceAccess::ViewOnly);
+    assert_eq!(reply.approval_code, None);
+}
+
+#[test]
+fn require_approval_keeps_the_pending_flow_with_a_code() {
+    let host = linked_host();
+    let mut registry = DeviceRegistry::load(host.dir.path()).unwrap();
+    registry.require_approval = true;
+    registry.save(host.dir.path()).unwrap();
+    let (client, spki) = generate_test_p256();
+    let (mut ch, payload) = host.grant_payload(&client, &spki, 72639723);
+    let (device, reply) = ch.authenticate_with_legacy_token(&payload, None, Access::FullControl).unwrap();
+    assert_eq!(reply.device.approval, DeviceApproval::Pending);
+    assert_eq!(reply.approval_code.as_deref().map(str::len), Some(6));
+    assert!(reply.routes.is_none(), "a pending device gets no routes");
+    assert_eq!(device.access, Access::FullControl, "the access it will get once approved");
+}
+
+#[test]
+fn grant_for_another_account_is_refused_before_any_device_row_exists() {
+    let host = linked_host();
+    let (client, spki) = generate_test_p256();
+    let (mut ch, payload) = host.grant_payload(&client, &spki, 999);
+    assert_eq!(
+        ch.authenticate_with_legacy_token(&payload, None, Access::FullControl).unwrap_err(),
+        ChallengeError::InvalidSecret
+    );
+    assert!(DeviceRegistry::load(host.dir.path()).unwrap().devices.is_empty());
+}
+
+#[test]
+fn h2_device_with_its_enrollment_request_is_upgraded_on_sign_in() {
+    let host = linked_host();
+    let (client, spki) = generate_test_p256();
+    host.seed_view_only_device("h2-grant", &spki, "h2-grant-credential", Some("123456"));
+    let (mut ch, payload) = host.grant_payload(&client, &spki, 72639723);
+    let (device, reply) = ch.authenticate_with_legacy_token(&payload, None, Access::FullControl).unwrap();
+    assert_eq!(device.access, Access::FullControl);
+    assert!(!reply.changes_requested);
+    assert_eq!(reply.approval_code, None);
+    assert_eq!(host.stored_access("h2-grant"), Access::FullControl);
+}
+
+#[test]
+fn h2_device_with_its_enrollment_request_is_upgraded_on_credential_authenticate() {
+    let host = linked_host();
+    let (client, spki) = generate_test_p256();
+    host.seed_view_only_device("h2-cred", &spki, "h2-cred-credential", Some("123456"));
+
+    // Remote writes off: the ceiling keeps it view-only.
+    let (mut ch, payload) = host.credential_payload(&client, &spki, "h2-cred-credential");
+    let (device, _) = ch.authenticate_with_legacy_token(&payload, None, Access::ViewOnly).unwrap();
+    assert_eq!(device.access, Access::ViewOnly);
+
+    // The plain `authenticate` (HTTP sessions) passes a view-only ceiling too.
+    let (mut ch, payload) = host.credential_payload(&client, &spki, "h2-cred-credential");
+    assert_eq!(ch.authenticate(&payload).unwrap().0.access, Access::ViewOnly);
+    assert_eq!(host.stored_access("h2-cred"), Access::ViewOnly);
+
+    let (mut ch, payload) = host.credential_payload(&client, &spki, "h2-cred-credential");
+    let (device, reply) = ch.authenticate_with_legacy_token(&payload, None, Access::FullControl).unwrap();
+    assert_eq!(device.access, Access::FullControl);
+    assert_eq!(reply.device.access, troupe_protocol::ws::DeviceAccess::FullControl);
+    assert_eq!(host.stored_access("h2-cred"), Access::FullControl);
+}
+
+#[test]
+fn h2_request_is_not_upgraded_while_approval_is_required() {
+    let host = linked_host();
+    let (client, spki) = generate_test_p256();
+    host.seed_view_only_device("h2-gated", &spki, "h2-gated-credential", Some("123456"));
+    let mut registry = DeviceRegistry::load(host.dir.path()).unwrap();
+    registry.require_approval = true;
+    registry.save(host.dir.path()).unwrap();
+    let (mut ch, payload) = host.credential_payload(&client, &spki, "h2-gated-credential");
+    let (device, reply) = ch.authenticate_with_legacy_token(&payload, None, Access::FullControl).unwrap();
+    assert_eq!(device.access, Access::ViewOnly);
+    assert!(reply.changes_requested, "the request still waits for the owner");
+    let (mut ch, payload) = host.grant_payload(&client, &spki, 72639723);
+    let (device, _) = ch.authenticate_with_legacy_token(&payload, None, Access::FullControl).unwrap();
+    assert_eq!(device.access, Access::ViewOnly);
+}
+
+#[test]
+fn owner_set_view_only_device_is_never_upgraded() {
+    let host = linked_host();
+    let (client, spki) = generate_test_p256();
+    host.seed_view_only_device("owner-set", &spki, "owner-set-credential", None);
+    let (mut ch, payload) = host.credential_payload(&client, &spki, "owner-set-credential");
+    let (device, _) = ch.authenticate_with_legacy_token(&payload, None, Access::FullControl).unwrap();
+    assert_eq!(device.access, Access::ViewOnly);
+    let (mut ch, payload) = host.grant_payload(&client, &spki, 72639723);
+    let (device, reply) = ch.authenticate_with_legacy_token(&payload, None, Access::FullControl).unwrap();
+    assert_eq!(device.access, Access::ViewOnly);
+    assert_eq!(reply.approval_code, None);
+    assert_eq!(host.stored_access("owner-set"), Access::ViewOnly);
 }

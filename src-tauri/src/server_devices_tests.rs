@@ -90,8 +90,8 @@ fn offline_list_text_output_for_fixture_registry_is_literal() {
     assert_eq!(err, "");
     assert_eq!(
         out,
-        "ID                                   NAME                     PLATFORM   ACCESS        APPROVAL   ORIGIN           REVOKED  LAST SEEN\n\
-         dev-one                              Alice phone              ios        view-only     pending    paired           false    1700000002\n"
+        "ID                                   NAME                     PLATFORM   ACCESS        APPROVAL   ORIGIN           REQUEST  REVOKED  LAST SEEN\n\
+         dev-one                              Alice phone              ios        view-only     pending    paired           pending  false    1700000002\n"
     );
     assert_no_secret_material(&out);
 }
@@ -113,6 +113,7 @@ fn offline_list_json_output_for_fixture_registry_is_literal() {
     "access": "view-only",
     "approval": "pending",
     "origin": "paired",
+    "request": "pending",
     "revoked": false,
     "lastSeen": 1700000002
   }
@@ -230,6 +231,11 @@ async fn start_control_server(state: AppState) -> (u16, tokio::task::JoinHandle<
         .route("/server/devices/reject", axum::routing::post(control_devices_reject))
         .route("/server/devices/revoke", axum::routing::post(control_devices_revoke))
         .route("/server/devices/access", axum::routing::post(control_devices_access))
+        .route("/server/devices/approve-code", axum::routing::post(control_devices_approve_code))
+        .route(
+            "/server/devices/approval",
+            axum::routing::get(control_devices_approval_get).post(control_devices_approval_post),
+        )
         .with_state(state);
     let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
         .await
@@ -908,4 +914,122 @@ async fn running_server_unexpected_status_without_error_envelope_reports_uncerta
         before_registry,
         "unexpected status without an error envelope must not mutate the registry offline"
     );
+}
+
+#[test]
+fn parse_approve_code_and_approval_commands() {
+    let parse = |words: &[&str]| parse_devices_args(&args(words));
+    assert_eq!(
+        parse(&["approve", "--code", "012345"]).unwrap().command,
+        DevicesCommand::ApproveCode { code: "012345".into(), access: None }
+    );
+    for bad in [
+        &["approve", "--code", "12345"][..],
+        &["approve", "--code", "12a456"],
+        &["approve", "dev-one", "--code", "123456"],
+        &["list", "--code", "123456"],
+        &["approval"],
+        &["approval", "maybe"],
+        &["approval", "on", "--json"],
+    ] {
+        assert!(matches!(parse(bad), Err(DevicesCliParseError::Message(_))), "{bad:?}");
+    }
+    for (word, setting) in [
+        ("on", ApprovalSetting::Set(true)),
+        ("off", ApprovalSetting::Set(false)),
+        ("status", ApprovalSetting::Status),
+    ] {
+        assert_eq!(parse(&["approval", word]).unwrap().command, DevicesCommand::Approval { setting });
+    }
+}
+
+fn seed_waiting_device(dir: &Path, id: &str, approval: Approval, code: &str) {
+    let mut registry = DeviceRegistry::load(dir).unwrap();
+    registry.devices.push(Device {
+        id: id.into(),
+        approval,
+        access: Access::ViewOnly,
+        public_spki: format!("spki-{id}"),
+        approval_code_hash: Some(crate::web::auth::devices::approval_code_hash(code)),
+        origin: DeviceOrigin::Connect,
+        ..fixture_device()
+    });
+    registry.save(dir).unwrap();
+}
+
+#[tokio::test]
+async fn running_server_approve_code_refuses_wrong_and_ambiguous_codes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut registry = DeviceRegistry::load(dir.path()).unwrap();
+    registry.devices.clear();
+    registry.save(dir.path()).unwrap();
+    seed_waiting_device(dir.path(), "pending-a", Approval::Pending, "424242");
+    seed_waiting_device(dir.path(), "asking-b", Approval::Approved, "424242");
+    seed_waiting_device(dir.path(), "pending-c", Approval::Pending, "135790");
+    let host = control_host(&dir);
+    let auth = host.state.connections.remote_auth().unwrap();
+    let (port, server) = start_control_server(host.state.clone()).await;
+    write_control_discovery(dir.path(), port).unwrap();
+    let approve = |code: &str| DevicesCommand::ApproveCode { code: code.into(), access: None };
+
+    let wrong = execute_with_state(dir.path(), approve("000000")).await.unwrap_err();
+    assert_eq!(wrong, crate::web::auth::devices::DEVICE_APPROVAL_CODE_INVALID_MESSAGE);
+    let ambiguous = execute_with_state(dir.path(), approve("424242")).await.unwrap_err();
+    assert_eq!(ambiguous, crate::web::auth::device_approval::DEVICE_APPROVAL_CODE_AMBIGUOUS_MESSAGE);
+    for id in ["pending-a", "asking-b", "pending-c"] {
+        assert_eq!(auth.device(id).unwrap().access, Access::ViewOnly, "{id} unchanged");
+    }
+    assert_eq!(auth.device("pending-a").unwrap().approval, Approval::Pending);
+
+    let approved = execute_with_state(dir.path(), approve("135790")).await.unwrap();
+    let CommandOutcome::Approved(device) = approved else {
+        panic!("approve --code returned the wrong outcome");
+    };
+    assert_eq!(device.id, "pending-c");
+    assert_eq!(device.approval, troupe_protocol::ws::DeviceApproval::Approved);
+    assert_eq!(auth.device("pending-c").unwrap().approval, Approval::Approved);
+    server.abort();
+}
+
+#[tokio::test]
+async fn running_server_approval_setting_round_trips_over_loopback_control() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = control_host(&dir);
+    let auth = host.state.connections.remote_auth().unwrap();
+    let (port, server) = start_control_server(host.state.clone()).await;
+    write_control_discovery(dir.path(), port).unwrap();
+    let approval = |setting| DevicesCommand::Approval { setting };
+
+    let status = execute_with_state(dir.path(), approval(ApprovalSetting::Status)).await.unwrap();
+    assert!(matches!(status, CommandOutcome::Approval(false)), "approval is opt-in");
+    let on = execute_with_state(dir.path(), approval(ApprovalSetting::Set(true))).await.unwrap();
+    assert!(matches!(on, CommandOutcome::Approval(true)));
+    assert!(auth.require_approval(), "the running server changed live");
+    assert!(DeviceRegistry::load(dir.path()).unwrap().require_approval);
+    let off = execute_with_state(dir.path(), approval(ApprovalSetting::Set(false))).await.unwrap();
+    assert!(matches!(off, CommandOutcome::Approval(false)));
+    assert!(!auth.require_approval());
+    server.abort();
+}
+
+#[test]
+fn offline_approval_setting_and_code_approval_use_the_registry() {
+    let dir = fixture_dir();
+    let state = dir.path().to_string_lossy().to_string();
+    let (code, out, err) = run_cli(&["approval", "on", "--state-dir", &state]);
+    assert_eq!(code, ExitCode::SUCCESS, "{err}");
+    assert_eq!(out, "approval for new devices is on: new devices wait for your approval\n");
+    assert!(DeviceRegistry::load(dir.path()).unwrap().require_approval);
+    let (code, out, _) = run_cli(&["approval", "status", "--state-dir", &state]);
+    assert_eq!(code, ExitCode::SUCCESS);
+    assert!(out.contains("is on"), "{out}");
+
+    seed_waiting_device(dir.path(), "dev-two", Approval::Pending, "246810");
+    let (code, _, err) = run_cli(&["approve", "--code", "999999", "--state-dir", &state]);
+    assert_eq!(code, ExitCode::from(1));
+    assert_eq!(err.trim(), crate::web::auth::devices::DEVICE_APPROVAL_CODE_INVALID_MESSAGE);
+    let (code, out, err) = run_cli(&["approve", "--code", "246810", "--state-dir", &state]);
+    assert_eq!(code, ExitCode::SUCCESS, "{err}");
+    assert_eq!(out, "approved device dev-two (view-only)\n");
+    assert_no_secret_material(&out);
 }
