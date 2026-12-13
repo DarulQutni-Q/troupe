@@ -41,22 +41,30 @@ export function HostedLinkConfirm(props: { code: string; onDone: () => void }): 
     void initialize()
   }, [initialize])
 
+  // Keyed on the credential, not the session object: a store refresh (one
+  // follows every link) replaces the object and must not look the used code up again.
+  const sessionToken = session?.sessionToken ?? null
+  const connectUrl = session?.connectUrl ?? null
   useEffect(() => {
-    if (!session) return
+    const current = useTroupeConnectStore.getState().session
+    if (!sessionToken || !connectUrl || !current) return
     let cancelled = false
-    setState({ kind: 'loading' })
-    lookupHostLinkCode(session, code).then(
+    const settled = (prev: LinkState): boolean => prev.kind === 'linking' || prev.kind === 'linked'
+    setState((prev) => (settled(prev) ? prev : { kind: 'loading' }))
+    lookupHostLinkCode(current, code).then(
       (preview) => {
-        if (!cancelled) setState({ kind: 'confirm', preview })
+        if (!cancelled) setState((prev) => (settled(prev) ? prev : { kind: 'confirm', preview }))
       },
       (err) => {
-        if (!cancelled) setState(failureFrom(err, 'HostedLinkConfirm.lookup'))
+        if (!cancelled) {
+          setState((prev) => (settled(prev) ? prev : failureFrom(err, 'HostedLinkConfirm.lookup')))
+        }
       }
     )
     return () => {
       cancelled = true
     }
-  }, [session, code])
+  }, [sessionToken, connectUrl, code])
 
   if (!session) {
     return initialized ? (

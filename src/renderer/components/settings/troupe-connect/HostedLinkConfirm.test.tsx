@@ -81,6 +81,28 @@ describe('HostedLinkConfirm', () => {
     expect(await screen.findByText('Linked build-box')).toBeTruthy()
   })
 
+  it('stays on Linked when the post-link refresh replaces the session object', async () => {
+    signedIn(SESSION)
+    useTroupeConnectStore.setState({
+      refresh: vi.fn(async () => {
+        useTroupeConnectStore.setState({ session: { ...SESSION } as never })
+      })
+    })
+    lookupHostLinkCode.mockResolvedValueOnce(PREVIEW)
+    lookupHostLinkCode.mockRejectedValue(
+      new ConnectApiError('gone', 'REQUEST_EXPIRED', undefined, 410)
+    )
+    redeemHostLinkCode.mockResolvedValue({ hostId: 'host-vps', displayName: 'build-box' })
+    render(<HostedLinkConfirm code="code-1" onDone={vi.fn()} />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Link' }))
+    expect(await screen.findByText('Linked build-box')).toBeTruthy()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(screen.getByText('Linked build-box')).toBeTruthy()
+    expect(screen.queryByText(/expired or was already used/)).toBeNull()
+    expect(lookupHostLinkCode).toHaveBeenCalledTimes(1)
+  })
+
   it('Cancel leaves without linking', async () => {
     signedIn(SESSION)
     lookupHostLinkCode.mockResolvedValue(PREVIEW)
