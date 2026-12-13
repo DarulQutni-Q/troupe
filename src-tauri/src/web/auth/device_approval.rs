@@ -2,10 +2,11 @@
 //! 2026-12-13, reversing #2840 H2).
 //!
 //! Off (the default): a device that proves the host owner's Troupe Connect
-//! account gets the access ceiling at once, and an account device still
-//! holding the view-only request that H2 issued at enrollment is upgraded the
-//! next time it signs in. A device the owner set to view-only (no open
-//! request), or whose request the device opened itself, stays view-only.
+//! account gets the access ceiling at once. A device that enrolled view-only
+//! only because the ceiling was view-only then is raised to the ceiling the
+//! next time it presents a freshly verified owner grant. A stored credential
+//! never raises access, and a device the owner decided about (or any device
+//! enrolled before `ceilingCappedDevices` existed) keeps its access.
 //! On: new devices enter the pending flow and wait for the owner.
 
 use serde::Serialize;
@@ -17,8 +18,7 @@ use super::devices::{
     DEVICE_MANAGEMENT_UNAVAILABLE_CODE, DEVICE_MANAGEMENT_UNAVAILABLE_MESSAGE,
 };
 use super::principal::RemoteAuth;
-use super::registry::{Access, Device, DeviceOrigin, DeviceRegistry};
-use crate::web::host_policy::RemotePolicy;
+use super::registry::{Access, Approval, Device, DeviceOrigin, DeviceRegistry};
 
 /// Refusal for `devices approve --code` when more than one waiting device
 /// shows the same code: the owner must pick one by id.
@@ -26,9 +26,10 @@ pub const DEVICE_APPROVAL_CODE_AMBIGUOUS_CODE: &str = "DEVICE_APPROVAL_CODE_AMBI
 pub const DEVICE_APPROVAL_CODE_AMBIGUOUS_MESSAGE: &str =
     "more than one device shows this code; approve it by id with `troupe-server devices approve <id>`";
 
-/// Whether an existing account device is upgraded to full access when it
-/// signs in. `ceiling` is the access a new device would get on this
-/// connection, already capped by the remote-writes switch and policy.
+/// Whether an existing account device is raised to full access when it
+/// presents a freshly verified owner grant. Call only on that path. `ceiling`
+/// is the access a new device would get on this connection, already capped
+/// by the remote-writes switch and policy.
 pub(crate) fn upgrades_to_full_access(
     registry: &DeviceRegistry,
     device: &Device,
@@ -37,9 +38,11 @@ pub(crate) fn upgrades_to_full_access(
     !registry.require_approval
         && matches!(ceiling, Access::FullControl)
         && device.origin == DeviceOrigin::Connect
-        && device.changes_requested()
-        && !registry
-            .device_opened_requests
+        && !device.revoked
+        && matches!(device.approval, Approval::Approved)
+        && matches!(device.access, Access::ViewOnly)
+        && registry
+            .ceiling_capped_devices
             .iter()
             .any(|id| id == &device.id)
 }
@@ -82,47 +85,6 @@ impl RemoteAuth {
         }
         log::info!("Remote device approval setting is now requireApproval={require}");
         Ok(require)
-    }
-
-    /// Upgrade a signed account device that authenticated with its
-    /// credential, when [`upgrades_to_full_access`] allows it. Returns the
-    /// upgraded row, or `None` when nothing changed.
-    pub(crate) fn grant_connect_full_access(
-        &self,
-        device_id: &str,
-        ceiling: &Access,
-        policy: RemotePolicy,
-    ) -> Option<Device> {
-        if policy.is_off() || policy.forces_view_only() {
-            return None;
-        }
-        let mut registry = self.registry.write();
-        let eligible = registry
-            .devices
-            .iter()
-            .find(|device| device.id == device_id)
-            .is_some_and(|device| upgrades_to_full_access(&registry, device, ceiling));
-        if !eligible {
-            return None;
-        }
-        if registry
-            .approve(self.dir(), device_id, Access::FullControl)
-            .is_err()
-        {
-            log::warn!("Troupe Connect device kept view-only: the registry write failed");
-            return None;
-        }
-        let upgraded = registry
-            .devices
-            .iter()
-            .find(|device| device.id == device_id)
-            .cloned();
-        drop(registry);
-        log::info!(
-            "Troupe Connect device {} given full access: approval is not required",
-            crate::web::ws::ClientIdentity::log_label(device_id)
-        );
-        upgraded
     }
 
     /// Tell managers an account device now has full access, the event an

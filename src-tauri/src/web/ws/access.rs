@@ -77,6 +77,7 @@ impl ConnectionAccess {
             self.policy.peer,
             self.policy.flags,
             self.policy.remote_policy,
+            self.policy.proxied,
         )
     }
 

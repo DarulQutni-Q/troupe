@@ -631,7 +631,7 @@ fn enroll_connect_device_enforces_the_shared_pending_limit_for_new_rows_only() {
 }
 
 #[test]
-fn a_request_the_device_opened_keeps_its_code_and_waits_for_the_owner() {
+fn a_request_after_an_owner_decision_keeps_its_code_and_waits_for_the_owner() {
     use crate::web::auth::devices::{approval_code_hash, approve_device};
     use crate::web::auth::principal::RemoteAuth;
     use crate::web::auth::registry::Approval;
@@ -648,6 +648,12 @@ fn a_request_the_device_opened_keeps_its_code_and_waits_for_the_owner() {
     assert_eq!(first.device.approval, Approval::Approved);
     assert_eq!(first.device.access, Access::ViewOnly);
     assert!(first.approval_code.is_none());
+    // The owner keeps it view-only: it no longer follows the ceiling.
+    auth.registry
+        .write()
+        .set_access(auth.dir(), &first.device.id, Access::ViewOnly)
+        .unwrap();
+    assert!(auth.with_registry(|registry| registry.ceiling_capped_devices.is_empty()));
     let asked = crate::web::auth::devices::request_device_changes(
         &auth,
         &first.device.id,
@@ -659,7 +665,7 @@ fn a_request_the_device_opened_keeps_its_code_and_waits_for_the_owner() {
     let code = asked.approval_code.clone();
 
     // A later sign-in with full control on keeps the code and stays view-only:
-    // the device opened that request itself, so only the owner settles it.
+    // the owner decided this device's access, so only the owner settles it.
     let later = auth
         .enroll_connect_device(&spki, Some("Pixel 8"), Some("android"), Access::FullControl, t0 + 35_000, RemotePolicy::Unrestricted)
         .unwrap();
@@ -839,7 +845,7 @@ impl LinkedHost {
 
     /// A Troupe Connect device as #2840 H2 left it: approved, view-only,
     /// and (with `request_code`) holding the request H2 opened at enrollment.
-    fn seed_view_only_device(&self, id: &str, spki: &str, credential: &str, request_code: Option<&str>) {
+    fn seed_view_only_device(&self, id: &str, spki: &str, credential: &str, request_code: Option<&str>, capped: bool) {
         use crate::web::auth::devices::approval_code_hash;
         use crate::web::auth::registry::{Approval, Credential, Device};
         let mut registry = DeviceRegistry::load(self.dir.path()).unwrap();
@@ -858,6 +864,9 @@ impl LinkedHost {
             origin: DeviceOrigin::Connect,
             legacy_device_id: None,
         });
+        if capped {
+            registry.ceiling_capped_devices.push(id.into());
+        }
         registry.save(self.dir.path()).unwrap();
         let auth = crate::web::auth::principal::RemoteAuth::shared(self.dir.path().to_path_buf()).unwrap();
         auth.refresh().unwrap();
@@ -927,63 +936,115 @@ fn grant_for_another_account_is_refused_before_any_device_row_exists() {
 }
 
 #[test]
-fn h2_device_with_its_enrollment_request_is_upgraded_on_sign_in() {
+fn ceiling_capped_device_is_raised_by_a_fresh_owner_grant() {
     let host = linked_host();
     let (client, spki) = generate_test_p256();
-    host.seed_view_only_device("h2-grant", &spki, "h2-grant-credential", Some("123456"));
     let (mut ch, payload) = host.grant_payload(&client, &spki, 72639723);
-    let (device, reply) = ch.authenticate_with_legacy_token(&payload, None, Access::FullControl).unwrap();
-    assert_eq!(device.access, Access::FullControl);
-    assert!(!reply.changes_requested);
-    assert_eq!(reply.approval_code, None);
-    assert_eq!(host.stored_access("h2-grant"), Access::FullControl);
-}
-
-#[test]
-fn h2_device_with_its_enrollment_request_is_upgraded_on_credential_authenticate() {
-    let host = linked_host();
-    let (client, spki) = generate_test_p256();
-    host.seed_view_only_device("h2-cred", &spki, "h2-cred-credential", Some("123456"));
-
-    // Remote writes off: the ceiling keeps it view-only.
-    let (mut ch, payload) = host.credential_payload(&client, &spki, "h2-cred-credential");
     let (device, _) = ch.authenticate_with_legacy_token(&payload, None, Access::ViewOnly).unwrap();
-    assert_eq!(device.access, Access::ViewOnly);
+    assert_eq!(device.access, Access::ViewOnly, "remote writes were off");
+    assert_eq!(
+        DeviceRegistry::load(host.dir.path()).unwrap().ceiling_capped_devices,
+        vec![device.id.clone()]
+    );
 
-    // The plain `authenticate` (HTTP sessions) passes a view-only ceiling too.
-    let (mut ch, payload) = host.credential_payload(&client, &spki, "h2-cred-credential");
-    assert_eq!(ch.authenticate(&payload).unwrap().0.access, Access::ViewOnly);
-    assert_eq!(host.stored_access("h2-cred"), Access::ViewOnly);
-
-    let (mut ch, payload) = host.credential_payload(&client, &spki, "h2-cred-credential");
-    let (device, reply) = ch.authenticate_with_legacy_token(&payload, None, Access::FullControl).unwrap();
-    assert_eq!(device.access, Access::FullControl);
+    let (mut ch, payload) = host.grant_payload(&client, &spki, 72639723);
+    let (raised, reply) = ch.authenticate_with_legacy_token(&payload, None, Access::FullControl).unwrap();
+    assert_eq!(raised.id, device.id);
+    assert_eq!(raised.access, Access::FullControl);
     assert_eq!(reply.device.access, troupe_protocol::ws::DeviceAccess::FullControl);
-    assert_eq!(host.stored_access("h2-cred"), Access::FullControl);
+    assert_eq!(reply.approval_code, None);
+    assert_eq!(host.stored_access(&device.id), Access::FullControl);
+    assert!(DeviceRegistry::load(host.dir.path()).unwrap().ceiling_capped_devices.is_empty());
 }
 
 #[test]
-fn h2_request_is_not_upgraded_while_approval_is_required() {
+fn view_only_device_from_before_the_marker_is_owner_settled() {
     let host = linked_host();
     let (client, spki) = generate_test_p256();
-    host.seed_view_only_device("h2-gated", &spki, "h2-gated-credential", Some("123456"));
-    let mut registry = DeviceRegistry::load(host.dir.path()).unwrap();
-    registry.require_approval = true;
-    registry.save(host.dir.path()).unwrap();
-    let (mut ch, payload) = host.credential_payload(&client, &spki, "h2-gated-credential");
+    // A #2840 H2 row with its enrollment request, as a registry written
+    // before `ceilingCappedDevices` existed stores it.
+    host.seed_view_only_device("h2", &spki, "h2-credential", Some("123456"), false);
+    let on_disk = std::fs::read_to_string(host.dir.path().join("remote/devices.json")).unwrap();
+    assert!(!on_disk.contains("ceilingCappedDevices"), "{on_disk}");
+    let (mut ch, payload) = host.grant_payload(&client, &spki, 72639723);
     let (device, reply) = ch.authenticate_with_legacy_token(&payload, None, Access::FullControl).unwrap();
     assert_eq!(device.access, Access::ViewOnly);
     assert!(reply.changes_requested, "the request still waits for the owner");
+    assert_eq!(host.stored_access("h2"), Access::ViewOnly);
+}
+
+#[test]
+fn stored_credential_never_raises_access_even_after_a_relink() {
+    let host = linked_host();
+    let (client, spki) = generate_test_p256();
+    host.seed_view_only_device("capped", &spki, "capped-credential", None, true);
+    let (mut ch, payload) = host.credential_payload(&client, &spki, "capped-credential");
+    let (device, reply) = ch.authenticate_with_legacy_token(&payload, None, Access::FullControl).unwrap();
+    assert_eq!(device.access, Access::ViewOnly);
+    assert_eq!(reply.device.access, troupe_protocol::ws::DeviceAccess::ViewOnly);
+
+    // The owner relinks the host to another account: the old account's grant
+    // is refused and the stored credential still raises nothing.
+    let mut config = ConnectConfigFile::load_or_default(host.dir.path());
+    config.github_user_id = Some(4242);
+    config.save(host.dir.path()).unwrap();
+    let (mut ch, payload) = host.grant_payload(&client, &spki, 72639723);
+    assert_eq!(
+        ch.authenticate_with_legacy_token(&payload, None, Access::FullControl).unwrap_err(),
+        ChallengeError::InvalidSecret
+    );
+    let (mut ch, payload) = host.credential_payload(&client, &spki, "capped-credential");
+    let (device, _) = ch.authenticate_with_legacy_token(&payload, None, Access::FullControl).unwrap();
+    assert_eq!(device.access, Access::ViewOnly);
+
+    // Unlinked: same answer.
+    config.linked = false;
+    config.save(host.dir.path()).unwrap();
+    let (mut ch, payload) = host.credential_payload(&client, &spki, "capped-credential");
+    let (device, _) = ch.authenticate_with_legacy_token(&payload, None, Access::FullControl).unwrap();
+    assert_eq!(device.access, Access::ViewOnly);
+    assert_eq!(host.stored_access("capped"), Access::ViewOnly);
+}
+
+#[test]
+fn ceiling_capped_device_is_not_raised_while_approval_is_required() {
+    let host = linked_host();
+    let (client, spki) = generate_test_p256();
+    host.seed_view_only_device("gated", &spki, "gated-credential", None, true);
+    let mut registry = DeviceRegistry::load(host.dir.path()).unwrap();
+    registry.require_approval = true;
+    registry.save(host.dir.path()).unwrap();
     let (mut ch, payload) = host.grant_payload(&client, &spki, 72639723);
     let (device, _) = ch.authenticate_with_legacy_token(&payload, None, Access::FullControl).unwrap();
     assert_eq!(device.access, Access::ViewOnly);
+    assert_eq!(host.stored_access("gated"), Access::ViewOnly);
+}
+
+#[test]
+fn revoked_or_rejected_capped_devices_are_refused_not_raised() {
+    let host = linked_host();
+    for (id, revoke) in [("revoked", true), ("rejected", false)] {
+        let (client, spki) = generate_test_p256();
+        host.seed_view_only_device(id, &spki, &format!("{id}-credential"), None, true);
+        let mut registry = DeviceRegistry::load(host.dir.path()).unwrap();
+        let row = registry.devices.iter_mut().find(|device| device.id == id).unwrap();
+        if revoke {
+            row.revoked = true;
+        } else {
+            row.approval = crate::web::auth::registry::Approval::Rejected;
+        }
+        registry.save(host.dir.path()).unwrap();
+        let (mut ch, payload) = host.grant_payload(&client, &spki, 72639723);
+        assert!(ch.authenticate_with_legacy_token(&payload, None, Access::FullControl).is_err(), "{id}");
+        assert_eq!(host.stored_access(id), Access::ViewOnly, "{id}");
+    }
 }
 
 #[test]
 fn owner_set_view_only_device_is_never_upgraded() {
     let host = linked_host();
     let (client, spki) = generate_test_p256();
-    host.seed_view_only_device("owner-set", &spki, "owner-set-credential", None);
+    host.seed_view_only_device("owner-set", &spki, "owner-set-credential", None, false);
     let (mut ch, payload) = host.credential_payload(&client, &spki, "owner-set-credential");
     let (device, _) = ch.authenticate_with_legacy_token(&payload, None, Access::FullControl).unwrap();
     assert_eq!(device.access, Access::ViewOnly);

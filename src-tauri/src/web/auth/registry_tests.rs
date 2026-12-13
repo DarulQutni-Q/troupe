@@ -46,7 +46,7 @@ fn stale_registry_generation_loads_empty() {
             origin: crate::web::auth::registry::DeviceOrigin::Paired,
             legacy_device_id: None,
         }],
-        device_opened_requests: vec![],
+        ceiling_capped_devices: vec![],
     };
     stale.save(dir.path()).unwrap();
     let loaded = DeviceRegistry::load(dir.path()).unwrap();

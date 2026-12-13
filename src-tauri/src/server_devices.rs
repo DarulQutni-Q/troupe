@@ -30,6 +30,8 @@ use crate::web::auth::registry::{Access, Approval, DeviceRegistry};
 pub(crate) const CONTROL_DISCOVERY_FILE: &str = "server-control.json";
 /// Exact refusal printed when an offline mutation cannot take the host lock.
 pub(crate) const OFFLINE_LOCK_BUSY_MESSAGE: &str = "cannot mutate devices offline: another process holds the device registry lock; stop the other Troupe host and retry";
+/// Exact refusal for `devices approve --code` while no server is running.
+pub(crate) const OFFLINE_CODE_APPROVAL_MESSAGE: &str = "devices approve --code needs the running troupe-server; start it, or approve by id with `troupe-server devices approve <id>`";
 /// The destructive reset confirmation flag. It is long on purpose.
 pub(crate) const CONFIRM_RESET_FLAG: &str = "--confirm-destroy-all-devices";
 
@@ -460,22 +462,10 @@ fn offline_mutate(state_dir: &Path, command: &DevicesCommand) -> Result<CommandO
     }
     let _locks = offline_lock(state_dir)?;
     match command {
-        DevicesCommand::ApproveCode { code, access } => {
-            let mut registry = DeviceRegistry::load(state_dir)
-                .map_err(|error| registry_error("load the device registry", error))?;
-            let current = crate::web::auth::device_approval::device_showing_code(&registry.devices, code)
-                .map_err(|error| error.message.to_string())?
-                .clone();
-            ensure_mutable_pending(&current)?;
-            let access = access.clone().unwrap_or(current.access);
-            registry
-                .approve(state_dir, &current.id, access)
-                .map_err(|error| registry_error("approve the device", error))?;
-            let device = find_device(&registry, &current.id)?;
-            Ok(CommandOutcome::Approved(
-                crate::web::auth::devices::public_device(&device),
-            ))
-        }
+        // The running server checks a code exactly as `devices.approve` does,
+        // including the policy cap on a request to make changes. Offline there
+        // is no policy or change-request state to check it against.
+        DevicesCommand::ApproveCode { .. } => Err(OFFLINE_CODE_APPROVAL_MESSAGE.to_string()),
         DevicesCommand::Approve { device_id, access } => {
             let mut registry = DeviceRegistry::load(state_dir)
                 .map_err(|error| registry_error("load the device registry", error))?;

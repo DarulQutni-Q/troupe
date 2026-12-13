@@ -814,6 +814,8 @@ impl RemoteAuth {
             if upgrade {
                 existing.access = Access::FullControl;
                 existing.approval_code_hash = None;
+                let id = existing.id.clone();
+                next.ceiling_capped_devices.retain(|known| known != &id);
             }
             // An open request to make changes keeps the code the owner may be
             // comparing (see `change_requests`); a pending enrollment, or a
@@ -907,6 +909,9 @@ impl RemoteAuth {
         };
         let mut next = registry.clone();
         next.devices.push(device.clone());
+        if !registry.require_approval && matches!(device.access, Access::ViewOnly) {
+            next.ceiling_capped_devices.push(device.id.clone());
+        }
         commit_registry(&self.storage_dir, &mut registry, next)?;
         if let (true, Some(code)) = (device.changes_requested(), approval_code.as_deref()) {
             self.change_requests.lock().record_issued(&device.id, code, now);

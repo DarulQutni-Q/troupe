@@ -1013,7 +1013,7 @@ async fn running_server_approval_setting_round_trips_over_loopback_control() {
 }
 
 #[test]
-fn offline_approval_setting_and_code_approval_use_the_registry() {
+fn offline_approval_setting_uses_the_registry_and_offline_code_approval_is_refused() {
     let dir = fixture_dir();
     let state = dir.path().to_string_lossy().to_string();
     let (code, out, err) = run_cli(&["approval", "on", "--state-dir", &state]);
@@ -1025,11 +1025,14 @@ fn offline_approval_setting_and_code_approval_use_the_registry() {
     assert!(out.contains("is on"), "{out}");
 
     seed_waiting_device(dir.path(), "dev-two", Approval::Pending, "246810");
-    let (code, _, err) = run_cli(&["approve", "--code", "999999", "--state-dir", &state]);
-    assert_eq!(code, ExitCode::from(1));
-    assert_eq!(err.trim(), crate::web::auth::devices::DEVICE_APPROVAL_CODE_INVALID_MESSAGE);
     let (code, out, err) = run_cli(&["approve", "--code", "246810", "--state-dir", &state]);
-    assert_eq!(code, ExitCode::SUCCESS, "{err}");
-    assert_eq!(out, "approved device dev-two (view-only)\n");
-    assert_no_secret_material(&out);
+    assert_eq!(code, ExitCode::from(1));
+    assert_eq!(out, "");
+    assert_eq!(err.trim(), OFFLINE_CODE_APPROVAL_MESSAGE);
+    let registry = DeviceRegistry::load(dir.path()).unwrap();
+    assert_eq!(
+        registry.devices.iter().find(|device| device.id == "dev-two").unwrap().approval,
+        Approval::Pending,
+        "offline --code changes nothing"
+    );
 }

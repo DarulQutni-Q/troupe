@@ -183,13 +183,8 @@ impl Challenge {
         } else {
             let auth = std::sync::Arc::clone(&self.auth);
             let device = auth.with_registry(|registry| self.verify(payload, registry, now()))?;
-            let device = match auth.grant_connect_full_access(&device.id, &legacy_access, self.policy) {
-                Some(upgraded) => {
-                    auth.emit_device_approved(&upgraded);
-                    upgraded
-                }
-                None => device,
-            };
+            // A stored credential never raises access: only a freshly verified
+            // owner grant (the `connectGrant` branch) can.
             (device, None, None)
         };
         let reply = DeviceAuthenticateReply {

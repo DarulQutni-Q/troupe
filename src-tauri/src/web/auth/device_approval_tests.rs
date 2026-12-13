@@ -148,80 +148,115 @@ fn the_setting_changes_live_and_persists() {
 }
 
 #[test]
-fn only_an_account_request_the_owner_never_settled_upgrades() {
-    let mut registry = DeviceRegistry::default();
-    let h2_request = device("h2", Approval::Approved, Access::ViewOnly, Some("111111"));
-    let owner_set = device("owner-set", Approval::Approved, Access::ViewOnly, None);
-    let device_asked = device(
-        "asked",
+fn only_a_ceiling_capped_account_device_the_owner_never_decided_about_upgrades() {
+    let capped = device("capped", Approval::Approved, Access::ViewOnly, None);
+    let capped_asking = device(
+        "asking",
         Approval::Approved,
         Access::ViewOnly,
         Some("222222"),
     );
+    let h2_request = device("h2", Approval::Approved, Access::ViewOnly, Some("111111"));
+    let owner_set = device("owner-set", Approval::Approved, Access::ViewOnly, None);
+    let mut revoked = device("revoked", Approval::Approved, Access::ViewOnly, None);
+    revoked.revoked = true;
+    let rejected = device("rejected", Approval::Rejected, Access::ViewOnly, None);
     let pending = device(
         "pending",
         Approval::Pending,
         Access::ViewOnly,
         Some("333333"),
     );
-    let mut paired = device(
-        "paired",
-        Approval::Approved,
-        Access::ViewOnly,
-        Some("444444"),
-    );
+    let mut paired = device("paired", Approval::Approved, Access::ViewOnly, None);
     paired.origin = DeviceOrigin::Paired;
-    registry.device_opened_requests = vec!["asked".into()];
+    let mut registry = DeviceRegistry::default();
+    registry.ceiling_capped_devices = [
+        "capped", "asking", "revoked", "rejected", "pending", "paired",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
 
     assert!(upgrades_to_full_access(
         &registry,
-        &h2_request,
+        &capped,
+        &Access::FullControl
+    ));
+    assert!(upgrades_to_full_access(
+        &registry,
+        &capped_asking,
         &Access::FullControl
     ));
     assert!(
-        !upgrades_to_full_access(&registry, &h2_request, &Access::ViewOnly),
+        !upgrades_to_full_access(&registry, &capped, &Access::ViewOnly),
         "the ceiling caps it"
     );
-    assert!(!upgrades_to_full_access(
-        &registry,
+    for settled in [
+        &h2_request,
         &owner_set,
-        &Access::FullControl
-    ));
-    assert!(!upgrades_to_full_access(
-        &registry,
-        &device_asked,
-        &Access::FullControl
-    ));
-    assert!(!upgrades_to_full_access(
-        &registry,
+        &revoked,
+        &rejected,
         &pending,
-        &Access::FullControl
-    ));
-    assert!(!upgrades_to_full_access(
-        &registry,
         &paired,
-        &Access::FullControl
-    ));
+    ] {
+        assert!(
+            !upgrades_to_full_access(&registry, settled, &Access::FullControl),
+            "{}",
+            settled.id
+        );
+    }
     registry.require_approval = true;
     assert!(!upgrades_to_full_access(
         &registry,
-        &h2_request,
+        &capped,
         &Access::FullControl
     ));
 }
 
 #[test]
-fn a_request_the_device_opens_itself_is_marked_and_never_upgraded() {
+fn every_owner_decision_settles_a_ceiling_capped_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let ids = ["set-access", "approved", "declined", "rejected", "revoked"];
+    let mut registry = DeviceRegistry::load(dir.path()).unwrap();
+    registry.devices = ids
+        .iter()
+        .map(|id| device(id, Approval::Approved, Access::ViewOnly, Some("123456")))
+        .collect();
+    registry.ceiling_capped_devices = ids.iter().map(|id| id.to_string()).collect();
+    registry.save(dir.path()).unwrap();
+    registry
+        .set_access(dir.path(), "set-access", Access::ViewOnly)
+        .unwrap();
+    registry
+        .approve(dir.path(), "approved", Access::ViewOnly)
+        .unwrap();
+    registry
+        .set_change_request(dir.path(), "declined", None)
+        .unwrap();
+    registry.reject(dir.path(), "rejected").unwrap();
+    registry.revoke(dir.path(), "revoked").unwrap();
+    assert!(DeviceRegistry::load(dir.path())
+        .unwrap()
+        .ceiling_capped_devices
+        .is_empty());
+}
+
+#[test]
+fn a_device_asking_to_make_changes_is_not_an_owner_decision() {
     let (dir, auth) = auth_with(vec![device(
         "phone",
         Approval::Approved,
         Access::ViewOnly,
         None,
     )]);
+    auth.registry
+        .write()
+        .ceiling_capped_devices
+        .push("phone".into());
     let issued = crate::web::auth::change_requests::request_device_changes(
         &auth,
         "phone",
-        RemotePolicy::Unrestricted,
+        crate::web::host_policy::RemotePolicy::Unrestricted,
         Access::FullControl,
         1_700_000_000_000,
     )
@@ -230,39 +265,7 @@ fn a_request_the_device_opens_itself_is_marked_and_never_upgraded() {
     assert_eq!(
         DeviceRegistry::load(dir.path())
             .unwrap()
-            .device_opened_requests,
+            .ceiling_capped_devices,
         vec!["phone".to_string()]
     );
-    assert!(auth
-        .grant_connect_full_access("phone", &Access::FullControl, RemotePolicy::Unrestricted)
-        .is_none());
-    assert_eq!(auth.device("phone").unwrap().access, Access::ViewOnly);
-}
-
-#[test]
-fn grant_full_access_upgrades_an_h2_request_unless_policy_or_setting_says_no() {
-    let (_dir, auth) = auth_with(vec![device(
-        "h2",
-        Approval::Approved,
-        Access::ViewOnly,
-        Some("111111"),
-    )]);
-    for policy in [RemotePolicy::ViewOnly, RemotePolicy::Off] {
-        assert!(auth
-            .grant_connect_full_access("h2", &Access::FullControl, policy)
-            .is_none());
-    }
-    auth.set_require_approval(true).unwrap();
-    assert!(auth
-        .grant_connect_full_access("h2", &Access::FullControl, RemotePolicy::Unrestricted)
-        .is_none());
-    assert_eq!(auth.device("h2").unwrap().access, Access::ViewOnly);
-
-    auth.set_require_approval(false).unwrap();
-    let upgraded = auth
-        .grant_connect_full_access("h2", &Access::FullControl, RemotePolicy::Unrestricted)
-        .expect("upgraded");
-    assert_eq!(upgraded.access, Access::FullControl);
-    assert!(upgraded.approval_code_hash.is_none());
-    assert_eq!(auth.device("h2").unwrap().access, Access::FullControl);
 }
