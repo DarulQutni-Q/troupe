@@ -453,7 +453,7 @@ describe('Remote access > Devices', () => {
     expect(screen.queryByRole('switch', { name: 'Require approval for new devices' })).toBeNull()
   })
 
-  it('disables the approval switch while unknown, saving, unavailable or set to view only by an administrator', async () => {
+  it('disables the approval switch while unknown, saving or unavailable, but not under an administrator view-only policy', async () => {
     const row = {
       value: true,
       saving: false,
@@ -469,7 +469,7 @@ describe('Remote access > Devices', () => {
     rerender(<DevicesGroup {...props} approval={{ ...row, saving: true }} />)
     expect(screen.getByRole('switch', name)).toBeDisabled()
     rerender(<DevicesGroup {...props} remotePolicy="view-only" approval={row} />)
-    expect(screen.getByRole('switch', name)).toBeDisabled()
+    expect(screen.getByRole('switch', name)).toBeEnabled()
     const reason =
       'Change this from Troupe on the host computer. Only Troupe running there can change it.'
     rerender(<DevicesGroup {...props} approval={{ ...row, unavailableReason: reason }} />)

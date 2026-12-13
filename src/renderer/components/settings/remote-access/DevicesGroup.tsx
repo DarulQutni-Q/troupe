@@ -270,14 +270,12 @@ export function DevicesGroup(props: DevicesGroupProps): React.JSX.Element {
                   <CopyWithCode text={REMOTE_ACCESS_COPY['devices.approval.description']} />
                 }
                 layout="inline"
-                disabled={adminViewOnly}
               >
                 <Switch
                   id={APPROVAL_SWITCH_ID}
                   aria-describedby={settingsDescriptionId(APPROVAL_SWITCH_ID)}
                   checked={props.approval.value === true}
                   disabled={
-                    adminViewOnly ||
                     Boolean(props.approval.unavailableReason) ||
                     props.remotePolicy === 'unresolved' ||
                     props.approval.value === null ||
@@ -286,7 +284,7 @@ export function DevicesGroup(props: DevicesGroupProps): React.JSX.Element {
                   onCheckedChange={props.approval.onChange}
                 />
               </SettingsRow>
-              {props.approval.unavailableReason && !adminViewOnly && (
+              {props.approval.unavailableReason && (
                 <div className="-mt-2 flex flex-col px-4 pb-3">
                   <ConflictReason reason={props.approval.unavailableReason} />
                 </div>
