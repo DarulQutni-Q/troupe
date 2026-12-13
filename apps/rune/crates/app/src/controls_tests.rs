@@ -107,6 +107,34 @@ fn the_context_ring_shows_once_the_conversation_uses_the_window() {
     assert!(present(&rt, "composer-chat-chat-1-context-card"), "the ring opens the context card");
 }
 
+/// `RollingText`: the card's "N% used" and "N left" are rolling labels, so a new usage report
+/// changes the label the card shows and the digits roll to it instead of swapping.
+#[test]
+fn the_context_card_rolls_its_percent_and_tokens_left() {
+    let mut rt = chat_with_options();
+    let usage = |used: f64| json!({ "_onUsageUpdate": { "agentId": "agent-1", "sessionId": "chat-1", "used": used, "size": 200000.0 } });
+    rt.update_if(|s, _| {
+        s.acp_step(serde_json::from_value(json!({ "_onUserPrompt": [{ "agentId": "agent-1", "sessionId": "chat-1", "turnId": "t1", "blocks": [{ "type": "text", "text": "hi" }] }, 3] })).expect("prompt"));
+        s.acp_step(serde_json::from_value(usage(18000.0)).expect("usage"));
+        s.acp_step(serde_json::from_value(usage(66000.0)).expect("usage"));
+        true
+    });
+    rt.frame(0.2);
+    tap(&mut rt, "composer-chat-chat-1-context");
+    let label = |rt: &rune::Runtime<State>, key: &str| {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting && e.role == "text").and_then(|e| e.label)
+    };
+    assert_eq!(label(&rt, "composer-chat-chat-1-context-percent").as_deref(), Some("33% used"));
+    assert_eq!(label(&rt, "composer-chat-chat-1-context-left").as_deref(), Some("134K left"));
+    rt.update_if(|s, _| {
+        s.acp_step(serde_json::from_value(usage(70000.0)).expect("usage"));
+        true
+    });
+    rt.frame(0.2);
+    assert_eq!(label(&rt, "composer-chat-chat-1-context-percent").as_deref(), Some("35% used"), "the label follows the report");
+    assert_eq!(label(&rt, "composer-chat-chat-1-context-left").as_deref(), Some("130K left"));
+}
+
 /// `ContextUsageIndicator`: a meaningful reported cost adds "Reported cost" to the card, and the
 /// selector's Context row names it in its hover text (`ContextSummary`).
 #[test]
