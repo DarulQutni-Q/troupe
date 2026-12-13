@@ -12,6 +12,7 @@ use ui::type_::{MICRO, sans};
 use ui::{Button, ButtonSize, ButtonVariant};
 
 use crate::State;
+use crate::git_gate::gated;
 use crate::git::WorkingDiffView;
 use crate::sync::{CLOSED, Pending};
 
@@ -204,16 +205,21 @@ fn hunk_annotation(s: &State, t: &'static Tokens, view_id: &str, cwd: &str, path
         }
     };
     let label = format!("{verb} hunk");
+    let whole = gated(s, t, whole);
     let whole = hunk::button(t, &label, &label, busy).key(format!("git-hunk-{view_id}-{index}")).on_press(press(action.patch.clone()));
     let mut bar = row().w_full().h(24.0).items_center().gap(8.0).pl(64.0).child(whole);
     if let Some(selected) = hunk::selected(&diff.view, action, path, staged) {
         let label = format!("{verb} selected lines");
         let shown = format!("{verb} selected ({})", selected.count);
         let button = hunk::button(t, &label, &shown, busy || selected.patch.is_none()).key(format!("git-lines-{view_id}-{index}"));
-        bar = bar.child(match selected.patch {
-            Some(patch) => button.on_press(press(patch)),
-            None => button,
-        });
+        bar = bar.child(gated(
+            s,
+            t,
+            match selected.patch {
+                Some(patch) => button.on_press(press(patch)),
+                None => button,
+            },
+        ));
     }
     bar
 }

@@ -22,7 +22,7 @@ fn on_alpha() -> State {
 
 /// The working copies whose status the driver asked for since the last call.
 fn status_reads(s: &mut State) -> Vec<String> {
-    s.git
+    s.session.git
         .unsent
         .drain(..)
         .filter(|(_, route)| route.path == "/git/status")
