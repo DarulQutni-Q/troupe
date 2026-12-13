@@ -211,6 +211,17 @@ impl State {
                 self.workspace.step(model::workspace::Event::RemapAgentChatSession(old.clone(), session_id.clone(), None));
             }
         }
+        // React keeps the panel mounted across the remap (`mountKey`), so what the user typed in
+        // the failed chat's composer is still there in the new chat's.
+        let typed = self.draft(&Host::Chat(old.clone())).map(|d| (d.edit.clone(), d.attachments.clone()));
+        if let Some((edit, attachments)) = typed.filter(|(edit, attachments)| !edit.text.is_empty() || !attachments.is_empty()) {
+            let draft = self.draft_mut(&Host::Chat(session_id.clone()));
+            draft.edit = edit;
+            draft.attachments = attachments;
+            let old_draft = self.draft_mut(&Host::Chat(old.clone()));
+            old_draft.edit.clear();
+            old_draft.attachments.clear();
+        }
         self.chat.loaded.remove(&old);
         self.chat.requested.remove(&old);
         self.acp_step(Event::DiscardLaunchPlaceholder(old.clone()));
