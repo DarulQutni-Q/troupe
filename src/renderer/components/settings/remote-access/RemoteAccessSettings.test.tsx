@@ -21,7 +21,7 @@ const {
   remoteApi,
   remoteStatusRef
 } = vi.hoisted(() => ({
-  remoteApi: { start: vi.fn(), stop: vi.fn() },
+  remoteApi: { start: vi.fn(), stop: vi.fn(), status: vi.fn() },
   remoteStatusRef: { current: null as unknown },
   tauriRef: { current: false },
   remotePolicyRef: {
@@ -509,6 +509,8 @@ describe('restartDesktopRemote', () => {
   beforeEach(() => {
     remoteApi.start.mockReset()
     remoteApi.stop.mockReset()
+    remoteApi.status.mockReset()
+    remoteApi.status.mockResolvedValue({ success: false, error: 'not in this test' })
     remoteApi.stop.mockResolvedValue({ success: true, data: STOPPED })
     useRemoteStatusStore.setState({ status: RUNNING, allowWritesChoice: true })
   })
@@ -536,6 +538,27 @@ describe('restartDesktopRemote', () => {
       expect.objectContaining({
         tunnelMode: { mode: 'external', url: 'https://old.example.com' }
       })
+    )
+  })
+
+  it('restores the selection the host reports before the change, over a stale capture', async () => {
+    const { tunnelMode: _drop, ...noMode } = RUNNING
+    useRemoteStatusStore.setState({ status: noMode })
+    remoteApi.status.mockResolvedValue({
+      success: true,
+      data: { ...RUNNING, tunnelMode: { mode: 'external', url: 'https://a.example.com' } }
+    })
+    remoteApi.start
+      .mockResolvedValueOnce({ success: false, error: 'tunnel timed out' })
+      .mockResolvedValueOnce({ success: true, data: RUNNING })
+    await expect(
+      restartDesktopRemote({ tunnelMode: { mode: 'quick' } }, { mode: 'quick' })
+    ).rejects.toThrow('tunnel timed out')
+    expect(remoteApi.status.mock.invocationCallOrder[0]).toBeLessThan(
+      remoteApi.stop.mock.invocationCallOrder[0]
+    )
+    expect(remoteApi.start).toHaveBeenLastCalledWith(
+      expect.objectContaining({ tunnelMode: { mode: 'external', url: 'https://a.example.com' } })
     )
   })
 

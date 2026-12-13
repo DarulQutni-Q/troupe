@@ -78,7 +78,18 @@ export function restartDesktopRemote(
       return
     }
     const allowWrites = current?.running ? current.allowWrites : store.allowWritesChoice
-    const restoreTunnel = previousTunnelMode ?? current?.tunnelMode ?? undefined
+    // The selection to restore, read before anything changes: the host's
+    // status query carries the persisted tunnel mode (a start reply doesn't).
+    let persisted: TunnelMode | null | undefined
+    if (current?.running) {
+      try {
+        const before = await remoteServerApi.status()
+        if (before.success) persisted = before.data.tunnelMode
+      } catch {
+        log('warn', 'could not read the tunnel selection before restarting')
+      }
+    }
+    const restoreTunnel = persisted ?? previousTunnelMode ?? current?.tunnelMode ?? undefined
     if (current?.running) {
       const stopped = await remoteServerApi.stop()
       if (!stopped.success) throw new Error(stopped.error)
@@ -254,7 +265,8 @@ export function RemoteAccessSettings({
   const saveWebAddress = async (value: TunnelMode | null): Promise<void> => {
     log('info', `saving web address (${value?.mode ?? 'off'})`)
     try {
-      if (isDesktop) await restartDesktopRemote({ tunnelMode: value }, tunnel.saved)
+      if (isDesktop)
+        await restartDesktopRemote({ tunnelMode: value }, tunnel.loading ? null : tunnel.saved)
       else if (value) await tunnel.save(value)
     } catch (err) {
       log('warn', 'saving web address failed')
@@ -267,7 +279,10 @@ export function RemoteAccessSettings({
     setLanError(null)
     log('info', `Same Wi-Fi -> ${on}`)
     try {
-      await restartDesktopRemote({ bindMode: on ? 'all' : 'localhost' }, tunnel.saved)
+      await restartDesktopRemote(
+        { bindMode: on ? 'all' : 'localhost' },
+        tunnel.loading ? null : tunnel.saved
+      )
     } catch (err) {
       log('warn', 'changing Same Wi-Fi failed')
       setLanError(err instanceof Error ? err.message : String(err))
