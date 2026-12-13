@@ -825,6 +825,13 @@ fn drawer(s: &State, t: &'static Tokens) -> El {
                 }),
         ))
         .child(swipe_region(footer))
+        // The drawer is modal, so the toasts (and THIS device's "View only
+        // for now" banner under them) draw inside it while it is open.
+        .children(
+            toasts_in_drawer(s)
+                .then(|| crate::device_trust_changes_view::this_device_changes_banner(s, t))
+                .flatten(),
+        )
         .children(toasts_in_drawer(s).then(|| crate::view::toaster_el(s, t)))
         .modal_surface(true, |s: &mut State| s.close(DRAWER))
 }
