@@ -89,6 +89,8 @@ pub use discard_empty::EmptyChatDiscard;
 mod sign_in;
 mod spawn_error;
 pub(crate) mod stderr_ring;
+mod time_limits;
+pub use time_limits::*;
 mod timeouts;
 mod turn;
 mod wire;
@@ -3404,5 +3406,7 @@ fn stop_error_from_engine(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod time_limits_tests;
 #[cfg(test)]
 mod worktree_branch_tests;

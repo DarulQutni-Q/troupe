@@ -2779,7 +2779,8 @@
         "get_git_branch",
         "get_git_status",
         "get_exit_code",
-        "list_preserved"
+        "list_preserved",
+        "set_visibility"
       ],
       "type": "string"
     },
@@ -3330,6 +3331,7 @@
         "start_claude_link_login",
         "finish_claude_link_login",
         "cancel_claude_login",
+        "claude_account_login",
         "list_codex_accounts",
         "list_codex_usage",
         "set_default_codex_account",
