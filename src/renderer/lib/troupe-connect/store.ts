@@ -297,9 +297,9 @@ async function runPollSignIn(
   get: StoreApi<TroupeConnectState>['getState'],
   open: (startUrl: string) => Promise<'opened' | { error: string }>
 ): Promise<boolean> {
-  if (pendingConnectUrlSave) await pendingConnectUrlSave
+  // Claim the attempt before waiting on a Connect URL save, so a Cancel (or a
+  // closed setup flow) during that wait stops it.
   const gen = ++authGeneration
-  const connectUrl = get().connectUrl
   set({
     loading: true,
     signingIn: true,
@@ -307,6 +307,9 @@ async function runPollSignIn(
     quotaExceeded: null,
     signInContinueUrl: null
   })
+  if (pendingConnectUrlSave) await pendingConnectUrlSave
+  if (gen !== authGeneration) return false
+  const connectUrl = get().connectUrl
   try {
     const { pollId, pollSecret, startUrl } = await startDesktopGithubSignInPoll(connectUrl)
     if (gen !== authGeneration) return false
@@ -365,6 +368,7 @@ export const useTroupeConnectStore = create<TroupeConnectState>((set, get) => ({
       set({
         loading: false,
         signingIn: false,
+        signInContinueUrl: null,
         connectUrl: normalized,
         session: null,
         entitlement: null,
@@ -568,7 +572,13 @@ export const useTroupeConnectStore = create<TroupeConnectState>((set, get) => ({
   signInDevOrToken: async (input) => {
     if (pendingConnectUrlSave) await pendingConnectUrlSave
     const gen = ++authGeneration
-    set({ loading: true, signingIn: false, error: null, quotaExceeded: null })
+    set({
+      loading: true,
+      signingIn: false,
+      signInContinueUrl: null,
+      error: null,
+      quotaExceeded: null
+    })
     try {
       const { session, entitlement } = await signInWithTokenOrDev(get().connectUrl, input)
       if (gen !== authGeneration) {
@@ -635,6 +645,7 @@ export const useTroupeConnectStore = create<TroupeConnectState>((set, get) => ({
     set({
       loading: false,
       signingIn: false,
+      signInContinueUrl: null,
       session: null,
       entitlement: null,
       fleetHosts: [],

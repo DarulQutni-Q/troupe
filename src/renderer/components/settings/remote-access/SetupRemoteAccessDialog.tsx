@@ -239,7 +239,7 @@ export function SetupRemoteAccessDialog(props: SetupRemoteAccessDialogProps): Re
       ? 'limit'
       : linkFailed
         ? 'link-error'
-        : signInAttempted && (connect.loading || connect.signingIn) && !signedIn
+        : ((signInAttempted && connect.loading) || connect.signingIn) && !signedIn
           ? 'signing-in'
           : signInAttempted && connect.error && !signedIn
             ? 'error'

@@ -289,6 +289,39 @@ describe('troupe connect store', () => {
     expect(useTroupeConnectStore.getState().savingConnectUrl).toBe(false)
   })
 
+  it('shows a sign-in that waits on a Connect URL save, and Cancel stops it', async () => {
+    useTroupeConnectStore.setState({ hostStatus: { linked: false } as never })
+    const write = deferred<never>()
+    mocks.updateThisHostConnectSettings.mockReturnValueOnce(write.promise)
+
+    const saving = useTroupeConnectStore.getState().saveConnectUrl('https://connect.self.test:8443')
+    const signingIn = useTroupeConnectStore.getState().signInViaSystemBrowser()
+    expect(useTroupeConnectStore.getState().signingIn).toBe(true)
+
+    useTroupeConnectStore.getState().cancelSignIn()
+    write.resolve({ linked: false } as never)
+    await saving
+    await expect(signingIn).resolves.toBe(false)
+    expect(mocks.startDesktopGithubSignInPoll).not.toHaveBeenCalled()
+    expect(useTroupeConnectStore.getState().signingIn).toBe(false)
+  })
+
+  it('token sign-in drops the Continue link of the poll it replaces', async () => {
+    useTroupeConnectStore.setState({
+      signingIn: true,
+      signInContinueUrl: 'https://connect.example.test/v1/auth/github/start?poll_ticket=t'
+    })
+    mocks.signInWithTokenOrDev.mockReturnValueOnce(new Promise(() => {}))
+
+    void useTroupeConnectStore.getState().signInDevOrToken({ githubToken: 'ghp_x' })
+
+    expect(useTroupeConnectStore.getState()).toMatchObject({
+      loading: true,
+      signingIn: false,
+      signInContinueUrl: null
+    })
+  })
+
   it('writes the Connect URL to the host even when host status was unavailable at Save', async () => {
     mocks.updateThisHostConnectSettings.mockRejectedValueOnce(new Error('no host'))
 
