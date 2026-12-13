@@ -247,6 +247,9 @@ export const RUNE_SHELL_SURFACES: ReadonlySet<string> = new Set([
   'settings.remote-access-setup',
   'phone.journey-mobile-toast-dock-clearance',
   'phone.journey-viewport-cutoff',
+  'terminal.command-history-clear',
+  'phone.journey-text-field-zoom',
+  'phone.journey-mobile-back-stack-tail',
   // Unblocked by the matrix agent's prompts and the world's fixtures (`world.ts`); a Rune run
   // passed every action and check of each. automations.picker has a Rune view too, but its Rune
   // run failed (no "Pick a tool" field), so it waits.
