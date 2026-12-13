@@ -169,3 +169,16 @@ fn a_called_off_retry_leaves_the_chat_failed_with_its_retry() {
     assert!(s.chat.acp.is_failed_launch(&id));
     assert_eq!(s.chat.acp.sessions[&id].last_error.clone().flatten().as_deref(), Some("The chat did not start."));
 }
+
+#[test]
+fn text_typed_in_the_failed_chat_is_still_in_the_new_chats_composer() {
+    let mut s = ready();
+    failed_launch(&mut s, "p-a", refused("boom", "failed"));
+    let id = failed_id(&s);
+    s.draft_mut(&Host::Chat(id.clone())).edit.insert("also check the logs");
+    s.retry_failed_launch(&id);
+    s.launch_spawned(Ok(Some(json!({ "agentId": "agent-2" }))));
+    s.launch_created("agent-2".into(), Vec::new(), Ok(Some(json!({ "sessionId": "chat-9" }))));
+    assert_eq!(s.draft(&Host::Chat("chat-9".into())).map(|d| d.edit.text.as_str()), Some("also check the logs"));
+    assert_eq!(s.draft(&Host::Chat(id)).map(|d| d.edit.text.as_str()).unwrap_or(""), "", "the failed chat's composer is empty");
+}
