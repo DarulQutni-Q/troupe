@@ -245,15 +245,18 @@ export const RUNE_SHELL_SURFACES: ReadonlySet<string> = new Set([
   'settings.remote-access-setup',
   'phone.journey-mobile-toast-dock-clearance',
   'phone.journey-viewport-cutoff',
+  'terminal.command-history-clear',
+  'phone.journey-text-field-zoom',
+  'phone.journey-mobile-back-stack-tail',
   // Unblocked by the matrix agent's prompts and the world's fixtures (`world.ts`); a Rune run
-  // passed every action and check of each. chat.attachment-hover and automations.picker have
-  // Rune views too, but their Rune runs failed (no file chooser from the Add menu; no "Pick a
-  // tool" field), so they wait.
+  // passed every action and check of each. automations.picker has a Rune view too, but its Rune
+  // run failed (no "Pick a tool" field), so it waits.
   'chat.ask-user',
   'chat.elicitation',
   'chat.subagent-sheet',
   'chat.status-chip',
   'chat.image-lightbox',
+  'chat.attachment-hover',
   'chat.context-usage',
   'chat.header-option-menu',
   'chat.selector-option-rows',

@@ -465,6 +465,9 @@ mod policy_off_view;
 #[cfg(test)]
 mod first_run_sign_in_tests;
 mod sync;
+mod sync_legacy;
+#[cfg(test)]
+mod sync_legacy_tests;
 mod sync_unread;
 mod term_close;
 mod term_host;
