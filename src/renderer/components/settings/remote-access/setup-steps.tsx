@@ -325,7 +325,7 @@ export function OpenStep(props: OpenStepProps): React.JSX.Element {
             <strong
               key={`c${i}`}
               data-testid="setup-approval-code"
-              className="font-mono font-semibold tracking-wider tabular-nums text-foreground"
+              className="whitespace-nowrap font-mono font-semibold tracking-wider tabular-nums text-foreground"
             >
               {formatCode(device.code)}
             </strong>
