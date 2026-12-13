@@ -2,7 +2,7 @@
 
 Defines the Rune ↔ React parity surfaces for device trust:
 
-- `device-trust.paired-devices` — Settings → About → Paired devices (`Paired devices`, empty/loading/error/policy-off states, pending short-code approve/reject, approved revoke, `This device` badge), scrolled into view in `d-paired-devices-visible`.
+- `device-trust.paired-devices` — Settings → Remote access → Devices (the `Devices` group: `Let my devices make changes`, `Add a device`, empty/loading/error/policy-off states, pending short-code approve/reject, approved revoke, `This device` badge), scrolled into view in `d-devices-visible`. It moved out of About with the Remote access page (#2840); the steps open `Remote access`, not `About`.
 - `device-trust.pairing-qr` — `pairing.create` QR panel (`Full control` / `View only` segmented access selector, `Expires in M:SS` countdown, auto-regenerate on expiry, `New code`, `Turned off by your administrator`, `SecureContextRequired` notice).
 - `device-trust.revoke-confirm` — destructive `Revoke device?` / `Revoke this device?` confirmation dialog.
 - `device-trust.pending-approval` — full-screen `Waiting for approval` gate with 6-digit approval code and `Cancel`.
@@ -20,6 +20,8 @@ TROUPE_REMOTE_POLICY=off bun run parity:matrix --only device-trust.paired-device
 ```
 
 ## Recorded Rune vs React proof (`--client rune-web --against react`)
+
+The table and differences below were measured when the list sat under Settings → About, before it moved to Remote access; rerun the matrix before relying on them.
 
 Measured after merging React device-trust PR `#2527` (`dfe090bff`) from `origin/dev`, with freshly built React `dist-web` (`bun run build:web`) and Rune wasm (`scripts/rune/web-bundle.sh`):
 
