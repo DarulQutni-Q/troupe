@@ -181,6 +181,9 @@ impl State {
             self.device_trust_reconcile();
             return;
         }
+        // An answer older than the last confirmed "Let my devices make changes" change, or one
+        // that lands while a change is saving, does not touch the host-writes state.
+        let writes_fresh = !matches!(tag, AboutFetch::TunnelStatus | AboutFetch::TunnelShare) || self.host_writes_read_fresh();
         let saving = tag == AboutFetch::TunnelSave;
         if tag == AboutFetch::TunnelStatus { self.about.tunnel.loading = false; }
         if saving { self.about.tunnel.busy = false; }
@@ -196,26 +199,26 @@ impl State {
             // `remoteStatus.allowWrites`); a failed or missing read fails closed to View only.
             let host_writes = result.as_ref().is_ok_and(|data| data["remoteWrites"] == json!(true));
             self.about.tunnel.host_writes_read = true;
-            self.device_trust_host_writes_updated(host_writes);
+            if writes_fresh { self.device_trust_host_writes_updated(host_writes); }
             if result.is_err() { log::warn!("[TunnelAddress] share read failed"); return; }
         }
         let data = match result {
             Ok(data) => data,
             Err(error) => {
                 self.about.tunnel.load_failed = tag == AboutFetch::TunnelStatus;
-                if tag == AboutFetch::TunnelStatus { self.host_writes_unreadable(); }
+                if tag == AboutFetch::TunnelStatus && writes_fresh { self.host_writes_unreadable(); }
                 log::warn!("[TunnelAddress] request failed");
                 self.about.tunnel.error = Some(if saving { match error { HttpError::Refused { message, .. } => message, other => other.to_string() } } else { "Could not load the tunnel address.".into() });
                 return;
             }
         };
         if data["tunnelConfigError"].as_str().is_some() {
-            if tag == AboutFetch::TunnelStatus { self.host_writes_unreadable(); }
+            if tag == AboutFetch::TunnelStatus && writes_fresh { self.host_writes_unreadable(); }
             self.about.tunnel.error = Some("Could not load the tunnel address.".into());
             self.about.tunnel.load_failed = true;
             return;
         }
-        if let Some(writes) = data["remoteWrites"].as_bool() {
+        if let Some(writes) = data["remoteWrites"].as_bool().filter(|_| writes_fresh || saving) {
             self.about.allow_writes = writes;
             // Remote access's "Let my devices make changes" follows the same host setting.
             self.troupe_connect.notice_host_writes = Some(writes);
@@ -243,6 +246,13 @@ impl State {
             t.url = TextEdit::new(mode["url"].as_str().unwrap_or_default());
         }
         if saving { t.dirty = false; t.success = true; log::info!("[TunnelAddress] tunnel address saved"); }
+        if saving {
+            // The cached status still names the previous address: drop it and read the new one,
+            // so the Web address row never shows or copies the old URL.
+            if let Some(status) = self.about.tunnel.status.as_mut() { status["tunnel"] = Value::Null; }
+            self.about.tunnel.generation += 1;
+            self.about_send(AboutFetch::TunnelStatus, post("/server/tunnel/status", json!({})));
+        }
         if tag == AboutFetch::TunnelStatus {
             self.about.tunnel.status_received = true;
             self.request_tunnel_share();

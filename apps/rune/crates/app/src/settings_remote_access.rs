@@ -181,13 +181,21 @@ impl State {
             self.device_trust_unmount_pairing();
         }
         self.remote_access.choice = Some(choice);
-        if choice == AddChoice::Github
-            && let Some(url) = self.remote_access_host_link()
+        self.remote_access_sync_github_qr();
+        self.device_trust_reconcile();
+    }
+
+    /// Build the sign-in QR for the host link while the sheet shows Sign in with GitHub, also
+    /// when the link arrives (or changes) after the choice was made.
+    pub(crate) fn remote_access_sync_github_qr(&mut self) {
+        if !self.remote_access.sheet_open || self.remote_access.choice != Some(AddChoice::Github) {
+            return;
+        }
+        if let Some(url) = self.remote_access_host_link()
             && self.remote_access.github_qr.as_ref().is_none_or(|(built, _)| *built != url)
         {
             self.remote_access.github_qr = crate::device_trust::build_qr_pixels(&url).map(|pixels| (url, pixels));
         }
-        self.device_trust_reconcile();
     }
 
     /// The link a signed-in device opens to reach this computer (`app.usetroupe.dev/c/{hostId}`),

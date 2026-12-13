@@ -838,8 +838,16 @@ impl State {
         if self.device_trust.pairing_open && self.device_trust.pairing.status == PairingStatus::Ready {
             let shown = self.device_trust.pairing.remaining_ms.div_ceil(1_000);
             if self.device_trust.pairing.tick(mono_ms(now)) {
-                log::info!("[device-trust] pairing code expired; regenerating");
-                self.start_device_pairing();
+                if self.remote_access_pairing_shown() {
+                    log::info!("[device-trust] pairing code expired; regenerating");
+                    self.start_device_pairing();
+                } else {
+                    // The sheet no longer shows the panel (e.g. the relay dropped under End-to-end
+                    // encrypted only): an expired code is not replaced behind the conflict.
+                    log::info!("[device-trust] pairing code expired while hidden; unmounting");
+                    self.device_trust_unmount_pairing();
+                    self.device_trust_reconcile();
+                }
                 changed = true;
             } else {
                 let remaining = self.device_trust.pairing.remaining_ms;

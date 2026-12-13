@@ -107,6 +107,9 @@ impl State {
     pub(crate) fn about_send(&mut self, tag: AboutFetch, request: HttpRequest) {
         #[cfg(test)]
         self.about.sent.push((tag.clone(), request.clone()));
+        if matches!(tag, AboutFetch::TunnelStatus | AboutFetch::TunnelShare) {
+            self.host_writes_read_sent();
+        }
         let fetch = if tag == AboutFetch::ServerConfig {
             crate::host::Fetch::AboutServerConfig(self.about.config_generation)
         } else {

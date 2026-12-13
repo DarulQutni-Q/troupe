@@ -153,6 +153,11 @@ pub struct TroupeConnectUi {
     pub full_control_saving: bool,
     /// The host refused or failed the last "Let my devices make changes" change.
     pub full_control_error: Option<String>,
+    /// Reads of the host's remote-writes setting sent and not yet answered.
+    pub(crate) host_writes_reads: u32,
+    /// Of those, how many were sent before the last change the host confirmed: their answers
+    /// are older than it and must not undo the switch.
+    pub(crate) stale_host_writes_reads: u32,
     pub(crate) remote_device_auth: Option<client::DeviceAuth>,
     pub(crate) orig_local_config: Option<client::Config>,
     pub(crate) orig_local_host_id: Option<String>,
@@ -196,6 +201,8 @@ impl Default for TroupeConnectUi {
             sign_out_unconfirmed: false,
             notice_host_writes: None,
             full_control_saving: false,
+            host_writes_reads: 0,
+            stale_host_writes_reads: 0,
             full_control_error: None,
             remote_device_auth: None,
             orig_local_config: None,
@@ -265,9 +272,33 @@ impl State {
         );
     }
 
+    /// A read of the host's remote-writes setting goes out (only one that reaches a host is
+    /// answered, so only those count).
+    pub(crate) fn host_writes_read_sent(&mut self) {
+        if self.host.is_some() {
+            self.troupe_connect.host_writes_reads += 1;
+        }
+    }
+
+    /// A read of the host's remote-writes setting came back. False when its answer must not be
+    /// applied: a change is being saved, or the read went out before the last confirmed change.
+    pub(crate) fn host_writes_read_fresh(&mut self) -> bool {
+        let tc = &mut self.troupe_connect;
+        tc.host_writes_reads = tc.host_writes_reads.saturating_sub(1);
+        if tc.stale_host_writes_reads > 0 {
+            tc.stale_host_writes_reads -= 1;
+            log::info!("[troupe-connect] ignored a remote-writes read older than the last change");
+            return false;
+        }
+        !tc.full_control_saving
+    }
+
     pub(crate) fn troupe_connect_send(&mut self, tag: ConnectFetch, request: HttpRequest) {
         #[cfg(test)]
         self.troupe_connect.sent.push((tag.clone(), request.clone()));
+        if tag == ConnectFetch::NoticeHostWrites {
+            self.host_writes_read_sent();
+        }
         if let Some(host) = &mut self.host {
             host.request(request, Fetch::TroupeConnect(tag));
         }
@@ -495,6 +526,8 @@ impl State {
                             }
                             let first_status = self.troupe_connect.model.host_status.is_none();
                             self.troupe_connect.model.host_status = Some(status);
+                            // A sheet already on Sign in with GitHub draws the QR once the link exists.
+                            self.remote_access_sync_github_qr();
                             if first_status {
                                 // This computer and the encrypted-relay row draw only now.
                                 self.settings_row_arrived();
@@ -536,6 +569,9 @@ impl State {
                 }
             }
             ConnectFetch::NoticeHostWrites => {
+                if !self.host_writes_read_fresh() {
+                    return;
+                }
                 let writes = result.as_ref().ok().and_then(|data| data["remoteWrites"].as_bool());
                 if writes.is_none() {
                     log::warn!("[troupe-connect] host remote-writes setting unreadable");
@@ -546,6 +582,8 @@ impl State {
                 self.troupe_connect.full_control_saving = false;
                 match result {
                     Ok(data) => {
+                        // Reads already on their way answer for the setting before this change.
+                        self.troupe_connect.stale_host_writes_reads = self.troupe_connect.host_writes_reads;
                         let writes = data["remoteWrites"].as_bool();
                         log::info!("[troupe-connect] Let my devices make changes changed (allow={writes:?})");
                         self.troupe_connect.notice_host_writes = writes;

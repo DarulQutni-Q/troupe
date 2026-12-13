@@ -358,10 +358,15 @@ pub(crate) fn revoke_confirm(s: &State, t: &'static Tokens, layer: &mut Vec<El>)
     } else {
         "devices.remove.confirm"
     };
-    let sentence = model::remote_access::fill(key, &[("device", &target.name)]);
-    let (title, message) = match sentence.split_once("? ") {
-        Some((question, rest)) => (format!("{question}?"), rest.to_owned()),
-        None => (sentence.clone(), String::new()),
+    // Split the template, then fill: a device named "Work? Laptop" stays whole in the title.
+    let template = model::remote_access::copy(key);
+    let vars = [("device", target.name.as_str())];
+    let (title, message) = match template.split_once("? ") {
+        Some((question, rest)) => (
+            model::remote_access::fill_text(&format!("{question}?"), &vars),
+            model::remote_access::fill_text(rest, &vars),
+        ),
+        None => (model::remote_access::fill_text(template, &vars), String::new()),
     };
     let confirm_label = model::remote_access::copy("devices.menu.remove");
     let loading = s.device_trust.list.is_busy(&target.id);

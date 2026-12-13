@@ -167,8 +167,13 @@ fn rune_troupe_connect_settings_renders_fleet_pending_code_and_quota_notice() {
     assert!(rendered.contains("Free · 3 of 3 computers"));
     assert!(rendered.contains("@gnoviawan"));
     // One status word, never the route (#2840 spec 5.2); the lock marks end-to-end only.
-    assert!(!rendered.contains("Online · Encrypted relay"));
-    assert!(rendered.contains("Online"));
+    // The fleet row's status reads exactly "Online": no route suffix (no projects or last seen here).
+    let status = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("remote-access-computer-status-host-vps") && !e.exiting)
+        .and_then(|e| e.text);
+    assert_eq!(status.as_deref(), Some("Online"));
     assert!(rendered.contains("Office Mac Mini wants to join your account"));
     assert!(rendered.contains("You've linked 3 of 3 computers. Disconnect one under Your computers, or upgrade to Pro."));
 }
