@@ -36,6 +36,9 @@ pub fn screen(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) -
     if let Some(gate) = crate::device_trust_gate_view::gate_screen(s, t, phone) {
         return Some(gate);
     }
+    if f.auth == AuthGate::PolicyOff {
+        return Some(crate::policy_off_view::screen(s, t, phone));
+    }
     if f.auth == AuthGate::Unauthorized {
         return Some(token_gate(s, t, phone));
     }
