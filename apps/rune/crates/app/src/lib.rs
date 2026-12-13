@@ -425,6 +425,7 @@ mod subagent_tick;
 #[cfg(test)]
 mod subagent_tick_tests;
 mod sync;
+mod sync_unread;
 mod term_close;
 mod term_host;
 mod term_input;
