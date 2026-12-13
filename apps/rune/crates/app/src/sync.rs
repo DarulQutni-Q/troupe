@@ -265,7 +265,7 @@ pub struct Sync {
     #[cfg(test)]
     pub(crate) sent: Vec<Command>,
     /// The project whose workspace record is being read.
-    reading: Option<String>,
+    pub(crate) reading: Option<String>,
     /// The last record written per project, so an unchanged one is not written again.
     written: HashMap<String, Value>,
     /// The workspace revision the last persist saw.
@@ -1126,6 +1126,9 @@ impl State {
                         json!({ "key": key }),
                         Pending::ReadTerminals { project_id, record },
                     );
+                }
+                Err(e) if self.sync.reading.as_deref() == Some(project_id.as_str()) && self.project_switch_failed(&project_id) => {
+                    log::warn!("[app] reading the workspace of {project_id} failed: {}; the switch went back", e.code);
                 }
                 Err(e) => {
                     log::warn!(

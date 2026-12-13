@@ -577,7 +577,8 @@ fn main_area(
                 .w_full()
                 .min_h(0.0)
                 .center()
-                .child(main_body(s, t)),
+                .child(main_body(s, t))
+                .children(crate::project_switch_view::indicator(s, t)),
         )
 }
 
@@ -836,7 +837,8 @@ fn workspace_main(s: &State, t: &'static Tokens, layer: &mut Vec<El>) -> El {
             .grow(1.0)
             .w_full()
             .min_h(0.0)
-            .child(crate::composer_view::launcher_phone(s, t, &project.id, &project.name));
+            .child(crate::composer_view::launcher_phone(s, t, &project.id, &project.name))
+            .children(crate::project_switch_view::indicator(s, t));
     }
     col().key("workspace-main").grow(1.0).w_full().min_h(0.0).center().child(main_body(s, t))
 }
