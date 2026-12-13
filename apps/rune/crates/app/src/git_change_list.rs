@@ -116,7 +116,9 @@ impl State {
 
 pub(crate) fn change_list(s: &State, t: &'static Tokens, cwd: &str, touch: bool, tab: Option<&str>) -> El {
     let (staged, unstaged) = lists(s, cwd);
-    let busy = s.git.busy();
+    // `WriteGate`: on a read-only server every stage, unstage and discard control is off and
+    // says why (`GitChangeList.tsx`: `gated={!admitted}`); so is a working copy that refuses writes.
+    let busy = s.git_busy_in(cwd) || !s.writes_admitted();
     let surface = surface_of(tab);
     let active = |path: &str, staged: bool| row_state(s, &surface, cwd, path, staged);
     let size = if touch { 16.0 } else { 13.0 };

@@ -455,10 +455,10 @@ fn stash_menu(s: &State, t: &'static Tokens, cwd: &str, layer: &mut Vec<El>, in_
         .key(if in_tab { "git-tab-stash-button" } else { "git-stash-button" });
     let id = if in_tab { TAB_STASH_MENU } else { STASH_MENU };
     let trigger = trigger.on_press(move |s: &mut State| s.overlays.open(id));
-    let can_stash = !s.git.cache.statuses(cwd).is_empty() && !s.git.busy();
+    let can_stash = !s.git.cache.statuses(cwd).is_empty() && !s.git_busy_in(cwd);
     // `StashMenu`'s `writesOff`: a read-only server or a running git action; `git_stash` also
     // refuses while a commit message generates.
-    let writes_off = !s.writes_admitted() || s.git.mutating || s.git.generating;
+    let writes_off = !s.writes_admitted() || s.git.mutating || s.git.generating || s.git_write_blocked(cwd);
     let save_cwd = cwd.to_owned();
     let mut menu = Menu::new(id)
         .width(256.0)

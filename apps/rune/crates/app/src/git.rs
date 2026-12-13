@@ -110,6 +110,12 @@ pub struct GitUi {
     diffs_seen: Option<u64>,
     /// Trailing diff-stat reads, by working copy, due at (ms).
     due: Vec<(String, f64)>,
+    /// A write refused by the store is settling in this call; it holds no busy root.
+    pub(crate) refusing: bool,
+    /// The timeouts of tracked refreshes in flight, by task, due at (ms).
+    pub(crate) tracked_due: Vec<(TaskId, f64)>,
+    /// When the tracked refresh was last asked for: one ask per frame.
+    pub(crate) tracked_asked: Option<f64>,
     /// The diff keys being read.
     reading: HashSet<String>,
     pub summary: TextEdit,
@@ -355,14 +361,14 @@ impl State {
 
     /// Applies one git event and carries out its effects.
     pub(crate) fn git_step(&mut self, event: Event) -> Option<TaskId> {
-        let step = git::step(&mut self.git.cache, event, self.now * 1000.0);
+        let step = git::step_in(&mut self.git.cache, event, self.now * 1000.0, &self.projects.store.projects);
         self.run_git(step.effects);
         step.task
     }
 
     /// Starts an action whose settle runs `then`; returns the task it started, when it did.
     fn git_action(&mut self, event: Event, then: Then) -> Option<TaskId> {
-        let step = git::step(&mut self.git.cache, event, self.now * 1000.0);
+        let step = git::step_in(&mut self.git.cache, event, self.now * 1000.0, &self.projects.store.projects);
         if let Some(task) = step.task {
             self.git.then.insert(task, then);
         }
@@ -373,6 +379,14 @@ impl State {
     /// A write on `cwd`'s repository starts: the busy flag goes up for the whole panel, and the
     /// root is recorded so a chat's Changes discard only waits for a write on that repository.
     fn git_write(&mut self, root: String, event: Event, then: Then) {
+        if self.git_write_blocked(&root) {
+            // The store refuses it before any call (`assertWritable`) and the task settles at
+            // once, so no write is registered for it to release.
+            self.git.refusing = true;
+            let _ = self.git_action(event, then);
+            self.git.refusing = false;
+            return;
+        }
         self.git.mutating = true;
         let root = normalize_path(&root);
         if let Some(task) = self.git_action(event, then) {
@@ -384,6 +398,9 @@ impl State {
     /// A write settled: its repository lets go (all of them when the task is unknown, as the
     /// chain's last step is), and the panel is idle again once no write is left.
     fn git_write_done(&mut self, root: Option<String>) {
+        if self.git.refusing {
+            return;
+        }
         match root {
             Some(root) => {
                 self.git.busy_roots.remove(&root);
@@ -420,6 +437,8 @@ impl State {
                 Effect::Toast { message } => self.toast_error(&message, ""),
                 Effect::ReconcileWorktree { cwd } => self.reconcile_worktree_owner_of(&cwd),
                 Effect::ScheduleDiffStat { cwd, at } => self.git.due.push((cwd, at)),
+                Effect::ScheduleTrackedTimeout { task, at } => self.git.tracked_due.push((task, at)),
+                Effect::BranchSynced { cwd, name } => self.branch_synced(&cwd, &name),
                 Effect::Settled { task, outcome } => self.git_settled(task, outcome),
             }
         }
@@ -597,6 +616,14 @@ impl State {
         for cwd in due {
             self.git_step(Event::DiffStatDue(cwd));
         }
+        let timed_out: Vec<TaskId> = {
+            let (ready, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.git.tracked_due).into_iter().partition(|(_, at)| *at <= now_ms);
+            self.git.tracked_due = later;
+            ready.into_iter().map(|(task, _)| task).collect()
+        };
+        for task in timed_out {
+            self.git_step(Event::TrackedTimeout(task));
+        }
         let cwd = self.git_cwd()?;
         // The project takes its own folder's branch even while the panel shows a worktree.
         let folder = self.active_project().and_then(|p| p.path.clone()).filter(|p| !p.is_empty());
@@ -609,8 +636,16 @@ impl State {
                 self.git_step(Event::FetchStashes(cwd.clone()));
                 self.git_step(Event::FetchBranches(cwd.clone()));
             }
-            self.git_step(Event::RefreshWorkingCopy(cwd.clone()));
-            if let Some(folder) = folder.as_ref().filter(|f| normalize_path(f) != normalize_path(&cwd)) {
+            // The poll refreshes every tracked working copy (`refreshAllTracked`); the first read
+            // of a working copy is the panel's own.
+            if first {
+                self.git_step(Event::RefreshWorkingCopy(cwd.clone()));
+            } else {
+                self.git_refresh_tracked();
+            }
+            // A tracked folder is read by the refresh above; the first read of a folder asks for itself.
+            let tracked = |f: &str| !first && self.git.cache.paths.contains_key(&normalize_path(f));
+            if let Some(folder) = folder.as_ref().filter(|f| normalize_path(f) != normalize_path(&cwd) && !tracked(f)) {
                 self.git_step(Event::FetchCommitContext(folder.clone()));
             }
         }
@@ -658,8 +693,10 @@ impl State {
             if read.is_none() {
                 self.git_step(Event::FetchStashes(cwd.clone()));
                 self.git_step(Event::FetchBranches(cwd.clone()));
+                self.git_step(Event::RefreshWorkingCopy(cwd.clone()));
+            } else {
+                self.git_refresh_tracked();
             }
-            self.git_step(Event::RefreshWorkingCopy(cwd.clone()));
         }
         self.git.tab_reads.values().map(|at| at + POLL_SECS).reduce(f64::min)
     }

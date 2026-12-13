@@ -188,7 +188,8 @@ fn hunk_annotation(s: &State, t: &'static Tokens, view_id: &str, cwd: &str, path
         return col();
     };
     let verb = if staged { "Unstage" } else { "Stage" };
-    let busy = s.git.busy();
+    // `HunkActionBar`: both buttons are off, with the read-only reason, on a read-only server.
+    let busy = s.git_busy_in(cwd) || !s.writes_admitted();
     let press = |patch: String| {
         let (view_id, cwd, path) = (view_id.to_owned(), cwd.to_owned(), path.to_owned());
         move |s: &mut State| {

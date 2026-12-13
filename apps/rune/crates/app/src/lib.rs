@@ -209,8 +209,15 @@ mod git_diff;
 #[cfg(test)]
 mod git_diff_tests;
 mod git_generate;
+mod git_diff_pane;
+mod git_gate;
+mod git_tracked;
 mod git_history;
 mod git_history_keys;
+#[cfg(test)]
+mod git_gate_tests;
+#[cfg(test)]
+mod git_tracked_tests;
 #[cfg(test)]
 mod git_history_keys_tests;
 mod git_history_phone;
