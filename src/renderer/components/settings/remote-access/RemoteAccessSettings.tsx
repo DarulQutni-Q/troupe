@@ -16,7 +16,6 @@ import { switchHost } from '@/lib/host-context'
 import { logFrontendError } from '@/lib/log-api'
 import { remoteServerApi } from '@/lib/tauri-remote-api'
 import { isTauriContext, type ServerRemotePolicy } from '@/lib/tauri-runtime'
-import { buildGithubOAuthStartUrl } from '@/lib/troupe-connect/client'
 import { useTroupeConnectStore } from '@/lib/troupe-connect/store'
 import { useRemoteStatus, useRemoteStatusStore } from '@/stores/remote-status-store'
 import { planSummaryLabel } from '../troupe-connect/troupe-connect-copy'
@@ -33,8 +32,10 @@ import {
   REMOTE_ACCESS_PAGE_ID
 } from './remote-access-copy'
 import { StatusCard } from './StatusCard'
+import { openRemoteAccessSetup } from './setup-store'
 import { ThisComputerGroup } from './ThisComputerGroup'
 import { useConflictFocus } from './use-conflict-focus'
+import { startRemoteAccessSignIn } from './use-remote-access-summary'
 
 /** The page re-reads Connect and the host while it is open and visible (D13). */
 export const REMOTE_ACCESS_REFRESH_MS = 30_000
@@ -213,34 +214,11 @@ export function RemoteAccessSettings({
 
   const signIn = (): void => {
     account.startSignIn()
-    log('info', 'sign-in started from Remote access')
-    if (meta?.devAuthEnabled) {
-      void connect.signInDevOrToken({ devLogin: devLogin.trim() || 'gnoviawan' })
-      return
-    }
-    if (isDesktop) {
-      void connect.signInViaSystemBrowser()
-      return
-    }
-    try {
-      window.location.assign(buildGithubOAuthStartUrl(connectUrl))
-    } catch (err) {
-      // The issuer could not be kept across the redirect: stay here and say so.
-      useTroupeConnectStore.setState({
-        error: err instanceof Error ? err.message : String(err),
-        quotaExceeded: null
-      })
-    }
+    startRemoteAccessSignIn({ devLogin })
   }
 
-  // Until the guided flow lands (R2), setup is: sign in, then link this computer.
-  const setUp = (): void => {
-    if (!signedIn) {
-      signIn()
-      return
-    }
-    void connect.linkCurrentHost({ displayName: name })
-  }
+  // The status card's "Set up remote access" opens the guided flow (spec 3.1).
+  const setUp = (): void => openRemoteAccessSetup('status-card')
 
   const rename = async (next: string): Promise<void> => {
     setSavingName(true)

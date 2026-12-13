@@ -11,6 +11,7 @@ import {
   restartDesktopRemote
 } from './RemoteAccessSettings'
 import { statusCardState } from './StatusCard'
+import { useRemoteAccessSetupStore } from './setup-store'
 
 const {
   tauriRef,
@@ -243,7 +244,13 @@ describe('Remote access page', () => {
     const card = document.getElementById('remote-access-status')!
     expect(within(card).getByText('Remote access is off')).toBeInTheDocument()
     fireEvent.click(within(card).getByRole('button', { name: 'Set up remote access' }))
+    // The guided flow opens (#2840 spec 3.1); it signs in and links from there.
+    expect(useRemoteAccessSetupStore.getState()).toMatchObject({
+      open: true,
+      source: 'status-card'
+    })
     expect(actions.signInDevOrToken).not.toHaveBeenCalled()
+    expect(actions.signInViaSystemBrowser).not.toHaveBeenCalled()
     expect(screen.queryByText('Your computers')).toBeNull()
   })
 
