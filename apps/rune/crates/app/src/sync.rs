@@ -269,9 +269,15 @@ pub struct Sync {
     persisted_revision: u64,
     /// The browser tabs' pages the last persist saw: a page changes no tree, but its record.
     persisted_pages: Vec<(String, String)>,
+    /// Pages that changed alone, waiting out `PAGES_DEBOUNCE`: the pages and when to write.
+    pages_due: Option<(Vec<(String, String)>, f64)>,
     /// Projects whose stored record failed to read or decode: this session never writes over it.
     unwritable: HashSet<String>,
 }
+
+/// `schedulePersist`'s delay (`use-editor-persistence.ts`): a page change is written once no
+/// other change follows for this many seconds.
+const PAGES_DEBOUNCE: f64 = 0.5;
 
 /// Fresh ids for groups and projects: UUID v4 text, as `randomUUID` gives.
 pub struct Uuid;
@@ -1334,7 +1340,7 @@ impl State {
         self.flush_auto_saves();
         self.flush_drafts();
         self.note_open_folders();
-        self.persist_workspace();
+        self.flush_pages();
         if self.workspace.has_tree(&project_id) {
             self.activate_workspace(&project_id, None);
             return;
@@ -1443,6 +1449,19 @@ impl State {
         asked
     }
 
+    /// When a page change waiting out its debounce is due, for the poll's wake.
+    pub(crate) fn pages_wake(&self) -> Option<f64> {
+        self.sync.pages_due.as_ref().map(|(_, at)| *at)
+    }
+
+    /// Writes a waiting page change now (the project is being left, as `persistState(leaving)`).
+    fn flush_pages(&mut self) {
+        if let Some((_, at)) = self.sync.pages_due.as_mut() {
+            *at = 0.0;
+        }
+        self.persist_workspace();
+    }
+
     pub(crate) fn persist_workspace(&mut self) {
         let logs = std::mem::take(&mut self.workspace.logs);
         self.run(logs);
@@ -1454,9 +1473,25 @@ impl State {
             }
         }
         let pages = self.browser_pages();
-        if self.workspace.revision == self.sync.persisted_revision && pages == self.sync.persisted_pages {
+        let tree_changed = self.workspace.revision != self.sync.persisted_revision;
+        if !tree_changed && pages == self.sync.persisted_pages {
+            self.sync.pages_due = None;
             return;
         }
+        if !tree_changed {
+            // Only a page moved. A redirect chain or an in-page navigation passes many pages:
+            // the record is written once they settle for `PAGES_DEBOUNCE`, as React's
+            // `schedulePersist` does on a browser session change.
+            match &self.sync.pages_due {
+                Some((seen, at)) if *seen == pages && self.now >= *at => {}
+                Some((seen, _)) if *seen == pages => return,
+                _ => {
+                    self.sync.pages_due = Some((pages, self.now + PAGES_DEBOUNCE));
+                    return;
+                }
+            }
+        }
+        self.sync.pages_due = None;
         self.sync.persisted_revision = self.workspace.revision;
         self.sync.persisted_pages = pages;
         let (Some(project_id), Some(record)) = (

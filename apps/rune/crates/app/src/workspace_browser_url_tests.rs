@@ -75,17 +75,68 @@ fn a_browser_tab_is_saved_with_its_page_and_again_when_it_navigates() {
     assert_eq!(tabs[0].1.as_deref(), Some("https://example.com/docs"));
     let label = tabs[0].0.clone();
 
-    // Navigating changes no tab or pane, only the page the session holds.
+    // Navigating changes no tab or pane, only the page the session holds: it is written once
+    // the page has settled for React's 500 ms (`schedulePersist`).
     let before = writes(&s).len();
     s.browser_navigate(&label, "https://example.com/next");
+    s.persist_workspace();
+    assert_eq!(writes(&s).len(), before, "waiting out the debounce");
+    s.now += 0.6;
     s.persist_workspace();
     let written = writes(&s);
     assert_eq!(written.len(), before + 1, "the new page is written");
     assert_eq!(saved_tabs(written.last().unwrap())[0].1.as_deref(), Some("https://example.com/next"));
 
     // Nothing changed since: nothing is written again.
+    s.now += 1.0;
     s.persist_workspace();
     assert_eq!(writes(&s).len(), before + 1);
+}
+
+#[test]
+fn a_redirect_chain_is_written_once_and_a_later_page_again() {
+    let mut s = fresh();
+    s.open_browser_tab(None, Some("https://example.com/".into()));
+    s.persist_workspace();
+    let label = saved_tabs(&writes(&s).pop().unwrap())[0].0.clone();
+    let before = writes(&s).len();
+    for hop in ["https://example.com/a", "https://example.com/b", "https://example.com/c"] {
+        s.browser_navigate(&label, hop);
+        s.now += 0.2;
+        s.persist_workspace();
+        assert_eq!(writes(&s).len(), before, "{hop}: each hop restarts the window");
+        assert!(s.pages_wake().is_some_and(|at| at > s.now), "the poll wakes when it is due");
+    }
+    s.now += 0.6;
+    s.persist_workspace();
+    let written = writes(&s);
+    assert_eq!(written.len(), before + 1, "one write for the whole chain");
+    assert_eq!(saved_tabs(written.last().unwrap())[0].1.as_deref(), Some("https://example.com/c"));
+    assert!(s.pages_wake().is_none());
+
+    s.browser_navigate(&label, "https://example.com/d");
+    s.persist_workspace();
+    s.now += 0.6;
+    s.persist_workspace();
+    let written = writes(&s);
+    assert_eq!(written.len(), before + 2, "a change after the window writes again");
+    assert_eq!(saved_tabs(written.last().unwrap())[0].1.as_deref(), Some("https://example.com/d"));
+}
+
+#[test]
+fn a_waiting_page_is_written_at_once_when_the_project_is_left() {
+    let mut s = fresh();
+    s.open_browser_tab(None, Some("https://example.com/".into()));
+    s.persist_workspace();
+    let label = saved_tabs(&writes(&s).pop().unwrap())[0].0.clone();
+    let before = writes(&s).len();
+    s.browser_navigate(&label, "https://example.com/left");
+    s.persist_workspace();
+    assert_eq!(writes(&s).len(), before);
+    s.select_project("p-b");
+    let written = writes(&s);
+    assert_eq!(written.len(), before + 1, "the leaving project's record carries the page");
+    assert_eq!(saved_tabs(written.last().unwrap())[0].1.as_deref(), Some("https://example.com/left"));
 }
 
 #[test]
