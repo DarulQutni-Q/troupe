@@ -19,7 +19,7 @@
  */
 
 import type { ServerSetupAnswers } from '@shared/types/server-setup.types'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   REMOTE_ACCESS_COPY,
   REMOTE_ACCESS_PAGE_ID
