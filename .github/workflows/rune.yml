@@ -553,7 +553,7 @@ jobs:
           ")
           bash "$rune_root/scripts/web-build.sh" hello --out target/web
           bash "$rune_root/scripts/web-build.sh" gallery --out target/web-gallery
-          bash "$rune_root/scripts/web-build.sh" troupe-web --out target/web-troupe --no-html
+          bash "$rune_root/scripts/web-build.sh" troupe-web --out target/web-troupe --no-html --names
           cp crates/web/index.html target/web-troupe/
 
       - name: Upload the Troupe web bundle
