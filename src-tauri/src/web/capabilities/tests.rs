@@ -430,6 +430,7 @@ fn terminal_view_allow_list_excludes_every_mutation() {
         "get_git_branch",
         "get_git_status",
         "get_exit_code",
+        "set_visibility",
     ] {
         assert!(terminal_request_is_view(view), "{view}");
     }

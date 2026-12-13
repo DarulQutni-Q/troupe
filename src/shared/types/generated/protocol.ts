@@ -1269,6 +1269,7 @@ export type WebTerminalRequestType =
   | 'get_git_status'
   | 'get_exit_code'
   | 'list_preserved'
+  | 'set_visibility'
 
 export const WebTerminalRequestTypeValues = [
   'authenticate',
@@ -1289,7 +1290,8 @@ export const WebTerminalRequestTypeValues = [
   'get_git_branch',
   'get_git_status',
   'get_exit_code',
-  'list_preserved'
+  'list_preserved',
+  'set_visibility'
 ] as const
 
 export type WebTerminalRoutesChanged = {
