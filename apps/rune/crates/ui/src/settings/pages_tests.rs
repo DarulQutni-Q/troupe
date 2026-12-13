@@ -20,7 +20,10 @@ fn listed(pages: &[Page]) -> Vec<String> {
 
 #[test]
 fn every_app_page_is_listed() {
-    assert_eq!(listed(&APP_PAGES), ids_in("app-preferences/categories.tsx"));
+    // React folded Troupe Connect into its Remote access page; Rune keeps its
+    // own page until its Remote access page (#2847) lands and drops this filter.
+    let rune: Vec<String> = listed(&APP_PAGES).into_iter().filter(|id| id != "troupe-connect").collect();
+    assert_eq!(rune, ids_in("app-preferences/categories.tsx"));
 }
 
 #[test]

@@ -38,9 +38,26 @@ fn ours(index: &[Entry]) -> Vec<(String, String, String, Vec<String>)> {
         .collect()
 }
 
+/// Rows the React Remote access page (#2852) adds to or removes from the index. React's rows
+/// name their copy keys (`C['…']`, `REMOTE_ACCESS_PAGE_ID`), which this parser reads as a key or
+/// an empty page id. The Rune Remote access page (#2847) replaces these rows and checks them in full.
+fn remote_access_row(entry: &(String, String, String, Vec<String>)) -> bool {
+    let (page, label, ..) = entry;
+    page.is_empty()
+        || page == "remote-access"
+        || page == "troupe-connect"
+        || (page == "about"
+            && ["Paired devices", "Connect another device", "Tunnel address", "about.whoCanConnect", "Who can connect"]
+                .contains(&label.as_str()))
+}
+
 #[test]
 fn the_app_index_is_reacts() {
-    assert_eq!(ours(&APP), react_entries("app-preferences/search-index.ts", "APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = ["));
+    let others = |v: Vec<_>| v.into_iter().filter(|e| !remote_access_row(e)).collect::<Vec<_>>();
+    assert_eq!(
+        others(ours(&APP)),
+        others(react_entries("app-preferences/search-index.ts", "APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = ["))
+    );
 }
 
 #[test]

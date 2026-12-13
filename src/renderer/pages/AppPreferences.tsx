@@ -2,9 +2,9 @@ import type { DetectedShells } from '@shared/types/ipc.types'
 import { useEffect, useMemo, useState } from 'react'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { ComuSection } from '@/components/settings/ComuPolicySettings'
+import { RemoteAccessSection } from '@/components/settings/remote-access/RemoteAccessSettings'
 import { SettingsLayout } from '@/components/settings/SettingsLayout'
 import { SettingsWindow } from '@/components/settings/SettingsWindow'
-import { TroupeConnectSection } from '@/components/settings/troupe-connect/TroupeConnectSettings'
 import {
   queueAgentIdleWindowPush,
   useResetAppSettings,
@@ -170,7 +170,7 @@ export function AppPreferencesModal(): React.JSX.Element {
           <McpServersSection />
           <BrowserSection />
           <ComuSection />
-          <TroupeConnectSection />
+          <RemoteAccessSection />
           <TroupeMcpSection />
           <ShortcutsSection
             shortcuts={shortcuts}

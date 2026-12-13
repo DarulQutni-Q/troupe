@@ -153,6 +153,11 @@ export interface TroupeConnectState {
   refresh: () => Promise<void>
   signInDevOrToken: (input: { githubToken?: string; devLogin?: string }) => Promise<boolean>
   signInViaSystemBrowser: () => Promise<boolean>
+  /**
+   * Stop waiting for a browser sign-in. A poll that answers later is
+   * dropped; nothing on the Connect server changes.
+   */
+  cancelSignIn: () => void
   signOut: () => Promise<void>
   linkCurrentHost: (options?: {
     displayName?: string
@@ -545,6 +550,17 @@ export const useTroupeConnectStore = create<TroupeConnectState>((set, get) => ({
       }
       return false
     }
+  },
+
+  cancelSignIn: () => {
+    if (get().session) return
+    ++authGeneration
+    set({ loading: false })
+    void logFrontendError({
+      level: 'info',
+      source: 'troupe-connect.signIn',
+      message: 'Troupe Connect GitHub sign-in cancelled before it finished'
+    })
   },
 
   signOut: async () => {
