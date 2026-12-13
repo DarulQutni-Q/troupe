@@ -1,6 +1,7 @@
-//! `troupe-server --browser-host`: register an agent browser host backed by
+//! `troupe-server`'s agent browser host: register a browser host backed by
 //! a Chromium on this host, so the `browser` tool works without the desktop
-//! app. Off by default; without the flag the tool keeps answering
+//! app. On by default when a browser is found; with `--no-browser-host`,
+//! `TROUPE_BROWSER_HOST=0` or no browser the tool keeps answering
 //! `capability_unavailable`.
 //!
 //! The host reuses the desktop's automation core unchanged: origin consent
@@ -29,11 +30,12 @@ use crate::web::{EventSink, ProjectRegistry, WsRelaySink};
 /// State-dir folder of everything the browser host writes.
 const ROOT_DIR: &str = "browser-host";
 
-/// Find a browser, start the perimeter and register the host. On error
-/// the server keeps running without a browser host.
+/// Find a browser, start the perimeter and register the host. No browser on
+/// this host is one info line and `Ok`: the server runs without a browser
+/// host. On error the server also keeps running without one.
 ///
 /// # Errors
-/// No browser on this host, or the perimeter could not bind.
+/// The perimeter could not bind, or the permission rendezvous is missing.
 pub async fn install(
     options: BrowserHostOptions,
     state_dir: &Path,
@@ -41,12 +43,14 @@ pub async fn install(
     persistence: &Arc<SessionPersistence>,
     registry: &Arc<ProjectRegistry>,
 ) -> Result<(), String> {
-    let binary = launch::find().ok_or_else(|| {
-        format!(
-            "no Chrome, Edge or Chromium found; install one or set {}",
+    let Some(binary) = launch::find() else {
+        tracing::info!(
+            target: "termul::web::hosted_browser",
+            "browser host off: no Chrome, Edge or Chromium found; install one or set {}",
             launch::PATH_VAR
-        )
-    })?;
+        );
+        return Ok(());
+    };
     let internal = if options.allow_internal {
         InternalAddresses::Allow
     } else {

@@ -38,8 +38,11 @@ The constraints the design keeps:
 ## Usage (caller's view)
 
 An agent's `browser` tool call reaches the same `browser_automation::dispatch`
-as on the desktop. On a server started with `--browser-host`, a host is now
-registered there, and the call opens or drives a Chromium tab.
+as on the desktop. `troupe-server` registers a host there by default when it
+finds a Chrome, Edge or Chromium (`--no-browser-host` or
+`TROUPE_BROWSER_HOST=0` turns it off; `--browser-host` is still accepted), and
+the call opens or drives a Chromium tab. Without a browser the server logs one
+info line and starts without a host.
 
 A Rune pane (R11b) speaks four new `/ws` requests and one watch:
 
@@ -165,8 +168,11 @@ screencast. The R11 perf lane proves the choice. `browser-idle` must stay under
 The Chromium sandbox stays on. Chromium refuses to run as root with its
 sandbox, and R0 measured that this host also blocks unprivileged user
 namespaces. So the host refuses to launch as root unless the operator passes
-`--browser-host-no-sandbox`, which is logged as a warning on every launch. On
-an ordinary user account the sandbox works and no flag is needed.
+`--browser-host-no-sandbox`, which is logged as a warning on every launch. A
+standalone server running as root leaves the default-on host off (one info
+line) unless that switch or `--browser-host` is given. Rune desktop
+(`--desktop`) passes it implicitly when it runs as root. On an ordinary user
+account the sandbox works and no flag is needed.
 
 ### Idle lifecycle
 
@@ -229,7 +235,8 @@ Where a tab can go:
   then the core's agent policy. A refused hop is reported as a denied
   `NavStarting`, so the agent's reply says it was blocked.
 - The operator opts in with `--browser-host-allow-internal`, which allows
-  loopback and private addresses. Link-local, metadata and Troupe's own
+  loopback and private addresses. `--desktop` (Rune desktop, the user's own
+  machine) implies it, so the start page reaches local dev servers. Link-local, metadata and Troupe's own
   ports stay refused even then.
 - Schemes other than http(s), ws(s), `about:`, `data:` and `blob:` are
   refused. `file:` URLs are refused on the server: the desktop's local-file

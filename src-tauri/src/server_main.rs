@@ -660,7 +660,12 @@ fn main() -> ExitCode {
             );
             Arc::new(ProjectRegistry::new())
         };
-        // `--browser-host`: agent browser tabs on a Chromium of this host.
+        // Agent browser tabs on a Chromium of this host: on by default,
+        // off with --no-browser-host or TROUPE_BROWSER_HOST=0. No browser on
+        // the host is one info line, not an error.
+        if let Some(reason) = launch.browser_host_off {
+            info!("troupe-server: browser host off ({reason})");
+        }
         if let Some(options) = launch.browser_host {
             if let Err(error) = termul_manager_lib::web::hosted_browser::install(
                 options,
@@ -1248,11 +1253,20 @@ OPTIONS:
                                   warning is logged at startup).
 
   Experimental:
-    --browser-host                Serve the agent browser tool from a Chrome,
-                                  Edge or Chromium on this host (headless,
-                                  driven over CDP). Off by default. Tabs
-                                  cannot reach loopback or private addresses.
-                                  [env: TROUPE_CHROMIUM_PATH picks the binary]
+    --no-browser-host             Do not serve the agent browser tool. The
+                                  browser host is on by default when a
+                                  Chrome, Edge or Chromium is found on this
+                                  host (headless, driven over CDP); without
+                                  one the server starts without it. Tabs
+                                  cannot reach loopback or private addresses
+                                  unless --desktop or
+                                  --browser-host-allow-internal is given. As
+                                  root it stays off unless
+                                  --browser-host-no-sandbox is given.
+                                  [env: TROUPE_BROWSER_HOST=0 turns it off;
+                                  TROUPE_CHROMIUM_PATH picks the binary]
+    --browser-host                Accepted for existing launch commands: the
+                                  browser host is already on by default.
     --browser-host-allow-internal Let browser-host tabs reach loopback and
                                   private networks.
     --browser-host-no-sandbox     Run Chromium without its sandbox, which it
