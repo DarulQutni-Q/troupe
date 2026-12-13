@@ -242,6 +242,11 @@ impl DeviceRegistry {
             Ok(())
         })
     }
+    /// Change "Require approval for new devices", reconciled like every other
+    /// registry write when the directory sync fails after the rename.
+    pub fn set_require_approval(&mut self, dir: &Path, require: bool) -> Result<()> {
+        self.change(dir, |s| { s.require_approval = require; Ok(()) })
+    }
     /// The owner decided this device's access: it no longer follows the ceiling.
     fn settle_ceiling_cap(&mut self, id: &str) {
         self.ceiling_capped_devices.retain(|known| known != id);

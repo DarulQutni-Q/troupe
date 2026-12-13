@@ -75,13 +75,12 @@ impl RemoteAuth {
     pub(crate) fn set_require_approval(&self, require: bool) -> Result<bool, ManagementError> {
         let mut registry = self.registry.write();
         if registry.require_approval != require {
-            let mut next = registry.clone();
-            next.require_approval = require;
-            next.save(self.dir()).map_err(|_| {
-                log::warn!("Remote device approval setting could not be saved");
-                unavailable()
-            })?;
-            *registry = next;
+            registry
+                .set_require_approval(self.dir(), require)
+                .map_err(|_| {
+                    log::warn!("Remote device approval setting could not be saved");
+                    unavailable()
+                })?;
         }
         log::info!("Remote device approval setting is now requireApproval={require}");
         Ok(require)
