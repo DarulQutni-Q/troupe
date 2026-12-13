@@ -378,7 +378,8 @@ impl State {
     }
 
     /// A sign-in method pressed (`handleAuthMethod`), with the typed key or gateway when the
-    /// method takes one. Only `agent` methods (or untyped ones) reach `authenticate`.
+    /// method takes one. Agent, key and gateway methods reach `authenticate`; a terminal method
+    /// opens its login terminal (`login_terminal`).
     pub(crate) fn selector_sign_in(
         &mut self,
         host: &Host,
@@ -399,6 +400,7 @@ impl State {
             );
             return;
         };
+        let method = self.raw_auth_method(&agent_id, method_id);
         let kind = self
             .auth_methods(&agent_id)
             .into_iter()
@@ -406,13 +408,14 @@ impl State {
             .map(|m| m.kind);
         match kind.as_deref() {
             Some("terminal") => {
-                self.toast_error(
-                    "This agent signs in from a terminal, which the Rune client cannot open yet.",
-                    "",
-                );
+                // The login runs in a terminal tab; its exit signs the agent in.
+                if let Some(method) = method {
+                    self.login_terminal_begin(host, config_id, &agent_id, &method);
+                }
                 return;
             }
             Some("agent" | "api-key" | "gateway") => {}
+            // `env_var` and future method types are guidance only; React cannot run them either.
             _ => {
                 self.toast_error("This sign-in method is not supported yet.", "");
                 return;
@@ -479,6 +482,22 @@ impl State {
             .collect()
     }
 
+    /// The advertised method `method_id` as the host sent it (a terminal method's `args` and
+    /// `env` ride on it).
+    fn raw_auth_method(&self, agent_id: &str, method_id: &str) -> Option<Value> {
+        let methods = self
+            .chat
+            .acp
+            .agents
+            .get(agent_id)?
+            .get("authMethods")?
+            .as_array()?;
+        methods
+            .iter()
+            .find(|m| m.get("id").and_then(Value::as_str) == Some(method_id))
+            .cloned()
+    }
+
     /// The setup screen the panel draws for `draft`'s open setup tab.
     pub(crate) fn selector_setup_view<'a>(
         &'a self,
@@ -540,13 +559,16 @@ impl State {
             .chat
             .acp
             .live_agent_for(config_id, cwd, project.as_deref())?;
+        // A login terminal this agent has open, possibly pressed from a surface that has since
+        // closed, shows as running until its process exits.
         let signing_in_method = self
             .composer
             .selector
             .signing_in
             .get(&agent_id)
             .filter(|sign| sign.config_id == config_id)
-            .map(|sign| sign.method_id.clone());
+            .map(|sign| sign.method_id.clone())
+            .or_else(|| self.agent_auth.login.method_of(&agent_id).map(str::to_owned));
         Some(SignInView {
             config_id: config_id.to_owned(),
             agent_name: name.to_owned(),
@@ -592,6 +614,10 @@ impl State {
         agent_id: &str,
         outcome: Result<(), String>,
     ) -> bool {
+        // A login terminal's authenticate reads the models again whatever its outcome.
+        if self.login_terminal_settled(agent_id) {
+            return true;
+        }
         let Some(sign) = self.composer.selector.signing_in.remove(agent_id) else {
             return false;
         };
