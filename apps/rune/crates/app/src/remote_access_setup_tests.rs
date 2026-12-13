@@ -188,6 +188,11 @@ fn a_blocked_sign_in_tab_offers_continue_to_github_and_the_flow_stays_open() {
     tap(&mut rt, "remote-access-setup-continue-to-github");
     assert_eq!(rt.take_url_requests(), [url.to_owned()]);
     assert!(rt.state.troupe_connect.oauth_poll.is_some(), "the poll keeps running");
+    redraw(&mut rt);
+    assert!(
+        !present(&rt, "remote-access-setup-continue-to-github"),
+        "the opened tab spent the single-use start ticket, so Continue goes away"
+    );
 
     tap(&mut rt, "remote-access-setup-cancel-sign-in");
     assert_eq!(rt.state.remote_access_setup_sign_in_phase(), SignInPhase::Idle);

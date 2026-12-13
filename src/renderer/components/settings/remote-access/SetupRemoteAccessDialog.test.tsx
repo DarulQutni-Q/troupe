@@ -222,6 +222,12 @@ describe('Set up remote access (#2840 spec section 3.2)', () => {
       expect(link).toHaveAttribute('target', '_blank')
       expect(link).toHaveAttribute('rel', 'noopener noreferrer')
       expect(screen.getByText('Finish signing in in your browser…')).toBeInTheDocument()
+      // The opened tab spent the single-use start ticket, so the link goes away.
+      fireEvent.click(link)
+      await waitFor(() =>
+        expect(screen.queryByRole('link', { name: 'Continue to GitHub' })).toBeNull()
+      )
+      expect(screen.getByText('Finish signing in in your browser…')).toBeInTheDocument()
     })
 
     it('opened while a sign-in started elsewhere still waits: Continue, and closing cancels it', async () => {
