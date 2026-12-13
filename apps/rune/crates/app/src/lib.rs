@@ -518,6 +518,7 @@ mod theme_picker;
 #[cfg(test)]
 mod turn_motion_tests;
 mod updater;
+mod updater_toast;
 mod updater_view;
 mod view;
 mod viewer_host;

@@ -18,6 +18,8 @@ impl State {
         let (keys_changed, keys_next) = self.ssh_keys_tick(now);
         changed |= keys_changed;
         next.extend(keys_next);
+        changed |= self.updater_toast_sync();
+        self.updater_install_tick(tx);
         (changed, next.into_iter().reduce(f64::min))
     }
 }
