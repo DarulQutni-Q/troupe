@@ -116,3 +116,46 @@ fn picking_a_saved_chat_opens_it_read_only_on_this_computer() {
     assert_eq!(rt.state.fleet.reading.as_ref().map(|r| r.chat.chat_id.as_str()), Some("c-1"));
     assert_eq!(rt.state.host_switcher.active_host_id, LOCAL_HOST_ID);
 }
+
+#[test]
+fn a_chat_in_its_projects_own_tree_is_found_by_the_projects_branch() {
+    let mut s = three_computers("main");
+    let b = s.fleet.parked.get_mut("host-b").unwrap();
+    let project = b.session.projects.store.projects.iter_mut().find(|p| p.id == "p-b").expect("beta");
+    project.client.is_git_repo = Some(true);
+    project.client.git_branch = Some("main".into());
+    let in_worktree = json!({ "worktreePath": "/w/feat", "worktreeBranch": "feat/login" });
+    let mut chats = b.session.chats.list().to_vec();
+    chats.push(chat("b-w", Some("p-b"), "Worktree chat", in_worktree));
+    b.session.chats.replace(chats);
+
+    let ids: Vec<String> = other_computers(&s).into_iter().map(|(id, _)| id).collect();
+    assert_eq!(ids, vec!["host-chat:host-b|b-1".to_owned()], "the worktree chat keeps its own branch");
+    let ids: Vec<String> = other_computers(&{
+        s.palette.query = rune::TextEdit::new("feat/login");
+        s
+    })
+    .into_iter()
+    .map(|(id, _)| id)
+    .collect();
+    assert_eq!(ids, vec!["host-chat:host-b|b-w".to_owned()]);
+}
+
+#[test]
+fn picking_another_computers_chat_closes_preferences_on_both_computers() {
+    let mut s = three_computers("");
+    s.overlays.open(crate::settings_view::APP);
+    s.fleet.parked.get_mut("host-b").unwrap().overlays.open(crate::settings_view::APP);
+    let mut rt = runtime_with(s, (1280.0, 800.0));
+    rt.update_if(|s, _| {
+        s.overlays.open(KEY);
+        s.run_command("host-chat:host-b|b-1");
+        true
+    });
+    rt.frame(0.1);
+
+    assert_eq!(rt.state.host_switcher.active_host_id, "host-b");
+    assert!(!rt.state.overlays.is_open(crate::settings_view::APP), "Preferences would cover the chat");
+    let left = rt.state.fleet.parked.get(LOCAL_HOST_ID).expect("this computer parked");
+    assert!(!left.overlays.is_open(crate::settings_view::APP), "nor wait over this computer's chats");
+}

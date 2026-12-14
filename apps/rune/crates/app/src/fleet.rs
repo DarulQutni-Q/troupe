@@ -237,10 +237,20 @@ impl State {
 
     /// Shows the computer `host_id` and opens its chat `chat_id`: a press on another
     /// computer's chat in the command palette.
+    /// Preferences covers the whole window, so it closes on the computer left, where it
+    /// would cover that computer's chats when shown again, and on the one shown.
     pub(crate) fn open_chat_on(&mut self, host_id: &str, chat_id: &str) {
+        self.close_preferences();
         self.switch_host(host_id);
         if self.host_switcher.active_host_id == host_id {
+            self.close_preferences();
             self.open_chat(chat_id);
+        }
+    }
+
+    fn close_preferences(&mut self) {
+        if self.overlays.is_open(crate::settings_view::APP) {
+            self.close_settings();
         }
     }
 

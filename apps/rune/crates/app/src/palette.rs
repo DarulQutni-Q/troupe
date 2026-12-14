@@ -181,13 +181,22 @@ fn chats_project(s: &State) -> Option<&model::projects::Project> {
     (!s.palette.phone).then(|| s.active_project()).flatten()
 }
 
+/// The branch a chat is found by: none outside git, its worktree's branch in a worktree,
+/// else its project's branch. A chat with no project known keeps its worktree's branch.
+fn chat_branch(project: Option<&model::projects::Project>, chat: &model::chats::Chat) -> String {
+    match project {
+        Some(p) if p.client.is_git_repo == Some(false) => String::new(),
+        Some(p) if chat.worktree_path.is_none() => p.client.git_branch.clone().unwrap_or_default(),
+        _ => chat.worktree_branch.clone().unwrap_or_default(),
+    }
+}
+
 /// The Chats and Quick chats rows for the query (`CommandPaletteChats`,
 /// `CommandPaletteQuickChats`); the description is the meta line under the title.
 fn chat_rows(s: &State) -> Vec<(Heading, Row)> {
     let query = &s.palette.query.text;
     let cards: Vec<ChatCard> = chats_project(s)
         .map(|p| {
-            let git = p.client.is_git_repo != Some(false);
             s.session.chats
                 .of_project(&p.id)
                 .filter(|c| !c.discovered)
@@ -196,11 +205,7 @@ fn chat_rows(s: &State) -> Vec<(Heading, Row)> {
                     title: if c.title.is_empty() { UNTITLED.to_owned() } else { c.title.clone() },
                     agent_name: s.shown_agent_name(&crate::composer::Host::Chat(c.session_id.clone())),
                     index_model: c.model_name.clone().filter(|m| !m.is_empty()).or_else(|| c.model_id.clone()),
-                    branch: match (git, &c.worktree_path) {
-                        (false, _) => String::new(),
-                        (true, Some(_)) => c.worktree_branch.clone().unwrap_or_default(),
-                        (true, None) => p.client.git_branch.clone().unwrap_or_default(),
-                    },
+                    branch: chat_branch(Some(p), c),
                 })
                 .collect()
         })
@@ -289,7 +294,7 @@ fn other_computer_rows(s: &State, query: &str) -> Vec<Row> {
                 title: if c.title.is_empty() { UNTITLED.to_owned() } else { c.title.clone() },
                 agent_name: computer.shown_agent_name(&crate::composer::Host::Chat(c.session_id.clone())),
                 index_model: c.model_name.clone().filter(|m| !m.is_empty()).or_else(|| c.model_id.clone()),
-                branch: c.worktree_branch.clone().unwrap_or_default(),
+                branch: chat_branch(c.project_id.as_deref().and_then(|id| computer.project_by_id(id)), c),
             })
             .collect();
         let (found, _) = palette::chat_groups(&cards, &[], query);
