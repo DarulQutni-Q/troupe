@@ -57,6 +57,15 @@ fn a_note_asks_only_for_the_links_notecard_renders() {
     let mut s = loaded();
     (hooks.on_link)(&mut s, classify("ssh://example.com"), &mut Tx::default());
     assert!(s.session.chat.link_confirm.is_none(), "NoteCard shows an ssh: target as plain text");
-    (hooks.on_link)(&mut s, classify("mailto:a@example.com"), &mut Tx::default());
-    assert_eq!(s.session.chat.link_confirm.as_deref(), Some("mailto:a@example.com"));
+    (hooks.on_link)(&mut s, LinkTarget::Url("https:example.com".into()), &mut Tx::default());
+    assert!(s.session.chat.link_confirm.is_none(), "NoteCard needs https:// with its slashes");
+    (hooks.on_link)(&mut s, LinkTarget::Url("MAILTO:123@example.com".into()), &mut Tx::default());
+    assert_eq!(s.session.chat.link_confirm.as_deref(), Some("MAILTO:123@example.com"));
+}
+
+#[test]
+fn a_note_reads_its_links_as_written() {
+    let mut hooks = Hooks::<State>::default();
+    bind_note_links(&mut hooks);
+    assert!(hooks.href_as_written, "a digit-led mailto: would otherwise classify as a file");
 }

@@ -579,6 +579,7 @@ fn the_document_view_hands_its_confirm_the_href_as_written() {
     assert_eq!(link_target("./report.html?view=print#section", true), LinkTarget::Url("./report.html?view=print#section".into()));
     assert_eq!(link_target("file:///tmp/a.md", true), LinkTarget::Url("file:///tmp/a.md".into()));
     assert_eq!(link_target("#intro", true), LinkTarget::Fragment("intro".into()), "a fragment stays inside the document");
+    assert_eq!(link_target("mailto:123@example.com", true), LinkTarget::Url("mailto:123@example.com".into()), "classify would call it a file");
     // Chat keeps classifying: a relative link names a file.
     assert_eq!(link_target("./report.html?view=print", false), LinkTarget::File("./report.html".into()));
 }
