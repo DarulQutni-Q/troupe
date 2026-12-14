@@ -13,21 +13,21 @@ fn a_link_in_the_document_view_asks_before_it_opens() {
     let mut s = loaded();
     let on_link = editor_on_link();
     on_link(&mut s, classify("https://example.com/docs"), &mut Tx::default());
-    assert_eq!(s.chat.link_confirm.as_deref(), Some("https://example.com/docs"));
+    assert_eq!(s.session.chat.link_confirm.as_deref(), Some("https://example.com/docs"));
 }
 
 #[test]
 fn a_relative_link_in_the_document_view_goes_to_the_confirm_too() {
     let mut s = loaded();
     editor_on_link()(&mut s, classify("./notes/todo.md"), &mut Tx::default());
-    assert_eq!(s.chat.link_confirm.as_deref(), Some("./notes/todo.md"), "React confirms every href but a fragment");
+    assert_eq!(s.session.chat.link_confirm.as_deref(), Some("./notes/todo.md"), "React confirms every href but a fragment");
 }
 
 #[test]
 fn a_fragment_link_in_the_document_view_asks_nothing() {
     let mut s = loaded();
     editor_on_link()(&mut s, LinkTarget::Fragment("intro".into()), &mut Tx::default());
-    assert!(s.chat.link_confirm.is_none());
+    assert!(s.session.chat.link_confirm.is_none());
 }
 
 #[test]
@@ -36,9 +36,9 @@ fn a_url_in_a_note_asks_before_it_opens_and_a_file_path_does_not() {
     bind_note_links(&mut hooks);
     let mut s = loaded();
     (hooks.on_link)(&mut s, LinkTarget::File("src/main.rs".into()), &mut Tx::default());
-    assert!(s.chat.link_confirm.is_none(), "a path is not a written link");
+    assert!(s.session.chat.link_confirm.is_none(), "a path is not a written link");
     (hooks.on_link)(&mut s, classify("https://example.com"), &mut Tx::default());
-    assert_eq!(s.chat.link_confirm.as_deref(), Some("https://example.com"));
+    assert_eq!(s.session.chat.link_confirm.as_deref(), Some("https://example.com"));
 }
 
 #[test]
@@ -47,5 +47,5 @@ fn a_second_press_while_one_waits_asks_nothing_more() {
     let on_link = editor_on_link();
     on_link(&mut s, classify("https://a.example"), &mut Tx::default());
     on_link(&mut s, classify("https://b.example"), &mut Tx::default());
-    assert_eq!(s.chat.link_confirm.as_deref(), Some("https://a.example"));
+    assert_eq!(s.session.chat.link_confirm.as_deref(), Some("https://a.example"));
 }
