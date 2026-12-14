@@ -207,6 +207,80 @@ fn a_spawn_the_host_refused_frees_the_agent() {
 }
 
 #[test]
+fn a_failed_spawn_releases_the_sign_in_and_leaves_another_terminal_alone() {
+    let (mut s, host) = signed_out();
+    s.selector_sign_in(&host, CONFIG, "terminal-login", None);
+    let (call, _) = spawns(&s).pop().expect("spawn");
+    // The user opens another terminal in the project while the login spawn is in flight; it
+    // even runs the same program.
+    s.session.terms.sessions.spawn(90, "p-a", None);
+    spawn_reply(&mut s, 90, "pty-other");
+    let refused = client::terminal::TermError { code: "SPAWN_FAILED".into(), message: "no such program".into() };
+    s.terminal_output(Output::Reply { call, result: Err(refused) });
+    s.login_terminal_tick();
+
+    assert_eq!(s.agent_auth.login.method_of(AGENT), None, "the sign-in is released");
+    assert_eq!(s.session.terms.names.get("pty-other"), None, "the other terminal is not renamed");
+    assert!(s.session.terms.sessions.get("pty-other").is_some());
+    exit(&mut s, "pty-other", Some(0));
+    s.login_terminal_tick();
+    assert!(authenticates(&s).is_empty(), "the other terminal's exit does not authenticate");
+    s.selector_sign_in(&host, CONFIG, "terminal-login", None);
+    assert_eq!(spawns(&s).len(), 2, "freed for another press");
+}
+
+#[test]
+fn a_successful_spawn_attaches_only_its_own_terminal() {
+    let (mut s, _) = signed_out();
+    s.selector_sign_in(&Host::Launcher("p-a".into()), CONFIG, "terminal-login", None);
+    let (call, _) = spawns(&s).pop().expect("spawn");
+    // Another terminal opens first and is not the login's.
+    s.session.terms.sessions.spawn(90, "p-a", None);
+    spawn_reply(&mut s, 90, "pty-other");
+    s.login_terminal_tick();
+    assert_eq!(s.agent_auth.login.method_of(AGENT), Some("terminal-login"), "still waiting for its own reply");
+    assert_eq!(s.session.terms.names.get("pty-other"), None);
+
+    spawn_reply(&mut s, call, "pty-login");
+    s.login_terminal_tick();
+    assert_eq!(s.session.terms.names.get("pty-login").map(String::as_str), Some("Sign in \u{2014} Devin"));
+    assert_eq!(s.session.terms.names.get("pty-other"), None);
+    exit(&mut s, "pty-other", Some(0));
+    s.login_terminal_tick();
+    assert!(authenticates(&s).is_empty());
+    exit(&mut s, "pty-login", Some(0));
+    s.login_terminal_tick();
+    assert_eq!(authenticates(&s).len(), 1);
+}
+
+#[test]
+fn an_unloaded_secret_placeholder_is_not_sent_or_copied_through_a_reference() {
+    let (mut s, host) = signed_out();
+    s.agents_loaded(Some(json!([{ "id": CONFIG, "name": "Devin", "command": "devin", "env": { "COPIED": "$TOKEN" } }])));
+    s.session.projects.store.projects[0].client.env_vars = Some(vec![
+        model::prefs::EnvVar { key: "KEEP".into(), value: "1".into(), is_secret: None },
+        model::prefs::EnvVar { key: "TOKEN".into(), value: "[REDACTED]".into(), is_secret: Some(true) },
+    ]);
+    s.selector_sign_in(&host, CONFIG, "terminal-login", None);
+    let env = spawns(&s).pop().expect("spawn").1["env"].clone();
+    assert_eq!(env, json!({ "KEEP": "from-method" }), "no placeholder, directly or through $TOKEN: {env}");
+}
+
+#[test]
+fn a_loaded_secret_is_sent_as_its_value() {
+    let (mut s, host) = signed_out();
+    s.session.projects.store.projects[0].client.env_vars =
+        Some(vec![model::prefs::EnvVar { key: "TOKEN".into(), value: "[REDACTED]".into(), is_secret: Some(true) }]);
+    s.project_secret_replied(
+        crate::project_secrets::SecretCall::Load { project_id: "p-a".into(), key: "TOKEN".into() },
+        Ok(json!("raw-secret")),
+    );
+    s.selector_sign_in(&host, CONFIG, "terminal-login", None);
+    let env = spawns(&s).pop().expect("spawn").1["env"].clone();
+    assert_eq!(env["TOKEN"], "raw-secret");
+}
+
+#[test]
 fn closing_the_login_tab_before_it_finishes_drops_the_sign_in_without_signing_in() {
     let (mut s, _) = opened();
     s.session.terms.sessions.close("pty-1");

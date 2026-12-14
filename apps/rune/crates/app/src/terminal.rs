@@ -383,6 +383,7 @@ impl State {
         let Some((session, pane)) = self.session.terms.sessions.spawned(call, spawned) else { return };
         let (project, cols, rows) = (session.project_id.clone(), session.cols, session.rows);
         log::info!("[term] spawned {} (pid {}) for {project}", s.id, session.pid);
+        self.login_terminal_spawn_replied(call, &s.id);
         let switched = self.session.workspace.project() != Some(project.as_str());
         let orphaned = restarted.as_deref().is_some_and(|old| !self.shows_terminal(old));
         if switched || orphaned {

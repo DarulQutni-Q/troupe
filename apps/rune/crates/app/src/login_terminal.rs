@@ -5,11 +5,12 @@
 //! runs the ACP `authenticate` and reads the agent's models again, any other exit is a toast.
 //! The record lives here, not in the selector, so closing the picker never drops it.
 //!
-//! The terminal store (`terminal.rs`) already keeps each session's spawn reply and exit, so
-//! the tick below reads them from there: an exit that lands before this client noticed the
-//! spawn is still seen, and a tab closed before its process ended is dropped.
+//! The terminal store (`terminal.rs`) keeps each session's exit, so the tick below reads it from
+//! there: an exit that lands before this client noticed the spawn is still seen, and a tab
+//! closed before its process ended is dropped. The login PTY is the one in the reply to the
+//! run's own `spawn` call (`login_terminal_spawn_replied`), never inferred from other sessions.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use client::CallId;
 use model::login_terminal::{LoginTerminals, Step};
@@ -25,12 +26,10 @@ struct Run {
     /// The picker the press came from, to read the agent's models again after the sign-in.
     host: Host,
     config_id: String,
-    project: String,
-    program: String,
-    /// The terminal sessions that existed before the spawn, to tell the new one.
-    known: BTreeSet<String>,
-    /// The `spawn` call, until its reply is seen.
+    /// The `spawn` call.
     call: CallId,
+    /// The PTY its successful reply opened; none until then, and none after a failed reply.
+    pty: Option<String>,
 }
 
 /// The running login terminals and what their sign-ins need.
@@ -94,19 +93,9 @@ impl State {
         args.extend(strings(method.get("args")));
         // Project env, then the agent config's env, then the method's own (it is the auth flow's
         // contract and wins).
-        let mut env: BTreeMap<String, String> = self
-            .session
-            .projects
-            .store
-            .projects
-            .iter()
-            .find(|p| p.id == project)
-            .and_then(|p| p.client.env_vars.as_ref())
-            .into_iter()
-            .flatten()
-            .filter(|v| !v.key.trim().is_empty())
-            .map(|v| (v.key.clone(), v.value.clone()))
-            .collect();
+        // The project's env as ordinary terminals get it: a loaded secret is resolved and an
+        // unloaded `[REDACTED]` placeholder is left out, so it is neither sent nor copied by `$NAME`.
+        let mut env = self.session.projects.store.projects.iter().find(|p| p.id == project).map(|p| crate::palette_launch::project_env(self, p)).unwrap_or_default();
         let agent_env = resolve_agent_env(raw.get("env"), &env);
         env.extend(agent_env);
         for (key, value) in method.get("env").and_then(Value::as_object).into_iter().flatten() {
@@ -127,11 +116,10 @@ impl State {
             ..TerminalSpawnOptions::default()
         };
         let payload = serde_json::to_value(options).unwrap_or(Value::Null);
-        let known = self.session.terms.sessions.sessions.keys().cloned().collect();
         let call = self.session.terms.session_request(WebTerminalRequestType::Spawn, payload);
         self.session.terms.sessions.spawn(call, &project, None);
         log::info!("[agent-auth] opening a login terminal for {agent_id} with method '{method_id}'");
-        self.agent_auth.login.runs.insert(agent_id.to_owned(), Run { host: host.clone(), config_id: config_id.to_owned(), project, program, known, call });
+        self.agent_auth.login.runs.insert(agent_id.to_owned(), Run { host: host.clone(), config_id: config_id.to_owned(), call, pty: None });
     }
 
     /// Each poll: a spawned login terminal gets its tab name and is watched; one that
@@ -145,7 +133,9 @@ impl State {
             if self.session.terms.sessions.spawning.contains_key(&run.call) {
                 continue;
             }
-            match self.login_terminal_spawned(run) {
+            // The reply is in: its PTY, or none when the spawn failed (the terminal link toasted
+            // it). Another terminal opened meanwhile is never taken for it.
+            match run.pty.clone() {
                 Some(pty) => {
                     let name = self.agent_auth.login.signs.get(&agent_id).map(|s| s.agent_name.clone()).unwrap_or_default();
                     self.session.terms.names.insert(pty.clone(), format!("Sign in \u{2014} {name}"));
@@ -158,8 +148,6 @@ impl State {
                     self.login_terminal_step(&agent_id, step);
                 }
                 None => {
-                    // The reply was an error (the terminal link toasted it) or the project closed
-                    // before the PTY started and it was released.
                     log::warn!("[agent-auth] the login terminal for {agent_id} did not open");
                     self.login_terminal_drop(&agent_id);
                 }
@@ -181,21 +169,11 @@ impl State {
         }
     }
 
-    /// The new session the spawn of `run` made: the one running its program, else the only one.
-    fn login_terminal_spawned(&self, run: &Run) -> Option<String> {
-        let fresh: Vec<_> =
-            self.session.terms.sessions.of_project(&run.project).filter(|s| !run.known.contains(&s.id) && !self.login_terminal_holds(&s.id)).collect();
-        let basename = |path: &str| path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
-        fresh
-            .iter()
-            .find(|s| basename(&s.shell) == basename(&run.program))
-            .or(fresh.first())
-            .map(|s| s.id.clone())
-    }
-
-    /// Whether a login sign-in already watches PTY `id`.
-    fn login_terminal_holds(&self, id: &str) -> bool {
-        self.agent_auth.login.signs.running().iter().any(|(_, pty)| pty == id)
+    /// A `spawn` reply opened PTY `pty` for `call`: the login run that sent that call owns it.
+    pub(crate) fn login_terminal_spawn_replied(&mut self, call: CallId, pty: &str) {
+        if let Some(run) = self.agent_auth.login.runs.values_mut().find(|r| r.call == call) {
+            run.pty = Some(pty.to_owned());
+        }
     }
 
     fn login_terminal_drop(&mut self, agent_id: &str) {
