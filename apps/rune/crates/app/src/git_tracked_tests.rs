@@ -94,8 +94,16 @@ fn a_new_branch_is_copied_into_the_project_of_that_folder_only() {
 
 #[test]
 fn commit_is_not_offered_in_an_unlisted_managed_worktree() {
-    // `canCommit` starts with `!writesBlocked` (`use-git-actions.ts:284-290`).
+    // `canCommit` starts with `!writesBlocked` (`use-git-actions.ts:284-290`). Both working
+    // copies get a staged file and a summary, so only the write block tells them apart.
     let mut s = on_alpha();
-    s.session.git.summary = rune::TextEdit::new("fix");
-    assert!(!s.git_can_commit_in(GONE), "the commit buttons are disabled there");
+    for cwd in [GONE, "/w/alpha/other"] {
+        let context = model::git::CommitContext { staged_count: 1, has_head: true, ..Default::default() };
+        s.session.git.cache.commit_contexts.insert(model::workspace::normalize_path(cwd), context);
+        let draft = crate::git::CommitDraft { summary: rune::TextEdit::new("fix"), ..Default::default() };
+        s.session.git.others.insert(model::workspace::normalize_path(cwd), draft);
+    }
+    assert!(!s.git_write_blocked("/w/alpha/other"), "a plain folder is writable");
+    assert!(s.git_can_commit_in("/w/alpha/other"), "an eligible commit is offered there");
+    assert!(!s.git_can_commit_in(GONE), "the same commit is not offered in the unresolved worktree");
 }
