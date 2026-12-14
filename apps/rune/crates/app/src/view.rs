@@ -227,7 +227,6 @@ fn screen(s: &State, t: &'static Tokens, cx: &mut Cx<State>, caption: Caption, l
     ui::editor::layer(s, editors, editors_mut, t, layer);
     crate::tool_strip::menu(s, t, layer);
     crate::strip_qr::overlay(s, t, layer);
-    crate::updater_toast::confirm(s, t, layer);
     crate::remote_access_popover_view::overlay(s, t, layer);
     crate::term_close::build(s, t, phone, layer);
     crate::command_history::build(s, t, phone, window.1, layer);
@@ -237,6 +236,8 @@ fn screen(s: &State, t: &'static Tokens, cx: &mut Cx<State>, caption: Caption, l
     crate::settings_view::build(s, t, phone, window, caption.titlebar, layer);
     // "Set up remote access" draws over Settings, where its status card opens it.
     crate::remote_access_setup_view::dialog(s, t, phone, layer);
+    // Settings About's Install asks first, so the confirm draws over Settings.
+    crate::updater_toast::confirm(s, t, layer);
     // Above Project settings: a folder change saved there can come back busy.
     crate::project_busy::layer(s, t, layer);
     crate::saved_chat_view::layer(s, t, layer);

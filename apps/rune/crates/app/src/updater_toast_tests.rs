@@ -234,6 +234,11 @@ fn the_confirm_asked_from_settings_about_draws_above_settings() {
     });
     rt.frame(0.016);
     assert!(rt.find("settings-window").is_some(), "Settings is open under the confirm");
+    // Painted above Settings too: the confirm comes later in the overlay layer, which paints in order.
+    let keys: Vec<String> = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.key.map(|k| k.to_string())).collect();
+    let at = |k: &str| keys.iter().position(|x| x == k);
+    let scrim = format!("{INSTALL_CONFIRM}-scrim");
+    assert!(at("settings-window") < at(&scrim), "{:?} {:?}", at("settings-window"), at(&scrim));
     // About's Install asks first; the confirm's button takes the press, not the page under it.
     tap(&mut rt, "confirm");
     assert!(!rt.state.overlays.is_open(INSTALL_CONFIRM));
