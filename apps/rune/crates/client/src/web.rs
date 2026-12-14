@@ -378,7 +378,7 @@ fn bearer_header(config: &Config, session: Option<&str>) -> Option<String> {
     config.token.as_deref().or(session).map(|t| format!("Bearer {t}"))
 }
 
-/// The session exchange in the browser: `fetch` `POST`s to the config's own origin, with the
+/// The session exchange in the browser: `fetch` `POST`s to the config's own base URL, with the
 /// route's extra headers, signed by the page's non-extractable WebCrypto key.
 struct WebExchange<'a> {
     base_url: &'a str,

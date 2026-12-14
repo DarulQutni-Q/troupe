@@ -395,7 +395,7 @@ fn bearer_header(config: &Config, session: Option<&str>) -> Option<String> {
     config.token.as_deref().or(session).map(|t| format!("Bearer {t}"))
 }
 
-/// The session exchange on native: blocking `POST`s to the config's own origin, with the
+/// The session exchange on native: blocking `POST`s to the config's own base URL, with the
 /// route's extra headers (the Connect edge's credential on a relay route).
 struct NativeExchange<'a> {
     base_url: &'a str,

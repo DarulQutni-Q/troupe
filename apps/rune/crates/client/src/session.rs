@@ -4,12 +4,14 @@
 //! no host-local credential) admits HTTP only with a short-lived session bearer. The client
 //! asks `POST /api/auth/session/challenge`, signs the nonce with the same device key the `/ws`
 //! sign-in uses (the `http` carrier transcript), and trades it at `POST /api/auth/session` for a
-//! bearer the host keeps for five minutes. The bearer is cached by the origin that issued it,
+//! bearer the host keeps for five minutes. The bearer is cached by the base URL that issued it,
 //! reused until 30 s before it expires, and refreshed once when a request is refused with a 401
 //! that is not a device-trust code; that request is then sent once more.
 //!
-//! A session is only ever sent to the origin that issued it: the cache is keyed by the
-//! config's origin, and the exchange and the request both go to that origin. The bearer, the
+//! A session is only ever sent to the base URL that issued it: the cache and the exchange
+//! back-off are keyed by the config's normalized base URL ([`session_key`]), path included,
+//! so two hosts behind one Connect relay origin never share a session, and the exchange and
+//! the request both go to that base URL. The bearer, the
 //! credential and the signature are never logged.
 //!
 //! The flow is written once, as `async` over [`Exchange`]: the browser awaits real `fetch`es
@@ -46,11 +48,11 @@ struct Cached {
     refresh_at_ms: u64,
 }
 
-/// Sessions by the origin that issued them.
+/// Sessions by the base URL ([`session_key`]) that issued them.
 #[derive(Default)]
 pub struct Sessions {
-    by_origin: Mutex<HashMap<String, Cached>>,
-    /// When each origin may be asked for a session again after a failed exchange.
+    by_base: Mutex<HashMap<String, Cached>>,
+    /// When each base URL may be asked for a session again after a failed exchange.
     backoff: Mutex<HashMap<String, u64>>,
 }
 
@@ -66,14 +68,14 @@ pub fn global() -> &'static Sessions {
     SESSIONS.get_or_init(Sessions::default)
 }
 
-/// The transport the exchange runs on, bound to one origin (and the Connect edge header on a
+/// The transport the exchange runs on, bound to one base URL (and the Connect edge header on a
 /// relay route).
 pub trait Exchange {
     /// Held while one exchange runs, so concurrent native requests share one session.
     type Guard;
     fn guard(&self) -> Self::Guard;
     fn now_ms(&self) -> u64;
-    /// `POST path` on the origin with a JSON body: `(status, body)`, or a network error.
+    /// `POST path` on the base URL with a JSON body: `(status, body)`, or a network error.
     fn post(&self, path: &str, body: Option<String>) -> impl Future<Output = Result<(u16, Vec<u8>), String>>;
     /// Sign `transcript` with a non-extractable platform key (the browser's WebCrypto key).
     fn sign_external(&self, public_spki: &str, transcript: &str) -> impl Future<Output = Option<String>>;
@@ -105,20 +107,23 @@ pub fn authorization(bearer: &str) -> (String, String) {
     ("Authorization".to_owned(), format!("Bearer {bearer}"))
 }
 
-/// The `http(s)://host[:port]` origin of a base URL, `None` for another scheme or one with
-/// credentials.
+/// The key a base URL's sessions are cached under: the lowercase `http(s)` scheme and
+/// authority plus the path without a trailing slash (query and fragment dropped). Relay routes
+/// share the Connect origin and differ only by their `/v1/relay/<hostId>` path, so the path is
+/// part of the key. `None` for another scheme or a URL with credentials.
 #[must_use]
-pub fn origin_of(base_url: &str) -> Option<String> {
+pub fn session_key(base_url: &str) -> Option<String> {
     let (scheme, rest) = base_url.split_once("://")?;
     let scheme = scheme.to_ascii_lowercase();
     if scheme != "http" && scheme != "https" {
         return None;
     }
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let rest = rest.split(['?', '#']).next().unwrap_or_default();
+    let (authority, path) = rest.find('/').map_or((rest, ""), |i| rest.split_at(i));
     if authority.is_empty() || authority.contains('@') {
         return None;
     }
-    Some(format!("{scheme}://{}", authority.to_ascii_lowercase()))
+    Some(format!("{scheme}://{}{}", authority.to_ascii_lowercase(), path.trim_end_matches('/')))
 }
 
 /// Send one request through `attempt`, which is handed the session bearer to send (or `None`
@@ -138,71 +143,71 @@ where
     if !uses_session(config) {
         return attempt(None).await;
     }
-    let Some(origin) = origin_of(&config.base_url) else {
+    let Some(base) = session_key(&config.base_url) else {
         return attempt(None).await;
     };
-    let Some(bearer) = sessions.bearer(config, &origin, exchange, None).await? else {
+    let Some(bearer) = sessions.bearer(config, &base, exchange, None).await? else {
         return attempt(None).await;
     };
     let first = attempt(Some(bearer.clone())).await;
     let code = match &first {
         Err(error @ HttpError::Refused { code, .. }) if is_session_refusal(error) => code.clone(),
         Err(HttpError::Refused { code, .. }) if is_device_trust_code(code) => {
-            sessions.forget(&origin, Some(&bearer));
+            sessions.forget(&base, Some(&bearer));
             return first;
         }
         _ => return first,
     };
     log::info!("[client] HTTP device session refused ({code}); refreshing it once");
-    match sessions.bearer(config, &origin, exchange, Some(&bearer)).await? {
+    match sessions.bearer(config, &base, exchange, Some(&bearer)).await? {
         Some(next) => attempt(Some(next)).await,
         None => first,
     }
 }
 
 impl Sessions {
-    fn cached(&self, origin: &str) -> Option<Cached> {
-        self.lock().get(origin).cloned()
+    fn cached(&self, base: &str) -> Option<Cached> {
+        self.lock().get(base).cloned()
     }
 
-    /// Drop `origin`'s session (only the one that failed, when given).
-    pub fn forget(&self, origin: &str, failed: Option<&str>) {
+    /// Drop `base`'s session (only the one that failed, when given).
+    pub fn forget(&self, base: &str, failed: Option<&str>) {
         let mut sessions = self.lock();
-        if failed.is_none_or(|bearer| sessions.get(origin).is_some_and(|c| c.bearer == bearer)) {
-            sessions.remove(origin);
+        if failed.is_none_or(|bearer| sessions.get(base).is_some_and(|c| c.bearer == bearer)) {
+            sessions.remove(base);
         }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Cached>> {
-        self.by_origin.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.by_base.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn backoffs(&self) -> std::sync::MutexGuard<'_, HashMap<String, u64>> {
         self.backoff.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn backing_off(&self, origin: &str, now_ms: u64) -> bool {
-        self.backoffs().get(origin).is_some_and(|until| now_ms < *until)
+    fn backing_off(&self, base: &str, now_ms: u64) -> bool {
+        self.backoffs().get(base).is_some_and(|until| now_ms < *until)
     }
 
     /// A still-fresh session that is not `failed`.
-    fn usable(&self, origin: &str, now_ms: u64, failed: Option<&str>) -> Option<String> {
-        self.cached(origin)
+    fn usable(&self, base: &str, now_ms: u64, failed: Option<&str>) -> Option<String> {
+        self.cached(base)
             .filter(|c| now_ms < c.refresh_at_ms && failed.is_none_or(|f| f != c.bearer))
             .map(|c| c.bearer)
     }
 
-    /// A session for `origin`: the cached one while fresh, else a new one. `Ok(None)` sends
+    /// A session for `base`: the cached one while fresh, else a new one. `Ok(None)` sends
     /// without a bearer (no enrolled credential, or the exchange failed for another reason);
     /// a device-trust refusal of the exchange is the request's refusal.
     async fn bearer<E: Exchange>(
         &self,
         config: &Config,
-        origin: &str,
+        base: &str,
         exchange: &E,
         failed: Option<&str>,
     ) -> Result<Option<String>, HttpError> {
-        if let Some(bearer) = self.usable(origin, exchange.now_ms(), failed) {
+        if let Some(bearer) = self.usable(base, exchange.now_ms(), failed) {
             return Ok(Some(bearer));
         }
         let Some(auth) = config.device.as_ref() else {
@@ -213,43 +218,43 @@ impl Sessions {
         }
         let _guard = exchange.guard();
         // Another request may have refreshed it while this one waited.
-        if let Some(bearer) = self.usable(origin, exchange.now_ms(), failed) {
+        if let Some(bearer) = self.usable(base, exchange.now_ms(), failed) {
             return Ok(Some(bearer));
         }
-        if self.backing_off(origin, exchange.now_ms()) {
+        if self.backing_off(base, exchange.now_ms()) {
             return Ok(None);
         }
-        let refresh = failed.is_some() || self.cached(origin).is_some();
-        self.forget(origin, None);
-        match self.issue(auth, origin, exchange).await {
+        let refresh = failed.is_some() || self.cached(base).is_some();
+        self.forget(base, None);
+        match self.issue(auth, base, exchange).await {
             Ok(issued) => {
                 log::info!(
-                    "[client] HTTP device session {} for host {} on {origin}, expires at {}",
+                    "[client] HTTP device session {} for host {} on {base}, expires at {}",
                     if refresh { "refreshed" } else { "issued" },
                     issued.host_id,
                     issued.expires_at_ms
                 );
                 let bearer = issued.cached.bearer.clone();
-                self.lock().insert(origin.to_owned(), issued.cached);
-                self.backoffs().remove(origin);
+                self.lock().insert(base.to_owned(), issued.cached);
+                self.backoffs().remove(base);
                 Ok(Some(bearer))
             }
             Err(Failure::Refused(error)) => {
                 if let HttpError::Refused { code, .. } = &error {
-                    log::warn!("[client] HTTP device session refused on {origin}: {code}");
+                    log::warn!("[client] HTTP device session refused on {base}: {code}");
                 }
                 Err(error)
             }
             Err(Failure::Skipped(code)) => {
                 log::warn!(
-                    "[client] HTTP device session refresh failed on {origin}: {code}; retrying in {} s",
+                    "[client] HTTP device session refresh failed on {base}: {code}; retrying in {} s",
                     EXCHANGE_BACKOFF_MS / 1000
                 );
-                self.backoffs().insert(origin.to_owned(), exchange.now_ms() + EXCHANGE_BACKOFF_MS);
+                self.backoffs().insert(base.to_owned(), exchange.now_ms() + EXCHANGE_BACKOFF_MS);
                 Ok(None)
             }
             Err(Failure::NoCredential) => {
-                self.backoffs().insert(origin.to_owned(), exchange.now_ms() + EXCHANGE_BACKOFF_MS);
+                self.backoffs().insert(base.to_owned(), exchange.now_ms() + EXCHANGE_BACKOFF_MS);
                 Ok(None)
             }
         }
@@ -258,7 +263,7 @@ impl Sessions {
     async fn issue<E: Exchange>(
         &self,
         auth: &crate::DeviceAuth,
-        origin: &str,
+        base: &str,
         exchange: &E,
     ) -> Result<Issued, Failure> {
         let reply = post_json(exchange, CHALLENGE_PATH, None).await?;
@@ -269,7 +274,7 @@ impl Sessions {
             .and_then(Value::as_u64)
             .ok_or(Failure::Skipped("SESSION_CHALLENGE_INVALID".into()))?;
         let Some(record) = auth.enrolled_record(&host_id) else {
-            log::info!("[client] no device credential for host {host_id} on {origin}; HTTP goes without a session");
+            log::info!("[client] no device credential for host {host_id} on {base}; HTTP goes without a session");
             return Err(Failure::NoCredential);
         };
         let body = session_request(exchange, &record, &host_id, &nonce, expires_at).await?;
