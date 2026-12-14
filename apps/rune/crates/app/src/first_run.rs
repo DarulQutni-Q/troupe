@@ -423,7 +423,15 @@ impl State {
                     log::info!("[first-run] the server refused the entered token");
                     f.token_error = Some(Submit::Invalid);
                 }
-                AuthGate::PolicyOff => self.policy_off_flag("the token check"),
+                AuthGate::PolicyOff => {
+                    // The policy refused before the token was judged: Try again probes with
+                    // it, so the user does not have to enter it again once access returns. A
+                    // wrong token then comes back to the token screen as UNAUTHORIZED.
+                    if let (Some(config), Some(token)) = (f.config.as_mut(), f.pending_token.take()) {
+                        config.token = Some(token);
+                    }
+                    self.policy_off_flag("the token check");
+                }
                 _ => f.token_error = Some(Submit::Unreachable),
             }
             return;

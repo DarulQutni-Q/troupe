@@ -163,3 +163,24 @@ fn a_restored_policy_reads_write_admission_again_without_opening_the_setup_wizar
     assert!(s.writes_admitted(), "writes follow the restored policy");
     assert_ne!(s.first_run.gate, Gate::Setup, "a recovered session is not sent to the setup wizard");
 }
+
+#[test]
+fn a_token_refused_by_policy_is_kept_for_the_retry() {
+    let mut s = web();
+    s.first_run.config = Some(client::Config {
+        base_url: "http://localhost".into(),
+        token: Some("old".into()),
+        device_id: "device".into(),
+        client_instance_id: "client".into(),
+        seed: 0,
+        expected_host_id: None,
+        host_local: None,
+        device: None,
+    });
+    s.first_run.auth = AuthGate::Unauthorized;
+    s.first_run.token = rune::TextEdit::new("entered");
+    s.submit_token();
+    s.first_run_replied(Ask::Projects { submitted: true }, off());
+    let token = s.first_run.config.as_ref().and_then(|c| c.token.clone());
+    assert_eq!(token.as_deref(), Some("entered"), "Try again probes with the token the user entered");
+}
