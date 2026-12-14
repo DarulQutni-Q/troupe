@@ -51,6 +51,7 @@ npm error errno -2";
         vec![NpxCandidate {
             entry_dir: PathBuf::from("/Users/dev/.npm/_npx/2226a678236ff29a"),
             reason: NpxCorruptionReason::MissingPackageJson,
+            missing_bin: None,
         }]
     );
 
@@ -62,6 +63,7 @@ npm error errno -2";
         vec![NpxCandidate {
             entry_dir: PathBuf::from("/Users/dev/.npm/_npx/2226a678236ff29a"),
             reason: NpxCorruptionReason::MissingPackageJson,
+            missing_bin: None,
         }]
     );
 
@@ -72,6 +74,7 @@ npm error errno -2";
         vec![NpxCandidate {
             entry_dir: PathBuf::from("/Users/Jane O'Brien/.npm/_npx/4a4ca55c38a52b9f"),
             reason: NpxCorruptionReason::MissingPackageJson,
+            missing_bin: None,
         }]
     );
 
@@ -82,6 +85,7 @@ npm error errno -2";
         vec![NpxCandidate {
             entry_dir: PathBuf::from("/home/ubuntu/.npm/_npx/4a4ca55c38a52b9f"),
             reason: NpxCorruptionReason::MissingPackageJson,
+            missing_bin: None,
         }]
     );
 
@@ -141,6 +145,7 @@ Error: Missing optional dependency @openai/codex-linux-x64. Reinstall Codex: npm
         vec![NpxCandidate {
             entry_dir: PathBuf::from("/root/.npm/_npx/c51fd8e4d04c136d"),
             reason: NpxCorruptionReason::BrokenNodeModules,
+            missing_bin: None,
         }]
     );
 
@@ -152,6 +157,7 @@ Error: Cannot find module 'foo/dist/index.js'";
         vec![NpxCandidate {
             entry_dir: PathBuf::from("/Users/Jane Doe/.npm/_npx/c51fd8e4d04c136d"),
             reason: NpxCorruptionReason::BrokenNodeModules,
+            missing_bin: None,
         }]
     );
 
@@ -161,6 +167,7 @@ Error: Cannot find module 'foo/dist/index.js'";
         vec![NpxCandidate {
             entry_dir: PathBuf::from("/home/u/.npm/_npx/abcdef1234567890"),
             reason: NpxCorruptionReason::BrokenNodeModules,
+            missing_bin: None,
         }]
     );
 

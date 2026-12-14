@@ -23,6 +23,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
+use super::npx_missing_bin;
 use super::stderr_ring::command_basename;
 use crate::acp::config::AgentConfig;
 
@@ -79,6 +80,9 @@ fn record_repaired(canonical_entry: &Path, when: Instant) {
 pub(super) enum NpxCorruptionReason {
     MissingPackageJson,
     BrokenNodeModules,
+    /// The shell npx runs the bin through reported it missing, and the
+    /// entry's `node_modules/.bin` shim is gone (see `npx_missing_bin`).
+    MissingBin,
 }
 
 impl NpxCorruptionReason {
@@ -86,6 +90,7 @@ impl NpxCorruptionReason {
         match self {
             Self::MissingPackageJson => "missing_package_json",
             Self::BrokenNodeModules => "broken_node_modules",
+            Self::MissingBin => "missing_bin",
         }
     }
 }
@@ -95,6 +100,8 @@ impl NpxCorruptionReason {
 pub(super) struct NpxCandidate {
     pub(super) entry_dir: PathBuf,
     pub(super) reason: NpxCorruptionReason,
+    /// The executable the shell could not find (`MissingBin` only).
+    pub(super) missing_bin: Option<String>,
 }
 
 /// Result of a successful self-heal removal.
@@ -123,17 +130,14 @@ pub(super) fn is_npx_command(command: &str) -> bool {
 /// Find the first candidate's canonical `<allowed_root>/_npx/<hash>` gate key
 /// without requiring the entry to currently exist on disk.
 pub(super) fn find_valid_candidate_path(config: &AgentConfig, diagnostic: &str) -> Option<PathBuf> {
-    if !is_npx_command(&config.command) {
-        return None;
-    }
-    let candidates = extract_candidates(diagnostic);
-    if candidates.is_empty() {
+    if !is_npx_command(&config.command) || !has_any_signal(diagnostic) {
         return None;
     }
     let allowed_roots = canonical_allowed_npx_roots(config);
     if allowed_roots.is_empty() {
         return None;
     }
+    let candidates = all_candidates(config, diagnostic, &allowed_roots);
     candidates.iter().find_map(|candidate| {
         validate_candidate_location(&candidate.entry_dir, &allowed_roots).ok()
     })
@@ -151,8 +155,7 @@ pub(super) fn heal_npx_cache_for_attempt(
         return None;
     }
 
-    let candidates = extract_candidates(diagnostic);
-    if candidates.is_empty() {
+    if !has_any_signal(diagnostic) {
         return None;
     }
 
@@ -161,6 +164,16 @@ pub(super) fn heal_npx_cache_for_attempt(
         log::warn!(
             "[acp] npx self-heal skipped: no existing allowed npm _npx cache root was found"
         );
+        return None;
+    }
+
+    let candidates = all_candidates(config, diagnostic, &allowed_roots);
+    if candidates.is_empty() {
+        if let Some(bin) = npx_missing_bin::missing_bin_name(diagnostic) {
+            log::info!(
+                "[acp] npx self-heal: shell reported {bin} missing but no matching _npx entry exists for this launch"
+            );
+        }
         return None;
     }
 
@@ -236,6 +249,30 @@ pub(super) fn preserve_first_stderr_tail(
         return retry_message;
     }
     format!("{retry_message}\nagent stderr:\n{first_stderr_tail}")
+}
+
+/// Path candidates named in the diagnostic, then the launch's own entry when
+/// the shell reported its package executable missing.
+fn all_candidates(
+    config: &AgentConfig,
+    diagnostic: &str,
+    allowed_roots: &[PathBuf],
+) -> Vec<NpxCandidate> {
+    let mut candidates = extract_candidates(diagnostic);
+    for candidate in npx_missing_bin::candidates(config, diagnostic, allowed_roots) {
+        if !candidates.contains(&candidate) {
+            candidates.push(candidate);
+        }
+    }
+    candidates
+}
+
+/// Cheap pre-check before touching the disk for allowed roots.
+fn has_any_signal(diagnostic: &str) -> bool {
+    let lower = diagnostic.to_ascii_lowercase();
+    has_enoent_signal(&lower)
+        || has_broken_module_signal(&lower)
+        || npx_missing_bin::missing_bin_name(diagnostic).is_some()
 }
 
 /// Extract deduplicated `_npx/<hash>` candidates from raw or JSON-escaped
@@ -425,7 +462,11 @@ fn scan_line_for_candidates(
         };
 
         let entry_dir = PathBuf::from(&cache_root).join("_npx").join(hash);
-        let candidate = NpxCandidate { entry_dir, reason };
+        let candidate = NpxCandidate {
+            entry_dir,
+            reason,
+            missing_bin: None,
+        };
         if seen.insert(candidate.clone()) {
             out.push(candidate);
         }
@@ -850,6 +891,16 @@ fn validate_candidate(
         && !is_package_json_missing(&canon_target)
     {
         return Err("package.json exists on disk");
+    }
+
+    if candidate.reason == NpxCorruptionReason::MissingBin {
+        let bin = candidate
+            .missing_bin
+            .as_deref()
+            .ok_or("missing-bin candidate has no bin name")?;
+        if !npx_missing_bin::is_bin_shim_missing(&canon_target, bin) {
+            return Err("the package bin shim exists on disk");
+        }
     }
 
     Ok(canon_target)

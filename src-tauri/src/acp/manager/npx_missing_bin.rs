@@ -1,0 +1,186 @@
+//! Self-heal candidates for an `npx` cache entry whose package executable is
+//! missing (issue: Windows `'codex-acp' is not recognized as an internal or
+//! external command`, POSIX `sh: codex-acp: command not found`).
+//!
+//! npx runs the package bin through its script shell (`cmd` on Windows, `sh`
+//! on POSIX). When the cached `<cache>/_npx/<hash>/node_modules/.bin/<bin>`
+//! shim is gone, that shell prints the "not found" line and the stderr names
+//! no `_npx` path, so the path-based scan in `npx_selfheal` finds nothing.
+//! This module derives the entry from the launch args instead, the way
+//! libnpmexec does: the first 16 hex characters of the sha512 of the package
+//! specs, sorted and joined with `\n` (npm 10 through 12).
+//!
+//! Nothing here deletes. A candidate is only a location; `npx_selfheal`
+//! validates it and confirms on disk that the shim really is missing before
+//! removing the entry.
+
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha512};
+
+use super::npx_selfheal::{NpxCandidate, NpxCorruptionReason};
+use crate::acp::config::AgentConfig;
+
+/// Length of the hex entry name libnpmexec uses under `_npx`.
+const NPX_HASH_LEN: usize = 16;
+
+/// The package executable a shell reported as missing, from either the
+/// Windows `cmd` wording or a POSIX `sh` / `dash` line.
+pub(super) fn missing_bin_name(diagnostic: &str) -> Option<String> {
+    for line in diagnostic.lines() {
+        let line = line.trim();
+        if let Some(bin) = cmd_not_recognized(line).or_else(|| sh_not_found(line)) {
+            return Some(bin.to_string());
+        }
+    }
+    None
+}
+
+/// `'<bin>' is not recognized as an internal or external command,`
+fn cmd_not_recognized(line: &str) -> Option<&str> {
+    const TAIL: &str = "' is not recognized as an internal or external command";
+    let lower = line.to_ascii_lowercase();
+    let end = lower.find(TAIL)?;
+    let start = line[..end].rfind('\'')? + 1;
+    valid_bin(&line[start..end])
+}
+
+/// `sh: <bin>: command not found` (bash 3.2, macOS), `sh: line 1: <bin>:
+/// command not found` (bash 4+ as `sh`), `sh: 1: <bin>: not found` (dash),
+/// and the same with a `/bin/sh:` or `bash:` shell name.
+fn sh_not_found(line: &str) -> Option<&str> {
+    let (shell, rest) = line.split_once(": ")?;
+    let shell = shell.rsplit('/').next().unwrap_or(shell);
+    if !matches!(shell, "sh" | "bash" | "dash") {
+        return None;
+    }
+    let rest = match rest.split_once(": ") {
+        Some((at, after)) if is_line_number(at) => after,
+        _ => rest,
+    };
+    let (bin, tail) = rest.split_once(':')?;
+    let tail = tail.trim();
+    if tail != "command not found" && tail != "not found" {
+        return None;
+    }
+    valid_bin(bin.trim())
+}
+
+/// `1` (dash) or `line 1` (bash).
+fn is_line_number(text: &str) -> bool {
+    let digits = text.strip_prefix("line ").unwrap_or(text);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// A bin name npm would link: one path segment, no shell metacharacters.
+fn valid_bin(bin: &str) -> Option<&str> {
+    let ok = !bin.is_empty()
+        && bin != "."
+        && bin != ".."
+        && bin.len() <= 214
+        && bin
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '@' | '+'));
+    ok.then_some(bin)
+}
+
+/// Package specs npx installs for these launch args, in libnpmexec's terms:
+/// every `--package` / `-p` value, or else the first positional argument.
+pub(super) fn npx_package_specs(args: &[String]) -> Vec<String> {
+    let mut packages = Vec::new();
+    let mut first_positional = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--" {
+            first_positional = iter.next().cloned();
+            break;
+        }
+        if arg == "-p" || arg == "--package" {
+            if let Some(value) = iter.next() {
+                packages.push(value.clone());
+            }
+            continue;
+        }
+        if let Some(value) = arg.strip_prefix("--package=") {
+            packages.push(value.to_string());
+            continue;
+        }
+        if arg.starts_with('-') {
+            continue;
+        }
+        first_positional = Some(arg.clone());
+        break;
+    }
+    if packages.is_empty() {
+        packages.extend(first_positional);
+    }
+    // Directory and file specs are resolved by npm before hashing; this
+    // module does not repeat that, so it leaves them alone.
+    packages.retain(|spec| !looks_like_local_spec(spec));
+    packages
+}
+
+fn looks_like_local_spec(spec: &str) -> bool {
+    spec.starts_with('.')
+        || spec.starts_with('/')
+        || spec.starts_with('~')
+        || spec.starts_with("file:")
+        || spec.contains('\\')
+        || spec.as_bytes().get(1) == Some(&b':')
+}
+
+/// libnpmexec's `_npx` entry name for `packages`.
+pub(super) fn npx_entry_hash(packages: &[String]) -> Option<String> {
+    if packages.is_empty() {
+        return None;
+    }
+    let mut sorted: Vec<&str> = packages.iter().map(String::as_str).collect();
+    // npm sorts with `localeCompare(b, 'en')`. Byte order matches it for one
+    // spec, which is how every built-in agent launches.
+    sorted.sort_unstable();
+    let digest = Sha512::digest(sorted.join("\n").as_bytes());
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    Some(hex[..NPX_HASH_LEN].to_string())
+}
+
+/// `_npx/<hash>` entries under `npx_roots` that exist for this launch, when
+/// the diagnostic names a missing package executable.
+pub(super) fn candidates(
+    config: &AgentConfig,
+    diagnostic: &str,
+    npx_roots: &[PathBuf],
+) -> Vec<NpxCandidate> {
+    let Some(bin) = missing_bin_name(diagnostic) else {
+        return Vec::new();
+    };
+    let Some(hash) = npx_entry_hash(&npx_package_specs(&config.args)) else {
+        return Vec::new();
+    };
+    npx_roots
+        .iter()
+        .map(|root| root.join(&hash))
+        .filter(|entry| entry.is_dir())
+        .map(|entry_dir| NpxCandidate {
+            entry_dir,
+            reason: NpxCorruptionReason::MissingBin,
+            missing_bin: Some(bin.clone()),
+        })
+        .collect()
+}
+
+/// True when the entry's shim for `bin` is absent (or a dangling link), so
+/// the shell's "not found" really came from this cache entry.
+pub(super) fn is_bin_shim_missing(entry_dir: &Path, bin: &str) -> bool {
+    let bin_dir = entry_dir.join("node_modules").join(".bin");
+    let shim = if cfg!(target_os = "windows") {
+        bin_dir.join(format!("{bin}.cmd"))
+    } else {
+        bin_dir.join(bin)
+    };
+    matches!(std::fs::metadata(shim), Err(error) if error.kind() == ErrorKind::NotFound)
+}
+
+#[cfg(test)]
+#[path = "npx_missing_bin_tests.rs"]
+mod tests;

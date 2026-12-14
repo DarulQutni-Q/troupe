@@ -80,6 +80,7 @@ mod launch;
 pub use launch::{AgentLaunch, LaunchRecipe};
 mod import_steps;
 mod native_subagents;
+mod npx_missing_bin;
 mod npx_selfheal;
 mod project_binding;
 mod reopen;
@@ -1137,7 +1138,8 @@ impl AcpManager {
     ///
     /// When an `npx`-launched agent fails on the first attempt because its
     /// `_npx/<hash>` cache entry is damaged (missing `package.json` or broken
-    /// `node_modules`), [`npx_selfheal::heal_npx_cache`] validates and deletes
+    /// `node_modules`, or a `.bin` shim the shell reported missing),
+    /// [`npx_selfheal::heal_npx_cache`] validates and deletes
     /// that single entry and retries the spawn once.
     async fn spawn_with_sinks(
         &self,
