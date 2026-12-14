@@ -266,6 +266,35 @@ fn a_session_never_goes_to_another_origin() {
 }
 
 #[test]
+fn two_relay_hosts_on_one_connect_origin_keep_separate_sessions() {
+    const RELAY_A: &str = "https://connect.usetroupe.dev/v1/relay/host-a";
+    const RELAY_B: &str = "https://connect.usetroupe.dev/v1/relay/host-b";
+    let (device, spki) = enrolled_device();
+    let a = FakeHost::new(RELAY_A, &spki);
+    let b = FakeHost::new(RELAY_B, &spki);
+    // B's sessions are told apart from A's by their numbers: s101, s102, ...
+    b.issued.set(100);
+    let sessions = Sessions::default();
+    let config_a = config(RELAY_A, Some(device.clone()));
+    let config_b = config(RELAY_B, Some(device));
+    for _ in 0..2 {
+        assert_eq!(get_status(&sessions, &config_a, &a), Ok(json!({"branch": "dev"})));
+        assert_eq!(get_status(&sessions, &config_b, &b), Ok(json!({"branch": "dev"})));
+    }
+    assert_eq!(a.headers(), vec![bearer("s1"), bearer("s1")], "A only ever gets its own session");
+    assert_eq!(b.headers(), vec![bearer("s101"), bearer("s101")], "B only ever gets its own session");
+    assert_eq!(a.exchange_count(), 2, "one exchange for A");
+    assert_eq!(b.exchange_count(), 2, "one exchange for B");
+    assert_eq!(
+        *b.exchanges.borrow(),
+        vec![
+            format!("POST {RELAY_B}/api/auth/session/challenge"),
+            format!("POST {RELAY_B}/api/auth/session"),
+        ]
+    );
+}
+
+#[test]
 fn legacy_token_and_host_local_configs_keep_their_own_headers() {
     let (device, spki) = enrolled_device();
     let host = FakeHost::new(A, &spki);
