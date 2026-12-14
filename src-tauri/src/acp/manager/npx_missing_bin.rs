@@ -244,18 +244,25 @@ pub(super) fn candidates(
 /// agent's `npm_config_cache`, else Troupe's own, else the OS default
 /// (`$HOME/.npm`, or `%LocalAppData%\npm-cache` on Windows). An environment
 /// value outranks any `.npmrc`, as in npm. The default is used only when no
-/// project, user or global `.npmrc` sets `cache`; a `--cache` argument, such
-/// an `.npmrc`, or a root outside `npx_roots` declines.
+/// project, user or global `.npmrc` sets `cache`. A `--cache`,
+/// `--userconfig`, `--globalconfig` or `--prefix` argument, such an
+/// `.npmrc`, or a root outside `npx_roots` declines.
 pub(super) fn effective_npx_root(
     config: &AgentConfig,
     npx_roots: &[PathBuf],
     cwd: Option<&Path>,
 ) -> Option<PathBuf> {
-    if config
-        .args
-        .iter()
-        .any(|arg| arg == "--cache" || arg.starts_with("--cache="))
-    {
+    // These pick the cache, or the npmrc files that may set it, on the
+    // command line; this does not resolve them, so it infers nothing.
+    const CONFIG_OPTIONS: [&str; 4] = ["--cache", "--userconfig", "--globalconfig", "--prefix"];
+    if config.args.iter().any(|arg| {
+        CONFIG_OPTIONS.iter().any(|option| {
+            arg == option
+                || arg
+                    .strip_prefix(option)
+                    .is_some_and(|rest| rest.starts_with('='))
+        })
+    }) {
         return None;
     }
     let from_config = config

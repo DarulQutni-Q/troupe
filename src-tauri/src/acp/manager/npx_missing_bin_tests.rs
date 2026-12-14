@@ -361,6 +361,36 @@ fn a_project_npmrc_cache_setting_declines_the_default() {
     .expect("npmrc");
     assert_eq!(effective_npx_root(&config, &roots, Some(&nested)), None);
     assert!(default_entry.exists() && configured_entry.exists());
+
+    // Review case: config files or the cache chosen on the command line are
+    // not resolved here, so each of these declines too.
+    fs::remove_file(project.join(".npmrc")).expect("remove npmrc");
+    assert!(effective_npx_root(&config, &roots, Some(&nested)).is_some());
+    let other = tmp.path().join("other").to_string_lossy().into_owned();
+    for option in ["--cache", "--userconfig", "--globalconfig", "--prefix"] {
+        for args in [
+            vec![
+                option.to_string(),
+                other.clone(),
+                "-y".to_string(),
+                CODEX_SPEC.to_string(),
+            ],
+            vec![
+                format!("{option}={other}"),
+                "-y".to_string(),
+                CODEX_SPEC.to_string(),
+            ],
+        ] {
+            let mut launch = config.clone();
+            launch.args = args;
+            assert_eq!(
+                effective_npx_root(&launch, &roots, Some(&nested)),
+                None,
+                "{:?}",
+                launch.args
+            );
+        }
+    }
 }
 
 #[test]
