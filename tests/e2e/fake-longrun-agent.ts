@@ -892,10 +892,35 @@ function callTroupeMcp(
 const BG_SHELL_MARKER = /\[BG_SHELL:(\d+(?:\.\d+)?)\]/
 const BG_OPEN_MARKER = /\[BG_OPEN:(\d+(?:\.\d+)?)\]/
 const UNPROMPTED_MARKER = /\[UNPROMPTED:(\d+(?:\.\d+)?)\]/
-// The task may carry its own `[MARKER]` text, so it ends at the `]` that is
-// followed by a space or the end of the prompt (`[X]]` keeps the inner `]`).
-// The agent id stops at the first `:` — ids with a `:` cannot be spawned.
-const SPAWN_MARKER = /\[SPAWN:([^\s:\]]+):([\s\S]+?)\](?=\s|$)/
+// The agent id stops at the first `:`, so ids with a `:` cannot be spawned.
+const SPAWN_HEAD = /\[SPAWN:([^\s:\]]+):/
+
+interface SpawnMarker {
+  agentId: string
+  /** The child's prompt; it may carry markers of its own. */
+  task: string
+  /** The prompt without the SPAWN marker: the parent's own markers live here. */
+  parentText: string
+}
+
+/** `[SPAWN:<agentId>:<task>]`, ending at the `]` that balances its `[`. */
+function parseSpawn(text: string): SpawnMarker | null {
+  const head = SPAWN_HEAD.exec(text)
+  if (!head) return null
+  const taskStart = head.index + head[0].length
+  let depth = 1
+  for (let i = taskStart; i < text.length; i++) {
+    if (text[i] === '[') depth++
+    else if (text[i] === ']' && --depth === 0) {
+      return {
+        agentId: head[1],
+        task: text.slice(taskStart, i),
+        parentText: text.slice(0, head.index) + text.slice(i + 1)
+      }
+    }
+  }
+  return null
+}
 
 /** Whether the prompt carries any of the background-work/spawn markers. */
 function hasMarkerTurn(prompt: JsonValue | undefined): boolean {
@@ -904,7 +929,7 @@ function hasMarkerTurn(prompt: JsonValue | undefined): boolean {
     BG_SHELL_MARKER.test(text) ||
     BG_OPEN_MARKER.test(text) ||
     UNPROMPTED_MARKER.test(text) ||
-    SPAWN_MARKER.test(text)
+    parseSpawn(text) !== null
   )
 }
 
@@ -927,8 +952,10 @@ function runMarkerTurn(id: number | string, sessionId: string, text: string): vo
   const message = (value: string): void =>
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: value } })
 
+  const spawn = parseSpawn(text)
+  const ownText = spawn ? spawn.parentText : text
   const tag = randomUUID().slice(0, 6)
-  const shellSeconds = BG_SHELL_MARKER.exec(text)?.[1]
+  const shellSeconds = BG_SHELL_MARKER.exec(ownText)?.[1]
   const shellCallId = shellSeconds !== undefined ? `bg-shell-${tag}` : null
   if (shellCallId) {
     update({
@@ -956,7 +983,7 @@ function runMarkerTurn(id: number | string, sessionId: string, text: string): vo
     })
   }
 
-  const openSeconds = BG_OPEN_MARKER.exec(text)?.[1]
+  const openSeconds = BG_OPEN_MARKER.exec(ownText)?.[1]
   const openCallId = openSeconds !== undefined ? `bg-open-${tag}` : null
   if (openCallId) {
     update({
@@ -972,8 +999,7 @@ function runMarkerTurn(id: number | string, sessionId: string, text: string): vo
     })
   }
 
-  const unpromptedSeconds = UNPROMPTED_MARKER.exec(text)?.[1]
-  const spawn = SPAWN_MARKER.exec(text)
+  const unpromptedSeconds = UNPROMPTED_MARKER.exec(ownText)?.[1]
 
   const endTurn = (): void => {
     if (inFlightBySession.get(sessionId)?.id !== id) return
@@ -1016,7 +1042,7 @@ function runMarkerTurn(id: number | string, sessionId: string, text: string): vo
   }
 
   if (spawn) {
-    const [, agentId, task] = spawn
+    const { agentId, task } = spawn
     const server = troupeMcpBySession.get(sessionId)
     if (!server) {
       message('SPAWN_ERROR={"code":"no_mcp_server","message":"no troupe stdio MCP server"}')
