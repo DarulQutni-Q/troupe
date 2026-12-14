@@ -81,7 +81,10 @@ fn sh_not_found_after_shell(rest: &str) -> Option<&str> {
 
 /// `1` (dash) or `line 1` (bash).
 fn is_line_number(text: &str) -> bool {
-    let digits = text.strip_prefix("line ").unwrap_or(text);
+    let digits = match text.strip_prefix("line") {
+        Some(rest) if rest.starts_with(char::is_whitespace) => rest.trim_start(),
+        _ => text,
+    };
     !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
@@ -206,12 +209,11 @@ pub(super) fn npx_entry_hash(packages: &[String]) -> Option<String> {
     Some(hex[..NPX_HASH_LEN].to_string())
 }
 
-/// This launch's `_npx/<hash>` location under each of `npx_roots`, when the
-/// diagnostic names a missing package executable. Roots where the entry
-/// exists come first, so the repair gate is taken on the entry that is
-/// there; a location whose entry another spawn just removed still counts,
-/// so that spawn's repair is found and retried. Bin ownership and the
-/// missing shim are checked under the gate, just before removal.
+/// This launch's `_npx/<hash>` location in the cache npm uses for it, when
+/// the diagnostic names a missing package executable. The location counts
+/// whether or not the entry exists, so a spawn that fails while another
+/// spawn's repair is under way finds that repair and retries. Bin ownership
+/// and the missing shim are checked under the gate, just before removal.
 pub(super) fn candidates(
     config: &AgentConfig,
     diagnostic: &str,
@@ -224,16 +226,72 @@ pub(super) fn candidates(
     let Some(hash) = npx_entry_hash(&packages) else {
         return Vec::new();
     };
-    let mut entries: Vec<PathBuf> = npx_roots.iter().map(|root| root.join(&hash)).collect();
-    entries.sort_by_key(|entry| !entry.is_dir());
-    entries
-        .into_iter()
-        .map(|entry_dir| NpxCandidate {
-            entry_dir,
-            reason: NpxCorruptionReason::MissingBin,
-            missing_bin: Some(bin.clone()),
+    let Some(root) = effective_npx_root(config, npx_roots) else {
+        return Vec::new();
+    };
+    vec![NpxCandidate {
+        entry_dir: root.join(hash),
+        reason: NpxCorruptionReason::MissingBin,
+        missing_bin: Some(bin),
+    }]
+}
+
+/// The one `_npx` directory npm uses for this launch, so a pathless repair
+/// never picks an entry by existence in a cache npm is not reading: the
+/// agent's `npm_config_cache`, else Troupe's own, else the OS default
+/// (`$HOME/.npm`, or `%LocalAppData%\npm-cache` on Windows). A `--cache`
+/// argument or a root outside `npx_roots` declines. A `cache=` line in an
+/// `.npmrc` is not read; then the entry this finds is absent or healthy and
+/// nothing is removed.
+fn effective_npx_root(config: &AgentConfig, npx_roots: &[PathBuf]) -> Option<PathBuf> {
+    if config
+        .args
+        .iter()
+        .any(|arg| arg == "--cache" || arg.starts_with("--cache="))
+    {
+        return None;
+    }
+    let from_config = config
+        .env
+        .iter()
+        .find(|(key, value)| {
+            key.eq_ignore_ascii_case("npm_config_cache") && !value.trim().is_empty()
         })
-        .collect()
+        .map(|(_, value)| PathBuf::from(value.trim()));
+    let from_process = || {
+        ["npm_config_cache", "NPM_CONFIG_CACHE"]
+            .iter()
+            .find_map(|var| std::env::var_os(var).filter(|value| !value.is_empty()))
+            .map(PathBuf::from)
+    };
+    let cache = from_config
+        .or_else(from_process)
+        .or_else(|| default_npm_cache(config))?;
+    let root = std::fs::canonicalize(cache.join("_npx")).ok()?;
+    npx_roots.contains(&root).then_some(root)
+}
+
+fn default_npm_cache(config: &AgentConfig) -> Option<PathBuf> {
+    let var = if cfg!(target_os = "windows") {
+        "LOCALAPPDATA"
+    } else {
+        "HOME"
+    };
+    let base = config
+        .env
+        .iter()
+        .find(|(key, value)| key.eq_ignore_ascii_case(var) && !value.trim().is_empty())
+        .map(|(_, value)| PathBuf::from(value.trim()))
+        .or_else(|| {
+            std::env::var_os(var)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })?;
+    Some(if cfg!(target_os = "windows") {
+        base.join("npm-cache")
+    } else {
+        base.join(".npm")
+    })
 }
 
 /// True when `bin` is one the launched package installs, so its missing

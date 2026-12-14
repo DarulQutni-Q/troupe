@@ -84,6 +84,22 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// Every check a candidate must pass before removal: the location and
+/// on-disk rules, and for a missing bin, that the launch's package owns it.
+fn validate_removal(
+    candidate: &NpxCandidate,
+    allowed_roots: &[PathBuf],
+    packages: &[String],
+) -> Result<PathBuf, &'static str> {
+    let target = validate_candidate(candidate, allowed_roots)?;
+    match candidate.missing_bin.as_deref() {
+        Some(bin) if !npx_missing_bin::launch_owns_bin(&target, packages, bin) => {
+            Err("the missing bin is not one this launch's package declares")
+        }
+        _ => Ok(target),
+    }
+}
+
 /// Remove an entry after recording its repair marker, restoring the previous
 /// marker if the removal fails.
 fn remove_with_marker(canonical_entry: &Path) -> std::io::Result<()> {
@@ -145,8 +161,10 @@ pub(super) fn is_npx_command(command: &str) -> bool {
         || base.eq_ignore_ascii_case("npx.exe")
 }
 
-/// Find the first candidate's canonical `<allowed_root>/_npx/<hash>` gate key
-/// without requiring the entry to currently exist on disk.
+/// The canonical `<allowed_root>/_npx/<hash>` gate key to heal under: the
+/// first candidate that would be removed now, so a healthy first entry never
+/// hides a damaged later one; else the first valid location, which need not
+/// exist on disk, so a spawn racing another's repair still takes its gate.
 pub(super) fn find_valid_candidate_path(config: &AgentConfig, diagnostic: &str) -> Option<PathBuf> {
     if !is_npx_command(&config.command) || !has_any_signal(diagnostic) {
         return None;
@@ -156,8 +174,14 @@ pub(super) fn find_valid_candidate_path(config: &AgentConfig, diagnostic: &str) 
         return None;
     }
     let candidates = all_candidates(config, diagnostic, &allowed_roots);
-    candidates.iter().find_map(|candidate| {
-        validate_candidate_location(&candidate.entry_dir, &allowed_roots).ok()
+    let packages = npx_missing_bin::npx_package_specs(&config.args);
+    let removable = candidates
+        .iter()
+        .find_map(|candidate| validate_removal(candidate, &allowed_roots, &packages).ok());
+    removable.or_else(|| {
+        candidates.iter().find_map(|candidate| {
+            validate_candidate_location(&candidate.entry_dir, &allowed_roots).ok()
+        })
     })
 }
 
@@ -221,15 +245,7 @@ pub(super) fn heal_npx_cache_for_attempt(
                 continue;
             }
         }
-        let validated = validate_candidate(&candidate, &allowed_roots).and_then(|target| {
-            match candidate.missing_bin.as_deref() {
-                Some(bin) if !npx_missing_bin::launch_owns_bin(&target, &packages, bin) => {
-                    Err("the missing bin is not one this launch's package declares")
-                }
-                _ => Ok(target),
-            }
-        });
-        match validated {
+        match validate_removal(&candidate, &allowed_roots, &packages) {
             // The marker goes in before the entry leaves the disk: a spawn
             // that probes once the entry is gone (possibly under another
             // root's gate) then always finds this repair and retries.

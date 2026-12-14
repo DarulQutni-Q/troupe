@@ -201,7 +201,12 @@ fn sh_not_found_at(message: &str, at: usize, shell: &str) -> Option<String> {
     if rest.len() == after_shell.len() {
         return None;
     }
-    let numbered = rest.strip_prefix("line ").unwrap_or(rest);
+    let numbered = match rest.strip_prefix("line") {
+        Some(after) if after.starts_with(char::is_whitespace) => {
+            after.trim_start_matches(char::is_whitespace)
+        }
+        _ => rest,
+    };
     let digits = numbered.chars().take_while(char::is_ascii_digit).count();
     if digits > 0 && numbered[digits..].starts_with(':') {
         let after = &numbered[digits + 1..];

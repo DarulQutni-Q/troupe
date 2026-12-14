@@ -73,6 +73,11 @@ fn reads_the_missing_bin_from_every_shell_npx_uses() {
         missing_bin_name("sh: line 1: codex-acp: command not found").as_deref(),
         Some("codex-acp")
     );
+    // A tab after `line`, as the TS regex (`line\s+`) accepts.
+    assert_eq!(
+        missing_bin_name("sh: line\t1: codex-acp: command not found").as_deref(),
+        Some("codex-acp")
+    );
     // bash 3.2 as /bin/sh (macOS).
     assert_eq!(
         missing_bin_name("sh: codex-acp: command not found").as_deref(),
@@ -313,38 +318,44 @@ fn reads_package_names_and_declared_bins() {
     assert!(declared_bins("not json", "x").is_empty());
 }
 
-/// Two allowed cache roots hold the same launch's entry: only the one whose
-/// gate the caller holds is checked or removed.
+/// Review case: npm reads one cache. A damaged entry for the same launch in
+/// a cache npm is not using is never a target; `--cache` declines.
 #[cfg(unix)]
 #[test]
-fn heals_only_the_entry_whose_gate_is_held() {
-    use crate::acp::manager::npx_selfheal::{heal_npx_cache_for_attempt, NpxHealDisposition};
-    use std::time::Instant;
-
+fn repairs_only_in_the_cache_npm_uses_for_the_launch() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let cache_a = tmp.path().join("cache-a");
     let home = tmp.path().join("home");
-    let cache_b = home.join(".npm");
     let healthy = codex_entry(&cache_a, true);
-    let damaged = codex_entry(&cache_b, false);
+    let elsewhere = codex_entry(&home.join(".npm"), false);
     let mut config = codex_config(&cache_a);
     config
         .env
         .insert("HOME".to_string(), home.to_string_lossy().into_owned());
 
-    let held_a = fs::canonicalize(&healthy).expect("canonical a");
-    assert_eq!(
-        heal_npx_cache_for_attempt(&config, WINDOWS_REPORT, Instant::now(), Some(&held_a)),
-        None,
-        "holding A's gate never deletes B"
-    );
-    assert!(healthy.exists() && damaged.exists());
+    // npm_config_cache=A: A's healthy entry is kept, and $HOME/.npm is not npm's cache.
+    assert_eq!(heal_npx_cache(&config, WINDOWS_REPORT), None);
+    assert!(healthy.exists() && elsewhere.exists());
 
-    let held_b = fs::canonicalize(&damaged).expect("canonical b");
-    let outcome =
-        heal_npx_cache_for_attempt(&config, WINDOWS_REPORT, Instant::now(), Some(&held_b));
-    assert!(matches!(outcome, Some(NpxHealDisposition::Removed(_))));
-    assert!(healthy.exists() && !damaged.exists());
+    // With no npm_config_cache, $HOME/.npm is npm's cache and is repaired.
+    config.env.remove("npm_config_cache");
+    let saved = ["npm_config_cache", "NPM_CONFIG_CACHE"].map(|var| (var, std::env::var_os(var)));
+    if saved.iter().all(|(_, value)| value.is_none()) {
+        assert!(heal_npx_cache(&config, WINDOWS_REPORT).is_some());
+        assert!(!elsewhere.exists());
+    }
+
+    // An explicit `--cache` makes the cache unknown here: nothing is inferred.
+    let entry = codex_entry(&cache_a, false);
+    let mut explicit = codex_config(&cache_a);
+    explicit.args = vec![
+        "--cache".to_string(),
+        tmp.path().join("cache-b").to_string_lossy().into_owned(),
+        "-y".to_string(),
+        CODEX_SPEC.to_string(),
+    ];
+    assert_eq!(heal_npx_cache(&explicit, WINDOWS_REPORT), None);
+    assert!(entry.exists());
 }
 
 /// A spawn that failed before another spawn removed the entry still finds
@@ -371,53 +382,9 @@ fn a_concurrent_failure_sees_the_repair_after_the_entry_is_gone() {
     );
 }
 
-/// Review case: two cache roots, the entry only in the second. Spawn A takes
-/// the gate the production probe picks and removes the entry; spawn B,
-/// started before that removal, probes again once both locations are empty,
-/// may get the first root's gate, and must still see A's repair.
-#[cfg(unix)]
-#[test]
-fn a_concurrent_failure_sees_a_repair_under_another_roots_gate() {
-    use crate::acp::manager::npx_selfheal::{
-        find_valid_candidate_path, heal_npx_cache_for_attempt, NpxHealDisposition,
-    };
-    use std::time::Instant;
-
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let cache_a = tmp.path().join("cache-a");
-    let home = tmp.path().join("home");
-    let damaged = codex_entry(&home.join(".npm"), false);
-    // Root A exists but holds no entry for this launch.
-    fs::create_dir_all(cache_a.join("_npx")).expect("root a");
-    let mut config = codex_config(&cache_a);
-    config
-        .env
-        .insert("HOME".to_string(), home.to_string_lossy().into_owned());
-    let spawn_b_started = Instant::now();
-
-    let gate_a = find_valid_candidate_path(&config, WINDOWS_REPORT).expect("gate for A");
-    assert_eq!(
-        gate_a,
-        fs::canonicalize(&damaged).expect("canonical"),
-        "A gates the entry that exists"
-    );
-    let first = heal_npx_cache_for_attempt(&config, WINDOWS_REPORT, Instant::now(), Some(&gate_a));
-    assert!(matches!(first, Some(NpxHealDisposition::Removed(_))));
-
-    let gate_b = find_valid_candidate_path(&config, WINDOWS_REPORT).expect("gate for B");
-    let second =
-        heal_npx_cache_for_attempt(&config, WINDOWS_REPORT, spawn_b_started, Some(&gate_b));
-    assert!(
-        matches!(second, Some(NpxHealDisposition::AlreadyRepaired(_))),
-        "B (gate {}) must see A's repair: {second:?}",
-        gate_b.display()
-    );
-}
-
-/// Review case: spawn A removes the only entry (second root) and spawn B
-/// probes in the instant right after the removal, before A returns. B gets
-/// the first root's gate and must still see A's repair.
-#[cfg(unix)]
+/// Review case: spawn A removes the entry and spawn B probes in the instant
+/// right after the removal, before A returns. B takes its gate through the
+/// production probe and must see A's repair.
 #[test]
 fn a_failure_right_after_another_spawns_removal_sees_that_repair() {
     use crate::acp::manager::npx_selfheal::{
@@ -429,14 +396,9 @@ fn a_failure_right_after_another_spawns_removal_sees_that_repair() {
     use std::time::Instant;
 
     let tmp = tempfile::tempdir().expect("tempdir");
-    let cache_a = tmp.path().join("cache-a");
-    let home = tmp.path().join("home");
-    let damaged = codex_entry(&home.join(".npm"), false);
-    fs::create_dir_all(cache_a.join("_npx")).expect("root a");
-    let mut config = codex_config(&cache_a);
-    config
-        .env
-        .insert("HOME".to_string(), home.to_string_lossy().into_owned());
+    let cache_dir = tmp.path().join("npm-cache");
+    let damaged = codex_entry(&cache_dir, false);
+    let config = codex_config(&cache_dir);
     let spawn_b_started = Instant::now();
 
     let seen_by_b: Rc<RefCell<Option<Option<NpxHealDisposition>>>> = Rc::default();
@@ -468,6 +430,40 @@ fn a_failure_right_after_another_spawns_removal_sees_that_repair() {
         matches!(seen, Some(NpxHealDisposition::AlreadyRepaired(_))),
         "B must see A's in-progress repair: {seen:?}"
     );
+}
+
+/// Review case: an ENOENT names two entries and only the second lost its
+/// `package.json`. The probe gates the damaged one, so the heal under that
+/// gate removes it instead of stopping at the healthy first entry.
+#[test]
+fn a_healthy_first_path_candidate_does_not_hide_a_damaged_second() {
+    use crate::acp::manager::npx_selfheal::{
+        find_valid_candidate_path, heal_npx_cache_for_attempt, NpxHealDisposition,
+    };
+    use std::time::Instant;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cache_dir = tmp.path().join("npm-cache");
+    let healthy = cache_dir.join("_npx").join("aaaaaaaaaaaaaaaa");
+    let damaged = cache_dir.join("_npx").join("bbbbbbbbbbbbbbbb");
+    fs::create_dir_all(&healthy).expect("healthy");
+    fs::write(healthy.join("package.json"), "{}").expect("package.json");
+    fs::create_dir_all(&damaged).expect("damaged");
+    let config = codex_config(&cache_dir);
+    let diagnostic = format!(
+        "npm error code ENOENT\nnpm error path {}\nnpm error path {}",
+        healthy.join("package.json").display(),
+        damaged.join("package.json").display()
+    );
+
+    let gate = find_valid_candidate_path(&config, &diagnostic).expect("gate");
+    assert_eq!(gate, fs::canonicalize(&damaged).expect("canonical"));
+    let outcome = heal_npx_cache_for_attempt(&config, &diagnostic, Instant::now(), Some(&gate));
+    assert!(
+        matches!(outcome, Some(NpxHealDisposition::Removed(_))),
+        "{outcome:?}"
+    );
+    assert!(healthy.exists() && !damaged.exists());
 }
 
 #[cfg(unix)]
