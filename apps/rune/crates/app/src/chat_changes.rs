@@ -186,7 +186,7 @@ impl State {
 
     /// The segment's blue dot: changed files not looked at yet.
     pub(crate) fn chat_changes_new(&self, session: &str, changes: &ChatChangedFiles) -> bool {
-        !changes.files.is_empty() && self.session.chat.changes.seen.get(session) != Some(changed_files::fingerprint(&changes.files).as_str())
+        !changes.files.is_empty() && !self.session.chat.changes.seen.is_seen(session, &changed_files::fingerprint(&changes.files))
     }
 
     fn mark_changes_seen(&mut self, session: &str) {

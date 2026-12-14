@@ -360,6 +360,7 @@ impl State {
         self.session.composer.agents_asked = false;
         self.session.sync.auth_methods_reading = false;
         self.session.sync.auth_methods_gave_up = false;
+        self.changes_seen_reconnected();
         self.selector_reconnected();
         self.codex_auth_reconnected();
         // Agent-level facts (spawn, disconnect, browser and sign-in prompts)
@@ -1167,8 +1168,11 @@ impl State {
                 }
             },
             Pending::Write(key) => {
-                if let Err(e) = result {
+                if let Err(e) = &result {
                     log::warn!("[app] writing {key} failed: {}: {}", e.code, e.message);
+                }
+                if key == crate::chat_changes_seen::SEEN_KEY {
+                    self.changes_seen_written(result.as_ref().err().map(|e| e.code.as_str()));
                 }
             }
             Pending::WritePrefs { signature, drops, generation } => {
