@@ -42,6 +42,15 @@ impl State {
         self.first_run_send(Ask::Projects { submitted: false }, HttpRequest::get("/projects"));
     }
 
+    /// Access is back: the boot `/health` refused writes while it was off, so ask again and
+    /// let write admission (and the link and device trust it reconciles) follow the policy now,
+    /// whether the app connects at once or the token screen comes first. Recovering, the answer
+    /// does not route the app to the setup wizard.
+    fn policy_off_refresh_admission(&mut self) {
+        self.first_run.recovering = true;
+        self.request_health();
+    }
+
     /// The re-probe's reply (`retryWebAuthGate`): in again, back to a token or a device
     /// refusal, still off, or no answer.
     pub(crate) fn policy_off_replied(&mut self, result: Result<Value, HttpError>) {
@@ -67,16 +76,18 @@ impl State {
             Retry::Ok | Retry::Device => {
                 // The handshake names a device refusal itself (waiting, not approved).
                 self.first_run.auth = AuthGate::Ok;
+                self.first_run.policy_token_held = false;
                 self.first_run_connect();
-                // The boot `/health` refused writes while access was off: ask again so write
-                // admission (and the link and device trust it reconciles) follows the policy
-                // now. Recovering, the answer does not route the app to the setup wizard.
-                self.first_run.recovering = true;
-                self.request_health();
+                self.policy_off_refresh_admission();
             }
             Retry::Unauthorized => {
                 self.first_run.auth = AuthGate::Unauthorized;
+                // The token the user entered behind the gate was checked and refused.
+                if std::mem::take(&mut self.first_run.policy_token_held) {
+                    self.first_run.token_error = Some(model::setup::Submit::Invalid);
+                }
                 self.first_run_token_gate_fleet();
+                self.policy_off_refresh_admission();
             }
             Retry::PolicyOff | Retry::Error => {}
         }

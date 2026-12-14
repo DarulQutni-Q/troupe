@@ -134,6 +134,9 @@ pub struct FirstRun {
     /// Startup timed out and opened the shell, or a policy-off gate lifted; later health replies
     /// are recovery probes that update write admission without routing the app.
     pub(crate) recovering: bool,
+    /// The policy-off gate came up over a submitted token check: the retry checks that token,
+    /// so its UNAUTHORIZED is the entered token being wrong.
+    pub(crate) policy_token_held: bool,
     waker: Option<Waker>,
     inbox: Inbox,
     /// Every request sent, for the tests.
@@ -180,6 +183,7 @@ impl State {
         f.probes = 0;
         f.retry_at = None;
         f.recovering = false;
+        f.policy_token_held = false;
         self.first_run_send(Ask::Health, HttpRequest::get("/health"));
     }
 
@@ -429,6 +433,7 @@ impl State {
                     // wrong token then comes back to the token screen as UNAUTHORIZED.
                     if let (Some(config), Some(token)) = (f.config.as_mut(), f.pending_token.take()) {
                         config.token = Some(token);
+                        f.policy_token_held = true;
                     }
                     self.policy_off_flag("the token check");
                 }

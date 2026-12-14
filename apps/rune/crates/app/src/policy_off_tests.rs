@@ -183,4 +183,25 @@ fn a_token_refused_by_policy_is_kept_for_the_retry() {
     s.first_run_replied(Ask::Projects { submitted: true }, off());
     let token = s.first_run.config.as_ref().and_then(|c| c.token.clone());
     assert_eq!(token.as_deref(), Some("entered"), "Try again probes with the token the user entered");
+    // Access returns but the entered token is wrong: the token screen says so.
+    s.policy_off_retry();
+    let unauthorized = Err(HttpError::Refused { status: 401, code: "UNAUTHORIZED".into(), message: "no".into() });
+    s.first_run_replied(Ask::Projects { submitted: false }, unauthorized);
+    assert_eq!(s.first_run.auth, AuthGate::Unauthorized);
+    assert_eq!(s.first_run.token_error, Some(model::setup::Submit::Invalid));
+}
+
+#[test]
+fn a_retry_that_lands_on_the_token_screen_reads_write_admission_again_without_an_error() {
+    let mut s = gated();
+    s.policy_off_retry();
+    let healths = |s: &State| s.first_run.sent.iter().filter(|(ask, _)| *ask == Ask::Health).count();
+    let before = healths(&s);
+    let unauthorized = Err(HttpError::Refused { status: 401, code: "UNAUTHORIZED".into(), message: "no".into() });
+    s.first_run_replied(Ask::Projects { submitted: false }, unauthorized);
+    assert_eq!(s.first_run.token_error, None, "no token was entered, so none was rejected");
+    assert_eq!(healths(&s), before + 1, "/health is asked again");
+    s.first_run_replied(Ask::Health, Ok(json!({ "status": "ok", "allowRemoteWrites": true, "setupRequired": true })));
+    assert!(s.writes_admitted());
+    assert_ne!(s.first_run.gate, Gate::Setup);
 }
