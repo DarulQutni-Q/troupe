@@ -414,7 +414,7 @@ export const automationRunScenarios: Scenario[] = [
       q('agentToolsLabel', []),
       q('agentToolsLabel', ['read', 'execute', 'other']),
       ...[120_000, 900_000, 900_001, 21_600_000].map((ms) => q('agentTimeoutLabel', ms)),
-      ...['host_stopped', 'stranded', 'cancelled', 'fetch: http 500'].map((reason) =>
+      ...['host_stopped', 'stranded', 'cancelled', 'fetch: http 500', '__proto__'].map((reason) =>
         q('stopReasonText', reason)
       )
     ]

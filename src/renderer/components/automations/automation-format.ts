@@ -206,14 +206,14 @@ export function agentTimeoutLabel(timeoutMs: number): string {
 }
 
 /** Host stop reasons that are codes rather than messages, in words. */
-const STOP_REASON_TEXT: Record<string, string> = {
-  host_stopped: 'Troupe stopped during this run',
-  stranded: 'Troupe quit unexpectedly during this run'
-}
+const STOP_REASON_TEXT = new Map([
+  ['host_stopped', 'Troupe stopped during this run'],
+  ['stranded', 'Troupe quit unexpectedly during this run']
+])
 
 /** A run's stop reason or a step's error as the run view shows it. */
 export function stopReasonText(reason: string): string {
-  return STOP_REASON_TEXT[reason] ?? reason
+  return STOP_REASON_TEXT.get(reason) ?? reason
 }
 
 /** What started a run; a run keeps no copy of the trigger's settings, only this and when it was due. */
