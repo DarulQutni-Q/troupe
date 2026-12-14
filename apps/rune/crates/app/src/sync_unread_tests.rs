@@ -293,3 +293,37 @@ fn a_failed_read_before_the_first_edit_after_a_host_switch_refreshes_the_snapsho
     assert_eq!(data["terminalFontSize"], json!(18), "host B keeps its font size");
     assert_eq!(data["editorAutoSave"], json!(true));
 }
+
+#[test]
+fn a_reset_all_before_the_read_lands_replaces_the_hosts_values_but_keeps_its_kept_fields() {
+    let mut s = unread_settings();
+    s.reset_all_settings_for_test();
+    let call = *reads(&s, SETTINGS).last().expect("read again");
+    let mut host = model::settings::defaults();
+    host.insert("terminalFontSize".into(), json!(22));
+    host.insert("onboardingCompletedAt".into(), json!("2026-11-01T09:00:00Z"));
+    answer(&mut s, call, 7, Value::Object(host));
+    let (_, data) = writes(&s, SETTINGS).last().cloned().expect("the reset goes out");
+    assert_eq!(data["terminalFontSize"], model::settings::defaults()["terminalFontSize"], "not the host's 22");
+    assert_eq!(data["onboardingCompletedAt"], json!("2026-11-01T09:00:00Z"), "a Reset keeps what the host had for its kept fields");
+}
+
+#[test]
+fn a_reset_of_all_shortcuts_before_the_read_lands_drops_the_hosts_bindings() {
+    let mut s = connected();
+    fail(&mut s, 5, "internal");
+    s.reset_all_shortcuts();
+    let call = *reads(&s, SHORTCUTS).last().expect("read again");
+    answer(&mut s, call, 2, json!({ "zoomIn": { "customKey": "f8" } }));
+    let sent = writes(&s, SHORTCUTS);
+    let (_, data) = sent.last().expect("the reset goes out");
+    assert_ne!(data["zoomIn"]["customKey"], json!("f8"), "the host's binding does not come back");
+}
+
+#[test]
+fn a_reset_of_a_read_key_is_not_held() {
+    let mut s = connected();
+    answer(&mut s, 4, 3, hosts_record());
+    s.unread_note_reset(Shared::AppSettings);
+    assert!(s.session.sync.unread_resetting.is_empty());
+}

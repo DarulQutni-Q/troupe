@@ -253,6 +253,8 @@ pub struct Sync {
     /// What each key's screen showed when the reads were reset, the view a first held write's
     /// changes count against (`sync_unread`).
     pub(crate) unread_screens: HashMap<Shared, Value>,
+    /// Keys whose next held write is a Reset all (`sync_unread`).
+    pub(crate) unread_resetting: HashSet<Shared>,
     /// `AcpAuthMethods` has a read on the wire.
     auth_methods_reading: bool,
     /// A read of `AcpAuthMethods` failed for a reason other than a dropped socket.

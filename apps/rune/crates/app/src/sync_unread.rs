@@ -32,13 +32,16 @@ pub(crate) struct Unread {
     set: Map<String, Value>,
     /// Each field the user removed.
     removed: BTreeSet<String>,
+    /// A Reset all the user made: the record it wrote, and the fields it keeps from the host's
+    /// record. The merge starts from it, so the host's values do not come back.
+    reset: Option<(Value, &'static [&'static str])>,
 }
 
 impl Unread {
     /// `shown` is what the screen showed before the first held write: the defaults at boot, or
     /// the previous computer's values kept on screen through an in-place host switch.
     pub(crate) fn new(baseline: Value, shown: Value) -> Self {
-        Unread { shown, baseline, set: Map::new(), removed: BTreeSet::new() }
+        Unread { shown, baseline, set: Map::new(), removed: BTreeSet::new(), reset: None }
     }
 
     /// Records the fields `data` changes against what the screen showed, then takes it as shown.
@@ -55,6 +58,15 @@ impl Unread {
                 self.removed.insert(field.clone());
             }
         }
+        self.shown = data.clone();
+    }
+
+    /// A Reset all: the merge starts from `data`, apart from the `keep` fields, which stay the
+    /// host's; earlier changes are replaced by it.
+    pub(crate) fn reset(&mut self, data: &Value, keep: &'static [&'static str]) {
+        self.set.clear();
+        self.removed.clear();
+        self.reset = Some((data.clone(), keep));
         self.shown = data.clone();
     }
 
@@ -99,7 +111,13 @@ impl State {
         let first = !self.session.sync.unread.contains_key(&shared);
         let key = shared.host_key();
         let shown = self.session.sync.unread_screens.remove(&shared).unwrap_or_else(|| baseline.clone());
-        self.session.sync.unread.entry(shared).or_insert_with(|| Unread::new(baseline, shown)).record(&data);
+        let resetting = self.session.sync.unread_resetting.remove(&shared);
+        let held = self.session.sync.unread.entry(shared).or_insert_with(|| Unread::new(baseline, shown));
+        if resetting {
+            held.reset(&data, reset_keeps(shared));
+        } else {
+            held.record(&data);
+        }
         let coming = self.shared_read_in_flight(shared);
         log::warn!("[app] holding the write to {key}: it was never read (read in flight: {coming})");
         if !coming {
@@ -168,6 +186,14 @@ impl State {
         self.request_shared_read(shared);
     }
 
+    /// A Reset all is about to write `shared`: while the key is unread, the held write carries
+    /// the reset, so the host's values do not come back when the read lands.
+    pub(crate) fn unread_note_reset(&mut self, shared: Shared) {
+        if !self.shared_read(shared) {
+            self.session.sync.unread_resetting.insert(shared);
+        }
+    }
+
     /// The link is live again: a held key whose read was dropped with the old link is read again.
     pub(crate) fn unread_reconnected(&mut self) {
         let held: Vec<Shared> = self.session.sync.unread.keys().copied().collect();
@@ -194,12 +220,35 @@ impl State {
 
 /// The stored record (`fresh`, or the unread baseline when the key is absent) with every field
 /// the user set replaced by its held value, and every field the user removed dropped.
+/// The fields a key's Reset all keeps.
+fn reset_keeps(shared: Shared) -> &'static [&'static str] {
+    match shared {
+        Shared::AppSettings => &model::settings::RESET_KEEPS,
+        _ => &[],
+    }
+}
+
 pub(crate) fn merge_held(fresh: Option<&Value>, held: &Unread) -> Value {
+    if let Some((Value::Object(reset), keep)) = &held.reset {
+        let mut out = reset.clone();
+        let fresh = fresh.and_then(Value::as_object);
+        for field in keep.iter() {
+            if let Some(value) = fresh.and_then(|f| f.get(*field)) {
+                out.insert((*field).to_owned(), value.clone());
+            }
+        }
+        return apply_changes(out, held);
+    }
     // A missing or non-object record (the loader reads it as empty) starts from the baseline.
-    let mut out: Map<String, Value> = match (fresh, &held.baseline) {
+    let out: Map<String, Value> = match (fresh, &held.baseline) {
         (Some(Value::Object(map)), _) | (_, Value::Object(map)) => map.clone(),
         _ => return held.shown.clone(),
     };
+    apply_changes(out, held)
+}
+
+/// `out` with the user's set fields laid over it and removed fields dropped.
+fn apply_changes(mut out: Map<String, Value>, held: &Unread) -> Value {
     for (field, value) in &held.set {
         out.insert(field.clone(), value.clone());
     }
