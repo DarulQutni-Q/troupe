@@ -16,12 +16,12 @@ fn ready() -> State {
     s.apply(read_reply(9, Value::Null));
     s.agents_loaded(Some(json!([{ "id": "cfg-a", "name": "A", "command": "a" }])));
     s.last_agent_loaded(Some(json!({ "agentId": "cfg-a", "mode": "acp" })));
-    s.chat.acp.mcp_servers_loaded = true;
+    s.session.chat.acp.mcp_servers_loaded = true;
     s
 }
 
 fn calls(s: &State, kind: WsRequestType) -> Vec<Value> {
-    s.sync
+    s.session.sync
         .sent
         .iter()
         .filter_map(|c| match c {
@@ -32,7 +32,7 @@ fn calls(s: &State, kind: WsRequestType) -> Vec<Value> {
 }
 
 fn chat_tabs(s: &State) -> Vec<String> {
-    model::workspace::leaves(s.workspace.root())
+    model::workspace::leaves(s.session.workspace.root())
         .iter()
         .flat_map(|leaf| leaf.tabs.iter())
         .filter_map(|tab| match tab {
@@ -64,7 +64,7 @@ fn failed_launch(s: &mut State, project: &str, error: WsError) {
 }
 
 fn failed_id(s: &State) -> String {
-    s.chat.acp.sessions.keys().find(|id| s.chat.acp.is_failed_launch(id)).cloned().expect("a failed launch")
+    s.session.chat.acp.sessions.keys().find(|id| s.session.chat.acp.is_failed_launch(id)).cloned().expect("a failed launch")
 }
 
 #[test]
@@ -73,16 +73,16 @@ fn a_failed_spawn_keeps_the_chat_with_its_prompt_and_no_rollback_toast() {
     failed_launch(&mut s, "p-a", refused("ACP_AUTH_REQUIRED: sign in first", "agent_auth_required"));
     let id = failed_id(&s);
     assert_eq!(chat_tabs(&s), [id.clone()], "the failed chat opens in a tab");
-    let session = &s.chat.acp.sessions[&id];
+    let session = &s.session.chat.acp.sessions[&id];
     assert_eq!(session.last_error.clone().flatten().as_deref(), Some("Authentication required: ACP_AUTH_REQUIRED: sign in first"));
-    let shown: Vec<_> = s.chat.acp.messages[&id].iter().flat_map(|m| m.blocks.iter()).filter_map(|b| b["text"].as_str()).collect();
+    let shown: Vec<_> = s.session.chat.acp.messages[&id].iter().flat_map(|m| m.blocks.iter()).filter_map(|b| b["text"].as_str()).collect();
     assert_eq!(shown, ["go"], "the prompt the user sent stays in the transcript");
     assert_eq!(s.draft(&Host::Launcher("p-a".into())).map(|d| d.edit.text.as_str()).unwrap_or(""), "", "the draft went into the chat");
-    assert!(s.composer.launching.is_none());
+    assert!(s.session.composer.launching.is_none());
     assert!(!toast_titles(&s).iter().any(|t| t == "Could not start the chat"), "the banner is the surface, not a toast");
     assert!(s.can_retry_failed_launch(&id), "the banner offers Retry");
     assert!(!s.can_retry_stopped(&id), "it is not a crashed chat's Resume");
-    assert!(s.chat.loaded.contains(&id), "nothing is read from the host for it");
+    assert!(s.session.chat.loaded.contains(&id), "nothing is read from the host for it");
 }
 
 #[test]
@@ -95,7 +95,7 @@ fn a_failed_session_create_keeps_the_chat_too() {
     s.launch_spawned(Ok(Some(json!({ "agentId": "agent-2" }))));
     s.launch_created("agent-2".into(), Vec::new(), Err(refused("session/new timed out", "timeout")));
     let id = failed_id(&s);
-    assert_eq!(s.chat.acp.sessions[&id].last_error.clone().flatten().as_deref(), Some("Session setup timed out: session/new timed out"));
+    assert_eq!(s.session.chat.acp.sessions[&id].last_error.clone().flatten().as_deref(), Some("Session setup timed out: session/new timed out"));
     assert!(calls(&s, WsRequestType::KillAgent).len() <= 1);
 }
 
@@ -105,7 +105,7 @@ fn a_failed_quick_launch_keeps_its_chat_in_the_quick_view() {
     failed_launch(&mut s, QUICK, refused("boom", "failed"));
     let id = failed_id(&s);
     assert_eq!(s.new_chat.quick, Some(QuickView::Chat(id.clone())));
-    assert_eq!(s.chat.acp.sessions[&id].rest["kind"], json!("quick"));
+    assert_eq!(s.session.chat.acp.sessions[&id].rest["kind"], json!("quick"));
 }
 
 #[test]
@@ -116,12 +116,12 @@ fn retry_runs_the_launch_again_and_the_new_chat_takes_the_tab() {
     let spawns = calls(&s, WsRequestType::SpawnAgent).len();
     s.retry_failed_launch(&id);
     assert_eq!(calls(&s, WsRequestType::SpawnAgent).len(), spawns + 1, "the agent is spawned again");
-    assert!(s.chat.acp.sessions[&id].last_error == Some(None), "the banner is gone while it starts");
+    assert!(s.session.chat.acp.sessions[&id].last_error == Some(None), "the banner is gone while it starts");
     assert!(!s.can_retry_failed_launch(&id));
     s.launch_spawned(Ok(Some(json!({ "agentId": "agent-2" }))));
     s.launch_created("agent-2".into(), Vec::new(), Ok(Some(json!({ "sessionId": "chat-9" }))));
     assert_eq!(chat_tabs(&s), ["chat-9"], "the new chat takes the failed chat's tab");
-    assert!(!s.chat.acp.sessions.contains_key(&id), "the failed chat is gone");
+    assert!(!s.session.chat.acp.sessions.contains_key(&id), "the failed chat is gone");
     let prompts = calls(&s, WsRequestType::SendPrompt);
     assert_eq!(prompts.len(), 1, "the first prompt goes once");
     assert_eq!(prompts[0]["sessionId"], "chat-9");
@@ -135,11 +135,11 @@ fn a_retry_that_fails_again_keeps_the_same_chat_and_one_bubble() {
     s.retry_failed_launch(&id);
     s.launch_spawned(Err(refused("second", "failed")));
     assert_eq!(failed_id(&s), id, "the same chat");
-    assert_eq!(s.chat.acp.sessions[&id].last_error.clone().flatten().as_deref(), Some("Setup failed: second"));
-    assert_eq!(s.chat.acp.messages[&id].len(), 1, "no second bubble");
+    assert_eq!(s.session.chat.acp.sessions[&id].last_error.clone().flatten().as_deref(), Some("Setup failed: second"));
+    assert_eq!(s.session.chat.acp.messages[&id].len(), 1, "no second bubble");
     assert!(s.can_retry_failed_launch(&id));
     assert_eq!(chat_tabs(&s), [id], "still one tab");
-    assert!(s.composer.launching.is_none());
+    assert!(s.session.composer.launching.is_none());
 }
 
 #[test]
@@ -151,7 +151,7 @@ fn retry_waits_while_another_launch_runs() {
     let host = Host::Launcher("p-a".into());
     s.draft_mut(&host).edit.insert("another");
     s.composer_send(&host);
-    assert!(s.composer.launching.is_some());
+    assert!(s.session.composer.launching.is_some());
     let spawns = calls(&s, WsRequestType::SpawnAgent).len();
     s.retry_failed_launch(&id);
     assert_eq!(calls(&s, WsRequestType::SpawnAgent).len(), spawns, "nothing starts");
@@ -166,8 +166,8 @@ fn a_called_off_retry_leaves_the_chat_failed_with_its_retry() {
     let id = failed_id(&s);
     s.retry_failed_launch(&id);
     s.cancel_launch("test");
-    assert!(s.chat.acp.is_failed_launch(&id));
-    assert_eq!(s.chat.acp.sessions[&id].last_error.clone().flatten().as_deref(), Some("The chat did not start."));
+    assert!(s.session.chat.acp.is_failed_launch(&id));
+    assert_eq!(s.session.chat.acp.sessions[&id].last_error.clone().flatten().as_deref(), Some("The chat did not start."));
 }
 
 #[test]

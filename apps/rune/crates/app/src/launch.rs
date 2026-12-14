@@ -400,7 +400,7 @@ impl State {
         log::warn!("[launch] {step} failed: {}: {}", e.code, e.message);
         // The chat stays with a banner and Retry (`finalizeChatLaunch`'s catch); only a launch
         // with nowhere to keep it (a hand-off, a chat started again in place) rolls back.
-        if let Some(launch) = self.composer.launching.clone()
+        if let Some(launch) = self.session.composer.launching.clone()
             && self.keeps_failed_launch(&launch)
         {
             return self.keep_failed_launch(launch, e);

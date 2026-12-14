@@ -35,10 +35,10 @@ pub(crate) fn lenses() -> Lenses<State> {
         },
         edit_message: |s: &mut State, session_id, typed, tx| s.seed_composer(session_id, &typed, tx),
         can_retry: |s: &State, session_id| {
-            s.can_retry_failed_launch(session_id) || (!s.chat.acp.is_failed_launch(session_id) && (s.can_offer_retry(session_id) || s.can_retry_stopped(session_id)))
+            s.can_retry_failed_launch(session_id) || (!s.session.chat.acp.is_failed_launch(session_id) && (s.can_offer_retry(session_id) || s.can_retry_stopped(session_id)))
         },
         retry: |s: &mut State, session_id| {
-            if s.chat.acp.is_failed_launch(session_id) {
+            if s.session.chat.acp.is_failed_launch(session_id) {
                 s.retry_failed_launch(session_id)
             } else if s.can_offer_retry(session_id) {
                 s.retry_last_turn(session_id)
@@ -416,7 +416,7 @@ pub(crate) fn error_notice(s: &State, t: &'static Tokens, session_id: &str) -> O
     let closed = session.status == SessionStatus::Closed;
     // A failed launch has no agent to resume: its Retry starts the launch again
     // (`isFailedLaunch`, and `retryLabel` reading `Retry` when `launchConfigId` is set).
-    let failed_launch = s.chat.acp.is_failed_launch(session_id);
+    let failed_launch = s.session.chat.acp.is_failed_launch(session_id);
     let stopped = matches!(session.status, SessionStatus::Closed | SessionStatus::Error) && !failed_launch;
     let busy = session.turn_busy();
     let can = if failed_launch {
@@ -446,7 +446,7 @@ pub(crate) fn error_notice(s: &State, t: &'static Tokens, session_id: &str) -> O
             }
         }),
         retry: Box::new(move |s: &mut State| {
-            if s.chat.acp.is_failed_launch(&retried) {
+            if s.session.chat.acp.is_failed_launch(&retried) {
                 s.retry_failed_launch(&retried)
             } else if s.can_offer_retry(&retried) {
                 s.retry_last_turn(&retried)

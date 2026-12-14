@@ -55,7 +55,7 @@ pub fn composer(s: &State, t: &'static Tokens, host: &Host, place: Place) -> El 
         Host::Chat(_) => None,
     };
     // An older chat opens read-only (`olderReadOnly`): its composer is off and says why.
-    let older = matches!(host, Host::Chat(id) if s.chat.acp.is_older_chat(id));
+    let older = matches!(host, Host::Chat(id) if s.session.chat.acp.is_older_chat(id));
     let placeholder = placeholder(older, stopped.is_some() && !codex, launching, place);
     // React drops the docked fold on a narrow pane (`toolbarMode === 'narrow'`): the field keeps
     // its own row, so the hint and Send cannot be squeezed into the chip row.

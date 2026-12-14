@@ -27,7 +27,7 @@ pub(crate) struct LaunchHold {
 impl State {
     /// Holds a new chat's first prompt while its picks are applied; returns the hold's request.
     pub(crate) fn hold_launch(&mut self, session_id: &str) -> u64 {
-        let ui = &mut self.composer;
+        let ui = &mut self.session.composer;
         ui.launch_hold_seq += 1;
         let request = LAUNCH_HOLD_BASE + ui.launch_hold_seq;
         ui.launch_holds.insert(request, LaunchHold { session_id: session_id.to_owned(), send: None, since: self.now, awaiting: None });
@@ -36,7 +36,7 @@ impl State {
 
     /// Sends the first prompt, or holds it while the launcher's picks are still applied.
     pub(crate) fn send_launch(&mut self, session_id: String, send: Send) {
-        if let Some(hold) = self.composer.launch_holds.values_mut().find(|h| h.session_id == session_id && h.send.is_none()) {
+        if let Some(hold) = self.session.composer.launch_holds.values_mut().find(|h| h.session_id == session_id && h.send.is_none()) {
             log::info!("[launch] the first prompt waits for the launcher's picks");
             hold.send = Some(send);
             return;
@@ -46,7 +46,7 @@ impl State {
 
     /// The launcher's picks for a new chat were applied (`actionResolved`): its held prompt goes.
     pub(crate) fn launch_hold_released(&mut self, request: u64) {
-        let Some(hold) = self.composer.launch_holds.remove(&request) else { return };
+        let Some(hold) = self.session.composer.launch_holds.remove(&request) else { return };
         if let Some(send) = hold.send {
             self.dispatch_launch(hold.session_id, send);
         }
@@ -55,12 +55,12 @@ impl State {
     /// A held prompt whose picks never settle goes anyway. Returns when to look again.
     pub(crate) fn launch_holds_tick(&mut self, now: f64) -> Option<f64> {
         let late: Vec<u64> =
-            self.composer.launch_holds.iter().filter(|(_, h)| now - h.since >= LAUNCH_HOLD_TIMEOUT_S).map(|(r, _)| *r).collect();
+            self.session.composer.launch_holds.iter().filter(|(_, h)| now - h.since >= LAUNCH_HOLD_TIMEOUT_S).map(|(r, _)| *r).collect();
         for request in late {
             log::warn!("[launch] the launcher's picks did not settle in time");
             self.launch_hold_timed_out(request, now);
         }
-        self.composer.launch_holds.values().map(|h| h.since + LAUNCH_HOLD_TIMEOUT_S).reduce(f64::min)
+        self.session.composer.launch_holds.values().map(|h| h.since + LAUNCH_HOLD_TIMEOUT_S).reduce(f64::min)
     }
 
     /// A hold that timed out while its agent's saved picks were still being read: the launcher's
@@ -68,10 +68,10 @@ impl State {
     /// (its first prompt then goes). The hold's clock restarts so the sets can settle; if they
     /// never do, its prompt goes at the next timeout. With nothing held, the prompt goes at once.
     fn launch_hold_timed_out(&mut self, request: u64, now: f64) {
-        let Some(awaiting) = self.composer.launch_holds.get_mut(&request).and_then(|h| h.awaiting.take()) else {
+        let Some(awaiting) = self.session.composer.launch_holds.get_mut(&request).and_then(|h| h.awaiting.take()) else {
             return self.launch_hold_released(request);
         };
-        if let Some(hold) = self.composer.launch_holds.get_mut(&request) {
+        if let Some(hold) = self.session.composer.launch_holds.get_mut(&request) {
             hold.since = now;
         }
         log::warn!("[launch] the agent's saved picks did not land; the launcher's own picks apply");
@@ -80,7 +80,7 @@ impl State {
 
     /// Whether `request` is a launch hold's.
     pub(crate) fn is_launch_hold(&self, request: u64) -> bool {
-        self.composer.launch_holds.contains_key(&request)
+        self.session.composer.launch_holds.contains_key(&request)
     }
 
     fn dispatch_launch(&mut self, session_id: String, send: Send) {

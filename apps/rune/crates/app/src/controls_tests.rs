@@ -273,7 +273,7 @@ fn an_older_chats_composer_is_disabled_and_reads_read_only() {
     let mut rt = chat_with_options();
     // Until a host is set every composer is disabled.
     rt.update_if(|s, _| {
-        s.host = Some(crate::host::Host::quiet());
+        s.session.host = Some(crate::host::Host::quiet());
         true
     });
     rt.frame(0.05);
@@ -281,7 +281,7 @@ fn an_older_chats_composer_is_disabled_and_reads_read_only() {
     let info = |rt: &Runtime<State>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(field) && !e.exiting).expect("the composer field");
     assert!(info(&rt).focusable, "a project chat's field takes focus");
     rt.update_if(|s, _| {
-        let session = s.chat.acp.sessions.get_mut("chat-1").expect("the chat");
+        let session = s.session.chat.acp.sessions.get_mut("chat-1").expect("the chat");
         session.rest.insert("projectId".into(), json!("__unassigned__"));
         true
     });
