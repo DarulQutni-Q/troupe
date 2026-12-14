@@ -179,21 +179,28 @@ pub(super) fn heal_npx_cache_for_attempt(
         return None;
     }
 
-    let packages = npx_missing_bin::npx_package_specs(&config.args);
-    for candidate in candidates {
-        let location = validate_candidate_location(&candidate.entry_dir, &allowed_roots);
-        if let Some(held) = gate_key {
-            if location.as_deref() != Ok(held) {
-                continue;
-            }
-        }
-        if let Ok(gate_key) = location {
-            if repaired_since(&gate_key, attempt_started) {
+    // A repair by another spawn counts wherever it happened: with several
+    // cache roots, this spawn may hold a different root's gate than the one
+    // whose entry was removed, and must still retry instead of giving up.
+    for candidate in &candidates {
+        if let Ok(location) = validate_candidate_location(&candidate.entry_dir, &allowed_roots) {
+            if repaired_since(&location, attempt_started) {
                 log::info!(
                     "[acp] npx self-heal: cache entry {} was already repaired after this spawn started; retrying without deleting",
-                    gate_key.display()
+                    location.display()
                 );
-                return Some(NpxHealDisposition::AlreadyRepaired(gate_key));
+                return Some(NpxHealDisposition::AlreadyRepaired(location));
+            }
+        }
+    }
+
+    let packages = npx_missing_bin::npx_package_specs(&config.args);
+    for candidate in candidates {
+        // Removal stays limited to the entry whose gate the caller holds.
+        if let Some(held) = gate_key {
+            let location = validate_candidate_location(&candidate.entry_dir, &allowed_roots);
+            if location.as_deref() != Ok(held) {
+                continue;
             }
         }
         let validated = validate_candidate(&candidate, &allowed_roots).and_then(|target| {

@@ -371,6 +371,49 @@ fn a_concurrent_failure_sees_the_repair_after_the_entry_is_gone() {
     );
 }
 
+/// Review case: two cache roots, the entry only in the second. Spawn A takes
+/// the gate the production probe picks and removes the entry; spawn B,
+/// started before that removal, probes again once both locations are empty,
+/// may get the first root's gate, and must still see A's repair.
+#[cfg(unix)]
+#[test]
+fn a_concurrent_failure_sees_a_repair_under_another_roots_gate() {
+    use crate::acp::manager::npx_selfheal::{
+        find_valid_candidate_path, heal_npx_cache_for_attempt, NpxHealDisposition,
+    };
+    use std::time::Instant;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cache_a = tmp.path().join("cache-a");
+    let home = tmp.path().join("home");
+    let damaged = codex_entry(&home.join(".npm"), false);
+    // Root A exists but holds no entry for this launch.
+    fs::create_dir_all(cache_a.join("_npx")).expect("root a");
+    let mut config = codex_config(&cache_a);
+    config
+        .env
+        .insert("HOME".to_string(), home.to_string_lossy().into_owned());
+    let spawn_b_started = Instant::now();
+
+    let gate_a = find_valid_candidate_path(&config, WINDOWS_REPORT).expect("gate for A");
+    assert_eq!(
+        gate_a,
+        fs::canonicalize(&damaged).expect("canonical"),
+        "A gates the entry that exists"
+    );
+    let first = heal_npx_cache_for_attempt(&config, WINDOWS_REPORT, Instant::now(), Some(&gate_a));
+    assert!(matches!(first, Some(NpxHealDisposition::Removed(_))));
+
+    let gate_b = find_valid_candidate_path(&config, WINDOWS_REPORT).expect("gate for B");
+    let second =
+        heal_npx_cache_for_attempt(&config, WINDOWS_REPORT, spawn_b_started, Some(&gate_b));
+    assert!(
+        matches!(second, Some(NpxHealDisposition::AlreadyRepaired(_))),
+        "B (gate {}) must see A's repair: {second:?}",
+        gate_b.display()
+    );
+}
+
 #[cfg(unix)]
 fn write_fake_npx(bin_dir: &Path, python: &str, body: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
