@@ -304,6 +304,12 @@ impl State {
     /// Where a switch to `host_id` connects: the URL, and the saved host whose routes the
     /// route racer may try (`None`: no race, this one URL only).
     pub(crate) fn troupe_connect_switch_target(&self, host_id: &str) -> Option<SwitchTarget> {
+        // A page served by host X talks to X over the page origin. Its saved routes (the relay,
+        // the managed tunnel) would ride a detour to the server this page already is.
+        if self.first_run_is_direct() && self.first_run.health_host_id.as_deref() == Some(host_id) {
+            let base_url = self.first_run.config.as_ref()?.base_url.clone();
+            return Some(SwitchTarget { base_url, remote_host: None });
+        }
         let now_ms = crate::ids::now_ms() as u64;
         let saved = self.remote_hosts.get(host_id, now_ms)?;
         let page_proto = crate::remote_hosts::page_protocol();
@@ -327,17 +333,20 @@ impl State {
         host_id: &str,
         device: client::DeviceAuth,
     ) {
-        let now_ms = crate::ids::now_ms() as u64;
-        if self.remote_hosts.get(host_id, now_ms).is_none() {
-            self.toast_error("Computer unavailable", "");
-            self.troupe_connect_abort_switch("the switch failed");
-            return;
-        }
         let Some(SwitchTarget { base_url, remote_host }) = self.troupe_connect_switch_target(host_id) else {
-            self.toast_error("Computer has no reachable routes", "");
+            let now_ms = crate::ids::now_ms() as u64;
+            let why = if self.remote_hosts.get(host_id, now_ms).is_none() {
+                "Computer unavailable"
+            } else {
+                "Computer has no reachable routes"
+            };
+            self.toast_error(why, "");
             self.troupe_connect_abort_switch("the switch failed");
             return;
         };
+        if remote_host.is_none() {
+            log::info!("[troupe-connect] {host_id} is this page's server; staying on the page origin, no route race");
+        }
 
         self.overlays.close(crate::settings_view::APP);
         self.route = Route::Workspace;

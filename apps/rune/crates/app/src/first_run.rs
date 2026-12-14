@@ -354,11 +354,9 @@ impl State {
                             .as_ref()
                             .and_then(|c| c.device.as_ref())
                             .is_some_and(|d| {
-                                d.has_pairing()
-                                    || match host_id.as_deref() {
-                                        Some(id) => d.has_stored_credential_for(id),
-                                        None => d.has_stored_credential(),
-                                    }
+                                // No host id: no browser can hold a credential for an
+                                // identity that does not exist yet.
+                                d.has_pairing() || host_id.as_deref().is_some_and(|id| d.has_stored_credential_for(id))
                             });
                         if has_device_auth {
                             self.first_run.auth = AuthGate::Ok;
