@@ -621,7 +621,7 @@ impl State {
         {
             early.push((call, kind, payload.clone(), ledgered));
         }
-        if let Some(held) = &mut self.sync.legacy_migration
+        if let Some(held) = &mut self.session.sync.legacy_migration
             && payload["key"].as_str().is_some_and(|k| k.starts_with("device/"))
         {
             held.push((call, kind, payload, ledgered));

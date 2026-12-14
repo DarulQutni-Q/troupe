@@ -31,7 +31,7 @@ impl State {
             Ok(_) => log::info!("[app] earlier device keys copied"),
             Err(e) => log::warn!("[app] the earlier device keys were not copied: {}", e.code),
         }
-        for (call, kind, payload, ledgered) in self.sync.legacy_migration.take().unwrap_or_default() {
+        for (call, kind, payload, ledgered) in self.session.sync.legacy_migration.take().unwrap_or_default() {
             self.send(Command::Call { call, kind, payload, ledgered });
         }
     }

@@ -34,11 +34,11 @@ fn signed(access: DeviceAccess, approval: DeviceApproval) -> AuthenticatedReply 
 fn early_read(token: Option<&str>) -> State {
     let mut s = State::default();
     s.first_run.config = Some(config(token));
-    s.device_id = "claimed".into();
+    s.session.device_id = "claimed".into();
     s.begin();
     let key = s.device_key(KEY);
     s.call(WsRequestType::StoreRead, json!({ "key": key }), Pending::ReadHistory("p-a".into()));
-    s.sync.sent.clear();
+    s.session.sync.sent.clear();
     s
 }
 
@@ -48,7 +48,7 @@ fn read_keys(s: &State) -> Vec<String> {
 }
 
 fn calls(s: &State, want: WsRequestType) -> Vec<(u64, Value)> {
-    s.sync
+    s.session.sync
         .sent
         .iter()
         .filter_map(|c| match c {
