@@ -138,7 +138,10 @@ fn a_stall_then_frames_within_the_probe_keeps_the_link() {
 
     let fx: Vec<_> = link.step(LinkEvent::Tick, 61.0).into_iter().collect();
     assert!(!reconnecting(&fx), "{fx:?}");
-    assert!(!probe_quiet(&link), "a stalled tick probes right away: {fx:?}");
+    assert!(
+        !probe_quiet(&link),
+        "a stalled tick probes right away: {fx:?}"
+    );
     link.step(LinkEvent::Heard(socket), 61.1);
     assert!(probe_quiet(&link), "a queued frame answers the probe");
     let fx: Vec<_> = link.step(LinkEvent::Tick, 66.2).into_iter().collect();
