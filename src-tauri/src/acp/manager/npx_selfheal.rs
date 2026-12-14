@@ -76,12 +76,21 @@ fn record_repaired(canonical_entry: &Path, when: Option<Instant>) -> Option<Inst
     std::mem::replace(&mut *guard, when)
 }
 
-/// Test hook run right after an entry is removed, to interleave another
-/// spawn's heal at that point.
+// Test hook run right after an entry is removed, to interleave another
+// spawn's heal at that point.
 #[cfg(test)]
 thread_local! {
     pub(super) static AFTER_REMOVE_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+}
+
+/// Remove an entry after recording its repair marker, restoring the previous
+/// marker if the removal fails.
+fn remove_with_marker(canonical_entry: &Path) -> std::io::Result<()> {
+    let previous = record_repaired(canonical_entry, Some(Instant::now()));
+    std::fs::remove_dir_all(canonical_entry).inspect_err(|_| {
+        record_repaired(canonical_entry, previous);
+    })
 }
 
 /// Why a damaged `_npx/<hash>` cache entry was flagged for removal.
@@ -224,12 +233,7 @@ pub(super) fn heal_npx_cache_for_attempt(
             // The marker goes in before the entry leaves the disk: a spawn
             // that probes once the entry is gone (possibly under another
             // root's gate) then always finds this repair and retries.
-            Ok(canonical_target) => match {
-                let previous = record_repaired(&canonical_target, Some(Instant::now()));
-                std::fs::remove_dir_all(&canonical_target).inspect_err(|_| {
-                    record_repaired(&canonical_target, previous);
-                })
-            } {
+            Ok(canonical_target) => match remove_with_marker(&canonical_target) {
                 Ok(()) => {
                     #[cfg(test)]
                     if let Some(hook) = AFTER_REMOVE_HOOK.with(|cell| cell.borrow_mut().take()) {
