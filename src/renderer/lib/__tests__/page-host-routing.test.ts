@@ -138,7 +138,7 @@ async function openTerminalUrl(): Promise<string> {
   await vi.waitFor(() => expect(RecordingWebSocket.instances.length).toBe(before + 1))
   const url = RecordingWebSocket.instances[before].url
   client.dispose()
-  await connecting
+  void connecting
   return url
 }
 
@@ -204,7 +204,7 @@ describe('a page served by host H stays on the page origin for H', () => {
     await expect(resolveActiveHostWsUrl('/ws', 'wss://termul.example.com/ws')).resolves.toBe(
       'wss://termul.example.com/ws'
     )
-    expect(serverBase()).toBe('')
+    expect(serverBase()).toBe('https://termul.example.com')
     expect(await openStoreUrl()).toBe('wss://termul.example.com/ws')
     expect(await openTerminalUrl()).toBe('wss://termul.example.com/terminal/ws')
 

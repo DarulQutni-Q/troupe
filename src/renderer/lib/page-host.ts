@@ -69,7 +69,7 @@ export function getPageHostId(): string | null {
 
 /** True when `hostId` is the host that served this page. */
 export function isPageHost(hostId: string | null | undefined): boolean {
-  return !!hostId && hostId !== 'local' && hasPageHost() && hostId === pageHostId
+  return !!hostId && hostId !== 'local' && hostId === pageHostId && hasPageHost()
 }
 
 /** True when the active host is reached over the page origin: `'local'` or the page host. */
@@ -95,25 +95,33 @@ export function notePageOriginHandshake(socketUrl: string | null, hostId: string
  * was recorded). Resolves once; never throws.
  */
 export function ensurePageHostKnown(): Promise<void> {
-  if (!hasPageHost() || pageHostId || getActiveHostId() === 'local') return Promise.resolve()
-  healthLookup ??= (async () => {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS)
-    try {
-      const res = await fetch(`${window.location.origin}/health`, {
-        method: 'GET',
-        signal: controller.signal
-      })
-      if (!res.ok) return
-      const body = (await res.json()) as { hostId?: unknown } | null
-      if (typeof body?.hostId === 'string' && body.hostId) recordPageHost(body.hostId, 'health')
-    } catch {
-      /* Not a Troupe host page, or offline: saved routes stay in charge. */
-    } finally {
-      clearTimeout(timer)
-    }
-  })()
+  if (pageHostId || getActiveHostId() === 'local' || !hasPageHost()) return Promise.resolve()
+  healthLookup ??= lookUpPageHost()
   return healthLookup
+}
+
+async function lookUpPageHost(): Promise<void> {
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort()
+      resolve(null)
+    }, HEALTH_TIMEOUT_MS)
+  })
+  try {
+    const body = await Promise.race([
+      fetch(`${window.location.origin}/health`, { method: 'GET', signal: controller.signal }).then(
+        (res) => (res.ok ? (res.json() as Promise<{ hostId?: unknown } | null>) : null)
+      ),
+      timeout
+    ])
+    if (typeof body?.hostId === 'string' && body.hostId) recordPageHost(body.hostId, 'health')
+  } catch {
+    /* Not a Troupe host page, or offline: saved routes stay in charge. */
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** Test seam. */
