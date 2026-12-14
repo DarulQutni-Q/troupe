@@ -41,6 +41,15 @@ fn codex_entry(cache_dir: &Path, with_shim: bool) -> PathBuf {
     let bin_dir = entry.join("node_modules").join(".bin");
     fs::create_dir_all(&bin_dir).expect("create entry");
     fs::write(entry.join("package.json"), "{}").expect("package.json");
+    // The package's own manifest, with the `bin` field npm publishes for
+    // @agentclientprotocol/codex-acp@2.13.0 (`npm view … bin`).
+    let package_dir = entry.join("node_modules/@agentclientprotocol/codex-acp");
+    fs::create_dir_all(&package_dir).expect("package dir");
+    fs::write(
+        package_dir.join("package.json"),
+        r#"{"name":"@agentclientprotocol/codex-acp","bin":{"codex-acp":"dist/index.js"}}"#,
+    )
+    .expect("package manifest");
     if with_shim {
         fs::write(bin_dir.join(shim_name("codex-acp")), "").expect("shim");
     }
@@ -206,6 +215,61 @@ fn keeps_entries_for_other_launches_and_non_npx_commands() {
         None
     );
     assert!(entry.exists());
+}
+
+#[test]
+fn keeps_a_healthy_entry_when_an_unrelated_tool_is_not_found() {
+    // Review finding: a tool the agent runs itself (`rg`, `git`) is never a
+    // shim of the launched package, so its "not found" proves nothing.
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cache_dir = tmp.path().join("npm-cache");
+    let entry = codex_entry(&cache_dir, true);
+    for stderr in [
+        "agent initialize failed: Incoming transport closed\nagent stderr:\nsh: 1: rg: not found",
+        "agent initialize failed: Incoming transport closed\nagent stderr:\n'git' is not recognized as an internal or external command,",
+    ] {
+        assert_eq!(heal_npx_cache(&codex_config(&cache_dir), stderr), None, "{stderr}");
+        assert!(entry.exists(), "{stderr}");
+    }
+}
+
+#[test]
+fn heals_an_entry_whose_package_manifest_is_gone() {
+    // A partial install without the package itself is damaged whatever the
+    // shell named.
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cache_dir = tmp.path().join("npm-cache");
+    let entry = codex_entry(&cache_dir, false);
+    fs::remove_dir_all(entry.join("node_modules/@agentclientprotocol")).expect("remove package");
+    assert!(heal_npx_cache(&codex_config(&cache_dir), WINDOWS_REPORT).is_some());
+    assert!(!entry.exists());
+}
+
+#[test]
+fn reads_package_names_and_declared_bins() {
+    assert_eq!(
+        package_name(CODEX_SPEC),
+        Some("@agentclientprotocol/codex-acp")
+    );
+    assert_eq!(package_name("@scope/tool"), Some("@scope/tool"));
+    assert_eq!(package_name("cowsay@1.6.0"), Some("cowsay"));
+    assert_eq!(package_name("cowsay"), Some("cowsay"));
+    assert_eq!(package_name("alias@npm:real@1"), None);
+    assert_eq!(package_name("github:o/r"), None);
+    assert_eq!(package_name("@scope"), None);
+    assert_eq!(
+        declared_bins(
+            r#"{"bin":{"cowsay":"cli.js","cowthink":"cli.js"}}"#,
+            "cowsay"
+        ),
+        vec!["cowsay".to_string(), "cowthink".to_string()]
+    );
+    assert_eq!(
+        declared_bins(r#"{"bin":"cli.js"}"#, "@scope/tool"),
+        vec!["tool".to_string()]
+    );
+    assert!(declared_bins(r#"{"name":"x"}"#, "x").is_empty());
+    assert!(declared_bins("not json", "x").is_empty());
 }
 
 #[cfg(unix)]

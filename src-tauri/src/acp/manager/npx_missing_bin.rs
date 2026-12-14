@@ -10,6 +10,9 @@
 //! libnpmexec does: the first 16 hex characters of the sha512 of the package
 //! specs, sorted and joined with `\n` (npm 10 through 12).
 //!
+//! A candidate also needs the missing bin to be one the launched package
+//! declares, so an unrelated tool the agent runs never counts.
+//!
 //! Nothing here deletes. A candidate is only a location; `npx_selfheal`
 //! validates it and confirms on disk that the shim really is missing before
 //! removing the entry.
@@ -163,19 +166,88 @@ pub(super) fn candidates(
     let Some(bin) = missing_bin_name(diagnostic) else {
         return Vec::new();
     };
-    let Some(hash) = npx_entry_hash(&npx_package_specs(&config.args)) else {
+    let packages = npx_package_specs(&config.args);
+    let Some(hash) = npx_entry_hash(&packages) else {
         return Vec::new();
     };
     npx_roots
         .iter()
         .map(|root| root.join(&hash))
         .filter(|entry| entry.is_dir())
+        .filter(|entry| {
+            let owned = launch_owns_bin(entry, &packages, &bin);
+            if !owned {
+                log::info!(
+                    "[acp] npx self-heal: {bin} is not a bin of this launch's package; keeping {}",
+                    entry.display()
+                );
+            }
+            owned
+        })
         .map(|entry_dir| NpxCandidate {
             entry_dir,
             reason: NpxCorruptionReason::MissingBin,
             missing_bin: Some(bin.clone()),
         })
         .collect()
+}
+
+/// True when `bin` is one the launched package installs, so its missing
+/// shim is this entry's damage and not a tool the agent ran itself. A
+/// package whose own `package.json` is gone from the entry is damaged
+/// whatever the bin, so it counts too. Specs whose name cannot be read
+/// (aliases, git, URLs) never count.
+pub(super) fn launch_owns_bin(entry_dir: &Path, packages: &[String], bin: &str) -> bool {
+    packages
+        .iter()
+        .filter_map(|spec| package_name(spec))
+        .any(|name| {
+            let manifest = entry_dir
+                .join("node_modules")
+                .join(name)
+                .join("package.json");
+            match std::fs::read_to_string(&manifest) {
+                Ok(text) => declared_bins(&text, name)
+                    .iter()
+                    .any(|declared| declared == bin),
+                Err(error) => error.kind() == ErrorKind::NotFound,
+            }
+        })
+}
+
+/// The registry package name of an npx spec: `@scope/name@1.2.3` gives
+/// `@scope/name`, `name@^1` gives `name`.
+fn package_name(spec: &str) -> Option<&str> {
+    if spec.contains(':') || spec.contains('#') {
+        return None;
+    }
+    let name = match spec.strip_prefix('@') {
+        Some(rest) => {
+            let slash = rest.find('/')?;
+            let end = rest[slash..]
+                .find('@')
+                .map_or(spec.len(), |at| slash + at + 1);
+            &spec[..end]
+        }
+        None => spec.split('@').next()?,
+    };
+    let bare = name.rsplit('/').next()?;
+    (!bare.is_empty() && !name.contains("..")).then_some(name)
+}
+
+/// Bin names a `package.json` declares: the keys of a `bin` object, or the
+/// unscoped package name for a `bin` string (npm's rule).
+fn declared_bins(package_json: &str, name: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(package_json) else {
+        return Vec::new();
+    };
+    match value.get("bin") {
+        Some(serde_json::Value::String(_)) => {
+            vec![name.rsplit('/').next().unwrap_or(name).to_string()]
+        }
+        Some(serde_json::Value::Object(map)) => map.keys().cloned().collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// True when the entry's shim for `bin` is absent (or a dangling link), so
