@@ -25,6 +25,7 @@ fn desktop() -> State {
         seed: 0,
         host_local: Some(HostLocalCredential::new(|| None)),
         device: None,
+        expected_host_id: None,
     });
     s
 }
