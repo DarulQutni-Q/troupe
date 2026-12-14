@@ -49,12 +49,21 @@ fn cmd_not_recognized(line: &str) -> Option<&str> {
 /// `sh: <bin>: command not found` (bash 3.2, macOS), `sh: line 1: <bin>:
 /// command not found` (bash 4+ as `sh`), `sh: 1: <bin>: not found` (dash),
 /// and the same with a `/bin/sh:` or `bash:` shell name.
+/// The shell prefix may sit mid-line, as in `Process exited with exit status:
+/// 127: sh: <bin>: command not found`.
 fn sh_not_found(line: &str) -> Option<&str> {
-    let (shell, rest) = line.split_once(": ")?;
-    let shell = shell.rsplit('/').next().unwrap_or(shell);
-    if !matches!(shell, "sh" | "bash" | "dash") {
-        return None;
-    }
+    line.match_indices(": ").find_map(|(at, _)| {
+        let token = line[..at].rsplit(char::is_whitespace).next()?;
+        let shell = token.rsplit('/').next().unwrap_or(token);
+        if !matches!(shell, "sh" | "bash" | "dash") {
+            return None;
+        }
+        sh_not_found_after_shell(&line[at + 2..])
+    })
+}
+
+/// `[line ]N: <bin>: [command ]not found`, or the same without the number.
+fn sh_not_found_after_shell(rest: &str) -> Option<&str> {
     let rest = match rest.split_once(": ") {
         Some((at, after)) if is_line_number(at) => after,
         _ => rest,

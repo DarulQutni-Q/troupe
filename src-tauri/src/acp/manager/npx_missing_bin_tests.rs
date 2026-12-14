@@ -69,6 +69,12 @@ fn reads_the_missing_bin_from_every_shell_npx_uses() {
         missing_bin_name("sh: codex-acp: command not found").as_deref(),
         Some("codex-acp")
     );
+    // The SDK's exit wording puts the shell mid-line.
+    assert_eq!(
+        missing_bin_name("Process exited with exit status: 127: sh: codex-acp: command not found")
+            .as_deref(),
+        Some("codex-acp")
+    );
     // An explicit script-shell path, captured from a real npx run.
     assert_eq!(
         missing_bin_name("/bin/bash: line 1: codex-acp: command not found").as_deref(),
