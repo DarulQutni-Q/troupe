@@ -41,8 +41,8 @@ pub(super) type EntityKey = String;
 
 /// The serial-queue key for `request`: the first entity it names, in the order
 /// session, terminal, agent, project, store key, or the Claude sign-in of an
-/// Account. `None` for requests that name no entity (they run concurrently
-/// with everything).
+/// Account. The sub-agent settings are one entity. `None` for requests that
+/// name no entity (they run concurrently with everything).
 ///
 /// Ticket answers (`respond_permission`, `answer_question`,
 /// `respond_elicitation`) are keyless on purpose: they carry only the ticket
@@ -74,6 +74,9 @@ pub(super) fn entity_key(request: &WsRequest) -> Option<EntityKey> {
     {
         return Some(format!("store:{key}"));
     }
+    if request.type_ == "store_migrate_legacy_device" {
+        return Some("store-migrate".to_string());
+    }
     // `watch`/`unwatch` of one (watch, scope) run in arrival order, so an
     // `unwatch` never overtakes the `watch` it follows.
     if matches!(request.type_.as_str(), "watch" | "unwatch") {
@@ -92,11 +95,24 @@ pub(super) fn entity_key(request: &WsRequest) -> Option<EntityKey> {
             return Some(format!("claude_login:{account}"));
         }
     }
+    // The settings page sends whole profiles, each built on the reply to
+    // the one before; run out of order, an older one would undo a newer.
+    if matches!(
+        request.type_.as_str(),
+        "subagent_settings_get" | "subagent_settings_set"
+    ) {
+        return Some("subagent_settings".to_string());
+    }
     // `add_project` carries the new project's id as `id`.
     if request.type_ == "add_project" {
         if let Some(id) = text("id") {
             return Some(format!("project:{id}"));
         }
+    }
+    // An SSH session id is not an ACP session id: its own key kind keeps the
+    // two from queueing behind each other when they happen to match.
+    if crate::web::ws::SSH_WS_REQUESTS.contains(&request.type_.as_str()) {
+        return text("sessionId").map(|id| format!("ssh-session:{id}"));
     }
     [
         ("sessionId", "session"),

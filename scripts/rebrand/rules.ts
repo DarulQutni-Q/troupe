@@ -188,7 +188,9 @@ export const KEEP_PATTERNS: readonly KeepPattern[] = [
       'docs/design/status-rail-handoff.md',
       'docs/design/composer-v2-handoff.md',
       'landing/DESIGN.md',
-      'docs/pocket/spec/2026-11-19-landing-redesign/plan.md'
+      'docs/pocket/spec/2026-11-19-landing-redesign/plan.md',
+      'docs/pocket/spec/2026-11-25-settings-full-window/plan.md',
+      'docs/preferences-redesign-handoff.md'
     ]
   },
   {
@@ -198,6 +200,13 @@ export const KEEP_PATTERNS: readonly KeepPattern[] = [
     owner: 'keep forever',
     pattern: /\bTermul is now Troupe\b/g,
     include: ['src/renderer/lib/rename-notice.ts', 'src/renderer/hooks/use-rename-notice.test.tsx']
+  },
+  {
+    id: 'former-name-for-answer-engines',
+    reason:
+      'Search and AI answer engines still know the product as Termul. The site says once, in these exact words, that Troupe was called Termul, so they connect the two names (llms.txt, JSON-LD alternateName, FAQ).',
+    owner: 'keep forever',
+    pattern: /\bTroupe was called Termul\b|"alternateName": "Termul"/g
   },
   {
     id: 'commit-trailer',

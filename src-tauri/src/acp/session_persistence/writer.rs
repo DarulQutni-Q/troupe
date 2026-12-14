@@ -65,11 +65,21 @@ pub(super) fn writer_loop(
                 result
             }
             WriterCommand::Finalize(status, reply) => {
-                close_writer(&inner, &metadata, &mut tails, &unhealthy, Some(status), false, reply);
+                close_writer(
+                    &inner,
+                    &metadata,
+                    &mut tails,
+                    &unhealthy,
+                    Some(status),
+                    false,
+                    reply,
+                );
                 return;
             }
             WriterCommand::Shutdown(reply) => {
-                close_writer(&inner, &metadata, &mut tails, &unhealthy, None, false, reply);
+                close_writer(
+                    &inner, &metadata, &mut tails, &unhealthy, None, false, reply,
+                );
                 break;
             }
             // Process shutdown: marker (if the turn is open) then status
@@ -335,7 +345,8 @@ fn append_record_then(
     // with a shorter one (and a rollback `set_len(len)` against a stale,
     // larger offset would zero-extend it). One `fstat` validates the cache;
     // any mismatch (or unknown state) falls back to the full tail probe.
-    let current_len = file.metadata()?.len();
+    let file_metadata = file.metadata()?;
+    let current_len = file_metadata.len();
     let len = match *slot {
         Some(cached) if cached == current_len => current_len,
         _ => {
@@ -380,6 +391,13 @@ fn append_record_then(
     }
     file.flush()?;
     *tails.slot(tool_event) = Some(len + bytes.len() as u64);
+    super::cursor_replay::note_append(
+        &path,
+        &file_metadata,
+        len,
+        len + bytes.len() as u64,
+        record.seq,
+    );
     current.last_seq = record.seq;
     current.last_activity_at = record.recorded_at;
     if is_tool_event(&record.type_) {
@@ -429,9 +447,18 @@ fn append_record_then(
             .get("title")
             .and_then(Value::as_str)
             .map(normalize_title);
+        // A user rename (`LocalAlias`) outranks it: a generated title that
+        // was queued before the rename landed must not replace the alias.
         if let Some(title) = bg_title {
-            current.title = Some(title);
-            current.title_source = Some(TitleSource::BackgroundGenerated);
+            if current.title_source == Some(TitleSource::LocalAlias) {
+                log::info!(
+                    "[chat-rename] kept the local alias over a queued generated title session_id={}",
+                    crate::logging::redact_session_id(&current.session_id)
+                );
+            } else {
+                current.title = Some(title);
+                current.title_source = Some(TitleSource::BackgroundGenerated);
+            }
         }
     }
     if record.type_ == "session_info_update" {
@@ -453,11 +480,13 @@ fn append_record_then(
     if let Some(snapshot) = super::model::snapshot_from_record(&record) {
         // CAP-3: every model change source (host set_model / set_config_option,
         // agent-initiated updates) reaches here as a durable
-        // `config_options_update`. Unparseable options keep the old value.
+        // `config_options_update`, or `models_update` for a legacy-only
+        // session. Unparseable options keep the old value.
         let changed = super::model::apply_snapshot(&mut current, snapshot);
         log::debug!(
-            "[acp-history] model derived from config_options_update changed={changed} session={}",
-            crate::logging::redact_session_id(&record.session_id)
+            "[acp-history] model derived from {} changed={changed} session={}",
+            record.type_,
+            crate::logging::redact_session_id(&current.session_id)
         );
     }
     on_written();

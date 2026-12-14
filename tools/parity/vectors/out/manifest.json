@@ -6,9 +6,9 @@
         "src/renderer/stores/workspace-store/slices/pane.ts": "e05bd7c274370dca74f6202593de29436027c0c8",
         "src/renderer/stores/workspace-store/slices/projects.ts": "e1bfbf9a8bd00e4f0ab182d7c993ef25a9c97215",
         "src/renderer/stores/workspace-store/slices/sync.ts": "ad3c4538050c7c608965243b9aed175eb5929b7f",
-        "src/renderer/stores/workspace-store/slices/tabs.ts": "790028e4d72b22870fc23a94110202fe4aa74cd2",
+        "src/renderer/stores/workspace-store/slices/tabs.ts": "8bbb39a1610902154155dbd71926e176b7f3fad8",
         "src/renderer/lib/diff-tab-identity.ts": "0747a66f3e793b31939459bd57f2870ded43dff9",
-        "src/renderer/lib/working-copy.ts": "102cadf8f1824e244619aabe6478289293cb937c"
+        "src/renderer/lib/working-copy.ts": "8082eeb15148d033bd421c2e360de8937438ab4e"
       },
       "vectors": [
         "split_nested_each_side",
@@ -30,6 +30,8 @@
         "reorder_tabs",
         "terminal_tabs",
         "editor_tabs",
+        "rename_editor_tab_in_every_pane",
+        "rename_editor_tab_drops_destination_in_every_pane",
         "browser_and_agent_browser_tabs",
         "agent_browser_tab_fallback_to_first_leaf",
         "agent_chat_tabs",
@@ -49,8 +51,8 @@
     },
     "shortcuts": {
       "sources": {
-        "src/renderer/stores/keyboard-shortcuts-store.ts": "790c7bc23bb124601af106ced7a365a147e65bfa",
-        "src/renderer/types/settings.ts": "1eb4d46e8097214368522f67941a5576a61978e9",
+        "src/renderer/stores/keyboard-shortcuts-store.ts": "5950ca70d442e27b357a98e274c283b936c51f02",
+        "src/renderer/types/settings.ts": "14f1da6819bae1619f530a723f4ea95704017ede",
         "src/renderer/lib/platform.ts": "17a189bf41b26507ad845fa1605e303018dd3d67"
       },
       "vectors": [
@@ -94,7 +96,7 @@
     "shell-layout": {
       "sources": {
         "src/renderer/stores/shell-layout-store.ts": "b3b21628023f847158ed5958d57d8af006b5644d",
-        "src/renderer/lib/shell-layout-record.ts": "cacd65f45ea3524dedc6ce87550a06e99e623e2f",
+        "src/renderer/lib/shell-layout-record.ts": "94edc3c7032e9d469e3507a5eb71850f7bcb8004",
         "src/renderer/lib/shell-layout-migration.ts": "b4206d6a3565e40b7fec7e4b328225cbe8eea610"
       },
       "vectors": [
@@ -124,6 +126,314 @@
         "deserialize_legacy_leaf_and_split",
         "reconcile_terminals_by_id_then_name",
         "reconcile_keeps_saved_terminals_when_none_live"
+      ]
+    },
+    "git-status": {
+      "sources": {
+        "src/renderer/stores/git-status-store.ts": "bef0766c3cc0ec8de0add3846d74efce8c1dc0fd"
+      },
+      "vectors": [
+        "fetch_commit_context_stores_it_with_its_head",
+        "fetch_commit_context_failure_drops_the_stale_context",
+        "a_stale_commit_context_is_ignored",
+        "a_superseded_context_records_no_head",
+        "a_stale_status_is_ignored",
+        "a_status_failure_keeps_the_previous_status_and_clears_on_success",
+        "commit_sends_the_head_last_shown_and_refreshes",
+        "commit_on_an_unborn_branch_expects_the_empty_head",
+        "a_commit_before_any_context_reads_the_head_first",
+        "a_commit_refused_because_head_moved_refreshes_and_rejects",
+        "a_head_that_cannot_be_read_refuses_the_commit",
+        "a_failed_context_forgets_the_head_and_the_commit_refetches_it",
+        "commit_errors_reject_without_a_refresh",
+        "a_commit_resolves_when_its_refresh_fails",
+        "push_refreshes_and_a_failed_push_rejects",
+        "stage_files_stages_each_then_refreshes_once",
+        "a_mid_batch_stage_failure_still_refreshes_and_rejects",
+        "single_file_writes_and_an_empty_batch",
+        "hunk_writes_invalidate_the_file_and_refresh",
+        "stash_and_branch_lists_and_writes",
+        "branch_switch_and_create_clear_the_selection_and_refresh",
+        "a_failed_diff_notifies_by_default_and_clears_on_success",
+        "a_quiet_diff_failure_keeps_the_cache_empty_and_logs",
+        "a_diff_invalidated_in_flight_is_discarded",
+        "a_watched_diff_stat_reads_and_an_unwatched_one_does_not",
+        "a_diff_stat_failure_is_stored_and_logged",
+        "refresh_working_copy_never_rejects",
+        "two_spellings_of_a_windows_path_share_one_entry"
+      ]
+    },
+    "git-routes": {
+      "sources": {
+        "src/renderer/lib/git-api.ts": "a359c581abb4405f9bb9e71035999d72670afe6a",
+        "src/renderer/lib/web-server-api.ts": "e5ecfd03efa89ed4a6ea5208350a15c4413fbdeb",
+        "src/renderer/lib/ipc/http.ts": "bc265729f1f0b2b8be85bc6fd512c1711cda8fbb"
+      },
+      "vectors": [
+        "reads",
+        "writes"
+      ]
+    },
+    "app-settings": {
+      "sources": {
+        "src/renderer/stores/app-settings-store.ts": "b17bda9779bd0c4b63b24d68c48bc20ba3f50eee",
+        "src/renderer/hooks/use-app-settings.ts": "b2eb71771b3f47852dc0b7c4ff4e54fe74471318",
+        "src/renderer/types/settings.ts": "14f1da6819bae1619f530a723f4ea95704017ede",
+        "src/renderer/lib/terminal-profiles.ts": "1cec5dfe62d3e4be0c3c7174ff19b98559567799",
+        "src/renderer/lib/themes/theme-appearance.ts": "e5cc2d761062a7a057a2e0847aef9797c9ea83cf"
+      },
+      "vectors": [
+        "first_run_reads_nothing_and_keeps_the_defaults",
+        "a_failed_read_keeps_the_defaults_and_warns",
+        "a_stored_record_fills_in_from_the_defaults",
+        "old_records_migrate_and_rewrite",
+        "system_and_unknown_appearances_migrate",
+        "the_hosts_idle_window_replaces_the_saved_one",
+        "edits_write_the_whole_record",
+        "a_synced_change_replaces_the_settings_and_keeps_the_read",
+        "reset_keeps_profiles_and_onboarding",
+        "idle_window_choice_pushes_then_writes"
+      ]
+    },
+    "settings-routes": {
+      "sources": {
+        "src/renderer/lib/acp-transport/ws-transport.ts": "b8fdc3c797260dc066fe616b6fd95f36135701a9",
+        "src/renderer/lib/ipc/http.ts": "bc265729f1f0b2b8be85bc6fd512c1711cda8fbb"
+      },
+      "vectors": [
+        "idle_window"
+      ]
+    },
+    "palette": {
+      "sources": {
+        "src/renderer/stores/recent-commands-store.ts": "8cb3a560de957bd4eab9ed77aa764fdbefc3c49f",
+        "src/renderer/stores/pinned-commands-store.ts": "ee65cf14413418dd352e14a4f39a6fc8baf4f763",
+        "src/renderer/components/CommandPalette.tsx": "57a86e293ab7e47d77ae2503055053147a26fa0c",
+        "src/renderer/components/CommandPaletteChats.tsx": "eeaa880ed8adb4b900e539e3ac002c68ef1deb85",
+        "src/renderer/components/CommandPaletteQuickChats.tsx": "ec72d6b31d2162d9a558068bc85b361c874cd80e",
+        "src/renderer/components/shell/chat-cards.ts": "8b689bf01b05b6b7bd6e8014f78d4cd402137532"
+      },
+      "vectors": [
+        "recent_keeps_five_newest_first",
+        "pins_toggle_in_order",
+        "chat_filter",
+        "chat_item_scores",
+        "command_scores"
+      ]
+    },
+    "terminal-profiles": {
+      "sources": {
+        "src/renderer/lib/terminal-profiles.ts": "1cec5dfe62d3e4be0c3c7174ff19b98559567799"
+      },
+      "vectors": [
+        "drafts_parse_or_name_each_bad_field",
+        "profiles_read_back_and_show_their_command"
+      ]
+    },
+    "project-settings": {
+      "sources": {
+        "src/renderer/lib/env-parser.ts": "22f02e7cd11210b5c1065f38d37a9cd1f5434d75",
+        "src/renderer/components/settings/shell-options.ts": "4e83c57facf33ca61c92accc92b9fcd0062fa845"
+      },
+      "vectors": [
+        "env_path_keeps_the_roots_separator",
+        "env_files_parse_line_by_line",
+        "imports_merge_over_the_list",
+        "the_shell_select"
+      ]
+    },
+    "mcp-servers": {
+      "sources": {
+        "src/renderer/lib/acp-mcp-persistence.ts": "bed8fcce03497836ea8c5d4ad6bfcb815fe70ec0",
+        "src/renderer/lib/mcp-server-draft.ts": "2aa122699a92f39b69b4823481d8972177d7f6ce",
+        "src/renderer/components/settings/mcp-server-view.ts": "ec9facf5f655b71f2b8a9e6c2af42d1af7c311d9",
+        "src/renderer/lib/mcp-catalog-copy.ts": "6b08decdad83daa9a080f337ee749dfe44ef8d35",
+        "src/renderer/lib/mcp-json-import.ts": "56003bee079e54465084e2d799cac3df38c6b075",
+        "src/renderer/components/settings/McpInstallForm.tsx": "88478a57885ef71bd11f0b7322b86cc70e066c11",
+        "src/renderer/hooks/use-mcp-catalog-install.ts": "7eb3c6c4c97999e5d566edd0cfc56d2753b6850d"
+      },
+      "vectors": [
+        "the_registry_keeps_valid_entries",
+        "validation_names_each_problem",
+        "command_lines_split_and_join_like_a_shell",
+        "drafts_become_servers_or_name_their_errors",
+        "servers_open_as_drafts",
+        "url_and_sign_in_edits",
+        "cards_show_status_target_and_tools",
+        "catalog_rows_and_sync_say_what_react_says",
+        "pasted_json_imports_like_the_dialog",
+        "install_form_values_and_retry"
+      ]
+    },
+    "snapshots": {
+      "sources": {
+        "src/renderer/stores/snapshot-store.ts": "c5d04ffcd2ab974d74ddea11dc94412c23d2e526",
+        "src/renderer/lib/persistence-trim.ts": "abbb5edd6acf7a7f674afd6e54c99b9fb644dd0b"
+      },
+      "vectors": [
+        "loads_a_projects_list_and_an_empty_one",
+        "creates_on_top_of_the_saved_list",
+        "creates_the_first_snapshot_of_a_project",
+        "create_rolls_back_when_the_list_cannot_be_read",
+        "create_rolls_back_when_the_write_fails",
+        "renames_and_deletes_only_the_picked_snapshot",
+        "rename_rolls_back_when_the_write_fails_or_the_list_is_gone",
+        "delete_keeps_the_local_removal_when_the_list_is_missing_or_unreadable",
+        "gets_a_snapshot_with_its_terminals",
+        "trims_output_first_then_the_oldest_snapshots"
+      ]
+    },
+    "ssh": {
+      "sources": {
+        "src/renderer/stores/ssh-store.ts": "7972e6ba238a2998da7141287efa3f5b3fd5b45d"
+      },
+      "vectors": [
+        "tabs_focus_the_neighbour_when_one_closes",
+        "select_a_host_opens_its_latest_session",
+        "a_session_patch_replaces_its_fields",
+        "transfers_merge_and_clear",
+        "the_remote_editor_keeps_its_file"
+      ]
+    },
+    "setup": {
+      "sources": {
+        "src/renderer/components/setup/ServerSetupWizard.tsx": "48ec4662f2eb30f156d5753856390b80cf609609",
+        "src/renderer/components/setup/RestartingScreen.tsx": "f362a6376b52771b5dcd26f7cdcaee1dd9ebc081",
+        "src/renderer/components/onboarding/onboarding-gate.ts": "7440f31af72b763d5e4de10e8cdec6aa4d297ba9",
+        "src/renderer/components/onboarding/land-onboarding.ts": "c85cf73b73c42056b73daaaebc30f7bce1fea5b9"
+      },
+      "vectors": [
+        "hosts_read_as_one_of_the_two_bind_modes",
+        "the_restart_lands_on_the_new_address_with_the_token",
+        "first_run_shows_only_when_every_fact_holds",
+        "onboarding_lands_on_the_launcher_a_quick_chat_or_the_workspace"
+      ]
+    },
+    "bug-report": {
+      "sources": {
+        "src/renderer/lib/bug-report-api.ts": "921c75e88be6bc489f9c7851826e210f667c8d02"
+      },
+      "vectors": [
+        "the_markdown_is_what_the_dialog_previews_and_sends",
+        "the_fallback_url_carries_the_body_or_the_short_one"
+      ]
+    },
+    "github": {
+      "sources": {
+        "src/renderer/stores/github-store.ts": "54ff83e5eef923c52ffc7371c34782bb8c984eab"
+      },
+      "vectors": [
+        "context, filter and list",
+        "every filter field keys its own list",
+        "a slower older read never overwrites a newer one",
+        "item, checks, log and repository meta",
+        "merge re-reads checks, list and item",
+        "comments show before the re-read",
+        "label create, edit and state writes"
+      ]
+    },
+    "github-routes": {
+      "sources": {
+        "src/renderer/lib/github-api.ts": "a934ceba3f6af82012c9703725e84bfb5d401bd7"
+      },
+      "vectors": [
+        "reads",
+        "writes"
+      ]
+    },
+    "automation-draft": {
+      "sources": {
+        "src/renderer/components/automations/canvas/draft/draft.ts": "c9fa003e6eeb3c4b5ba8e9714486dd72c2136121",
+        "src/renderer/components/automations/canvas/draft/apply-op.ts": "ec9678e8b6bb3da5624fadce3efab953d1c24501",
+        "src/renderer/components/automations/canvas/draft/inverse.ts": "4866f28887cb9c0da354a77c3ae3e7b385626317",
+        "src/renderer/components/automations/canvas/draft/gestures.ts": "15801231d1ca053b0d9854ccc51e04ff8a78d37e",
+        "src/renderer/components/automations/canvas/layout.ts": "091f786c38fc5a573ac8056f056ffa392773909b",
+        "src/renderer/components/automations/canvas/ports.ts": "367d78cf46816161c37c883eaa0519bf951a13e7",
+        "src/renderer/components/automations/canvas/palette/node-kinds.ts": "40b91799d62a92edb2a7359f3dff4aafccbf34c3"
+      },
+      "vectors": [
+        "each fixture batch as a gesture, undone and redone",
+        "add, connect, move and remove on a placed canvas",
+        "dry runs land only on the pending list they ran",
+        "save keeps the history on our own revision only",
+        "a new head replaces a clean draft and waits behind a dirty one",
+        "a rebase replays the edits that still apply and names the rest"
+      ]
+    },
+    "automation-run": {
+      "sources": {
+        "src/renderer/components/automations/canvas/run/run-overlay.ts": "bf0154c60f85338d779d65a91e5d15405ef26282",
+        "src/renderer/components/automations/canvas/inspector/template-scope.ts": "4ebf1a09cdae69ba7a130db7fa4d7167af52124b",
+        "src/renderer/components/automations/automation-format.ts": "8c6b83a0cd67520bff43a132b056cc7a6d423bbb"
+      },
+      "vectors": [
+        "the fixture runs on their own graphs",
+        "how automations read",
+        "new nodes from the add menu"
+      ]
+    },
+    "automation-routes": {
+      "sources": {
+        "src/renderer/lib/automation-api.ts": "3eabd5fbed55e434697c4f559fa6b7439bb431bb",
+        "src/renderer/lib/ipc/http.ts": "bc265729f1f0b2b8be85bc6fd512c1711cda8fbb"
+      },
+      "vectors": [
+        "every route the Rune client calls"
+      ]
+    },
+    "subagents": {
+      "sources": {
+        "src/renderer/pages/app-preferences/subagent-profiles/profile-model.ts": "0d08ea7ca34587c06ef5147d506df7fa16a0b0fe"
+      },
+      "vectors": [
+        "profile_ids_follow_the_host_rule",
+        "which_profiles_may_move_or_go",
+        "saving_a_profile_keeps_the_implicit_default"
+      ]
+    },
+    "provider-usage": {
+      "sources": {
+        "src/renderer/lib/claude-usage-format.ts": "7db226efdfde02bb47bd84bc30f44492fc563397",
+        "src/renderer/lib/codex-usage-format.ts": "2d0fcdd782b26e9fd304c03fba601f45846b4d6e",
+        "src/renderer/lib/antigravity-usage-format.ts": "3d37161f25b4eb54d949d36598da8738e6806218",
+        "src/renderer/components/settings/provider/account-status.tsx": "b17d6f421f11cc78789ca9a0e26dff84c9b1299e"
+      },
+      "vectors": [
+        "usage_words",
+        "claude_rows_say_their_state"
+      ]
+    },
+    "browser-session": {
+      "sources": {
+        "src/renderer/stores/browser-session-store.ts": "ffbbdd99bc0200e23f3391316365f955a2b48697",
+        "src/renderer/lib/browser-url.ts": "a8cf7cad62dde36032adf1ac6036739497b74bd1"
+      },
+      "vectors": [
+        "tab_lifecycle_zoom_and_viewport",
+        "url_and_viewport_helpers"
+      ]
+    },
+    "browser-control": {
+      "sources": {
+        "src/renderer/stores/browser-control-store.ts": "449a0608d06d5aa17a652aeee11d1ba9aee186f6"
+      },
+      "vectors": [
+        "track_stop_and_forget_sessions"
+      ]
+    },
+    "selector": {
+      "sources": {
+        "src/renderer/components/chat/agent-model-selector/selector-model.ts": "8db12afbbee65c1a8c6f93e88ada02aeb3848e42",
+        "src/renderer/components/chat/agent-model-selector/favorite-models.ts": "31fa5755c877cc2bdb505456b2856625a578a2f5",
+        "src/renderer/components/chat/agent-model-selector/provider-setup.ts": "b15fa687b14b1cab42215a401b4b5aa0b09a2295",
+        "src/renderer/components/chat/chat-input-bar-config.ts": "59774f5aa55f2b02b967f069902679af61beda1d",
+        "src/renderer/components/chat/agent-model-selector/SelectorFooter.tsx": "e6123514b3f92227331c1041745b7cf78c778158"
+      },
+      "vectors": [
+        "names_tooltips_and_capabilities",
+        "catalogs_and_option_controls",
+        "agent_tabs_groups_and_capacity",
+        "favorites_and_setup_phase"
       ]
     }
   }

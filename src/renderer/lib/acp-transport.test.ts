@@ -6,6 +6,9 @@ const gateStatusRef = vi.hoisted(() => ({ current: 'ok' as string }))
 // These suites exercise the real class, not the invoke-backed double from vitest.setup.ts.
 vi.unmock('@/lib/acp-transport/desktop-transport')
 vi.mock('@/lib/web-auth-gate', () => ({
+  flagDeviceAuthenticated: vi.fn(),
+  flagDeviceRejected: vi.fn(),
+  flagDeviceWaiting: vi.fn(),
   flagWebAuthUnauthorized: vi.fn(),
   getWebAuthGateState: () => ({ status: gateStatusRef.current, submitting: false })
 }))
@@ -130,6 +133,12 @@ class FakeWebSocket {
   deletedSessions: string[] = []
   /** CAP-11: when true, the `delete_session` stub replies `not_found`. */
   deleteSessionNotFound = false
+  /** #2529: the reply to a `delete_session` with `onlyIfEmpty`. */
+  emptyDeleteReply: unknown = { deleted: true }
+  /** #2529: an older host, which refuses the unknown `onlyIfEmpty` field. */
+  emptyDeleteUnsupported = false
+  /** `onlyIfEmpty` flags the `delete_session` stub received, in order. */
+  deleteOnlyIfEmpty: boolean[] = []
   /** Project registry requests the fake host received, in order. */
   projectRequests: Array<{ type: string; payload: Record<string, unknown> }> = []
   /** When set, the project registry stubs reply with this instead of ok. */
@@ -493,7 +502,20 @@ class FakeWebSocket {
     // CAP-11: host-owned session delete — ok `{}` for known ids;
     // `deleteSessionNotFound` flips the stub to the unknown-id `not_found`.
     if (req.type === 'delete_session') {
-      const payload = req.payload as { sessionId?: string }
+      const payload = req.payload as { sessionId?: string; onlyIfEmpty?: boolean }
+      this.deleteOnlyIfEmpty.push(payload.onlyIfEmpty === true)
+      if (payload.sessionId && payload.onlyIfEmpty && this.emptyDeleteUnsupported) {
+        this.emitReply({
+          id: req.id,
+          ok: false,
+          err: { code: 'unsupported', message: 'malformed delete_session payload' }
+        })
+        return
+      }
+      if (payload.sessionId && payload.onlyIfEmpty) {
+        this.emitReply({ id: req.id, ok: true, payload: this.emptyDeleteReply })
+        return
+      }
       if (!payload.sessionId) {
         this.emitReply({
           id: req.id,
@@ -674,6 +696,9 @@ class FakeWebSocket {
       this.emitReply({ id: req.id, ok: true, payload: { watch, scope: scope ?? '' } })
       return
     }
+    // A held (half-open) socket delivers nothing: any host frame proves the
+    // link alive, so the lifecycle notices go unanswered too.
+    if (this.holdPing && (req.type === 'background' || req.type === 'foreground')) return
     this.emitReply({
       id: req.id,
       ok: false,
@@ -854,6 +879,39 @@ describe('WsAcpTransport', () => {
       name: 'AcpTransportError',
       code: 'not_found'
     })
+
+    transport.dispose()
+  })
+
+  it('deleteEmptySession asks with onlyIfEmpty and reads the kept answer (#2529)', async () => {
+    let socket: FakeWebSocket | null = null
+    class CaptureSocket extends FakeWebSocket {
+      constructor(url: string) {
+        super(url)
+        socket = this
+      }
+    }
+    const transport = new WsAcpTransport({
+      url: 'ws://test/ws',
+      WebSocketImpl: CaptureSocket as unknown as typeof WebSocket
+    })
+    await transport.connect()
+    const host = socket as unknown as FakeWebSocket
+
+    expect(await transport.deleteEmptySession('sess-1')).toBe('deleted')
+    host.emptyDeleteReply = { deleted: false, kept: true }
+    expect(await transport.deleteEmptySession('sess-1')).toBe('kept')
+    host.emptyDeleteReply = { deleted: false }
+    expect(await transport.deleteEmptySession('sess-1')).toBe('absent')
+    host.emptyDeleteReply = true
+    expect(await transport.deleteEmptySession('sess-1')).toBe('deleted')
+    expect(host.deleteOnlyIfEmpty).toEqual([true, true, true, true])
+
+    // An older host refuses the unknown field: the plain delete follows.
+    host.emptyDeleteUnsupported = true
+    expect(await transport.deleteEmptySession('sess-old')).toBe('deleted')
+    expect(host.deleteOnlyIfEmpty.slice(4)).toEqual([true, false])
+    expect(host.deletedSessions).toEqual(['sess-old'])
 
     transport.dispose()
   })
@@ -4178,6 +4236,194 @@ describe('WsAcpTransport half-open socket during the resubscribe pass', () => {
     // Ping answered → healthy socket: not torn down.
     expect(kept.readyState).toBe(FakeWebSocket.OPEN)
     expect(internals.socket).toBe(kept)
+    transport.dispose()
+  })
+})
+
+describe('WsAcpTransport resubscribe on a socket that keeps delivering frames', () => {
+  class ReplayingSocket extends FakeWebSocket {
+    static instances: ReplayingSocket[] = []
+
+    constructor(url: string) {
+      super(url)
+      ReplayingSocket.instances.push(this)
+      if (ReplayingSocket.instances.length === 2) {
+        // The reconnected socket is busy replaying: the subscribe reply and
+        // every ping reply queue behind the replay frames.
+        this.holdSubscribe = true
+        this.holdPing = true
+      }
+    }
+
+    /** Highest seq this host streamed; a real host's snapshot covers it. */
+    streamedSeq = 0
+
+    stream(seq: number): void {
+      this.streamedSeq = seq
+      this.emit({ sid: 'sess-1', seq, type: 'tool_call', payload: { n: seq } })
+    }
+
+    send(data: string): void {
+      const req = JSON.parse(data) as { id: string; type: string; payload: { sessionId: string } }
+      if (req.type === 'recover_session_snapshot' && this.holdSubscribe) {
+        this.sent.push(data)
+        this.emitReply({
+          id: req.id,
+          ok: true,
+          payload: {
+            sessionId: req.payload.sessionId,
+            watermark: this.streamedSeq,
+            headSeq: this.streamedSeq,
+            logEpoch: this.logEpoch,
+            events: []
+          }
+        })
+        return
+      }
+      super.send(data)
+    }
+
+    heldSubscribeId(sessionId: string): string {
+      const req = this.sent
+        .map(
+          (raw) => JSON.parse(raw) as { id: string; type: string; payload: { sessionId: string } }
+        )
+        .find((r) => r.type === 'subscribe' && r.payload.sessionId === sessionId)
+      if (!req) throw new Error(`no subscribe for ${sessionId}`)
+      return req.id
+    }
+  }
+
+  afterEach(() => {
+    ReplayingSocket.instances = []
+    _resetAcpTransportForTests(null)
+    vi.useRealTimers()
+  })
+
+  async function reconnectOnto(): Promise<{
+    transport: WsAcpTransport
+    internals: TransportInternals
+    replaying: ReplayingSocket
+  }> {
+    vi.useFakeTimers()
+    const transport = new WsAcpTransport({
+      url: 'ws://test/ws',
+      WebSocketImpl: ReplayingSocket as unknown as typeof WebSocket
+    })
+    await transport.connect()
+    await transport.subscribeSession('sess-1')
+    const internals = transport as unknown as TransportInternals
+    internals.socket.close()
+    await vi.advanceTimersByTimeAsync(700)
+    expect(ReplayingSocket.instances).toHaveLength(2)
+    const replaying = ReplayingSocket.instances[1]
+    expect(internals.socket).toBe(replaying)
+    return { transport, internals, replaying }
+  }
+
+  it('keeps a socket that streams replay frames for 30 s before the subscribe reply', async () => {
+    const { transport, internals, replaying } = await reconnectOnto()
+    const subscribeId = replaying.heldSubscribeId('sess-1')
+    // 30 s of replay, one frame every 250 ms; no ping reply gets through.
+    for (let seq = 1; seq <= 120; seq += 1) {
+      replaying.stream(seq)
+      await vi.advanceTimersByTimeAsync(250)
+    }
+    expect(replaying.readyState).toBe(FakeWebSocket.OPEN)
+    expect(internals.socket).toBe(replaying)
+    replaying.emit({
+      id: subscribeId,
+      ok: true,
+      payload: { sessionId: 'sess-1', replayed: 120, logEpoch: 'epoch-A', headSeq: 120 }
+    })
+    await vi.advanceTimersByTimeAsync(10)
+    expect(internals.reconnecting).toBe(false)
+    expect(internals.socket).toBe(replaying)
+    expect(replaying.readyState).toBe(FakeWebSocket.OPEN)
+    expect(ReplayingSocket.instances).toHaveLength(2)
+    const subscribes = replaying.sent.filter(
+      (raw) => (JSON.parse(raw) as { type: string }).type === 'subscribe'
+    )
+    expect(subscribes).toHaveLength(1)
+    expect(internals.lastSeq.get('sess-1')).toBe(120)
+    transport.dispose()
+  })
+
+  it('still replaces a silent socket within 15 s + 5 s', async () => {
+    const { transport, internals, replaying } = await reconnectOnto()
+    await vi.advanceTimersByTimeAsync(15_000 + 5_000 + 100)
+    expect(replaying.readyState).toBe(FakeWebSocket.CLOSED)
+    expect(internals.socket).not.toBe(replaying)
+    expect(internals.reconnectTimer).not.toBeNull()
+    transport.dispose()
+  })
+})
+
+describe('WsAcpTransport resubscribe progress counts only the subscribing session', () => {
+  class OneHeldSubscribeSocket extends FakeWebSocket {
+    static instances: OneHeldSubscribeSocket[] = []
+
+    constructor(url: string) {
+      super(url)
+      // The reconnected socket never answers sess-A's subscribe or any ping.
+      if (OneHeldSubscribeSocket.instances.push(this) === 2) this.holdPing = true
+    }
+
+    send(data: string): void {
+      const req = JSON.parse(data) as { type: string; payload: { sessionId?: string } }
+      if (
+        OneHeldSubscribeSocket.instances.length === 2 &&
+        req.type === 'subscribe' &&
+        req.payload.sessionId === 'sess-A'
+      ) {
+        this.sent.push(data)
+        return
+      }
+      super.send(data)
+    }
+
+    subscribesFor(sessionId: string): number {
+      return this.sent.filter((raw) => {
+        const req = JSON.parse(raw) as { type: string; payload: { sessionId?: string } }
+        return req.type === 'subscribe' && req.payload.sessionId === sessionId
+      }).length
+    }
+  }
+
+  afterEach(() => {
+    OneHeldSubscribeSocket.instances = []
+    _resetAcpTransportForTests(null)
+    vi.useRealTimers()
+  })
+
+  it("times out sess-A's resubscribe after 15 s with no sess-A frames while sess-B streams, and moves on", async () => {
+    vi.useFakeTimers()
+    const transport = new WsAcpTransport({
+      url: 'ws://test/ws',
+      WebSocketImpl: OneHeldSubscribeSocket as unknown as typeof WebSocket
+    })
+    await transport.connect()
+    await transport.subscribeSession('sess-A')
+    await transport.subscribeSession('sess-B')
+    const internals = transport as unknown as TransportInternals
+    internals.socket.close()
+    await vi.advanceTimersByTimeAsync(700)
+    expect(OneHeldSubscribeSocket.instances).toHaveLength(2)
+    const socket = OneHeldSubscribeSocket.instances[1]
+    expect(socket.subscribesFor('sess-A')).toBe(1)
+    expect(socket.subscribesFor('sess-B')).toBe(0)
+
+    // sess-B streams one event every 250 ms for 24 s; sess-A gets nothing.
+    for (let seq = 1; seq <= 96; seq += 1) {
+      socket.emit({ sid: 'sess-B', seq, type: 'tool_call', payload: { n: seq } })
+      await vi.advanceTimersByTimeAsync(250)
+    }
+
+    // 15 s without sess-A progress, then a 5 s probe the sess-B frames pass.
+    expect(socket.subscribesFor('sess-B')).toBe(1)
+    expect(socket.readyState).toBe(FakeWebSocket.OPEN)
+    expect(internals.socket).toBe(socket)
+    expect(OneHeldSubscribeSocket.instances).toHaveLength(2)
     transport.dispose()
   })
 })

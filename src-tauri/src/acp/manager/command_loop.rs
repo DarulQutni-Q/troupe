@@ -5,12 +5,50 @@ use std::collections::BTreeMap;
 use super::import_steps::finish_history_import;
 
 use crate::acp::legacy_models::{
-    advertises_model_config_option, resolve_models, send_with_legacy_models,
-    LEGACY_MODEL_SWITCH_UNSUPPORTED,
+    advertises_model_config_option, resolve_models, send_legacy_set_model, send_with_legacy_models,
 };
 use agent_client_protocol::schema::v1::PromptResponse;
 
+use crate::acp::provider_errors::is_oauth_refresh_lock_error;
 use crate::acp::session::PendingElicitation;
+
+/// Delay before resending a prompt the agent rejected with the transient
+/// cross-process OAuth refresh lock error (issue #1471). 10 s gives the winning
+/// process time to finish its refresh (observed ~40 s) while the losing turn
+/// keeps its single-flight admission.
+const OAUTH_LOCK_RETRY_DELAY: Duration = Duration::from_secs(10);
+/// Total time a prompt keeps retrying the OAuth refresh lock error. Covers the
+/// winner's refresh (~40 s observed) and Claude's 60 s stale-lock reclaim with
+/// margin; past it the turn fails with the agent's own wording.
+const OAUTH_LOCK_RETRY_BUDGET: Duration = Duration::from_secs(90);
+
+/// Test override for `(retry_delay, retry_budget)`: real-loop tests shrink the
+/// retry cadence and budget so recovery, exhaustion, and cancel tests finish in
+/// milliseconds. `None` (the default everywhere outside tests) keeps the
+/// production timings.
+#[cfg(test)]
+static OAUTH_LOCK_RETRY_OVERRIDE: std::sync::LazyLock<
+    parking_lot::Mutex<Option<(Duration, Duration)>>,
+> = std::sync::LazyLock::new(|| parking_lot::Mutex::new(None));
+
+fn oauth_lock_retry_policy() -> (Duration, Duration) {
+    #[cfg(test)]
+    {
+        OAUTH_LOCK_RETRY_OVERRIDE
+            .lock()
+            .unwrap_or((OAUTH_LOCK_RETRY_DELAY, OAUTH_LOCK_RETRY_BUDGET))
+    }
+    #[cfg(not(test))]
+    {
+        (OAUTH_LOCK_RETRY_DELAY, OAUTH_LOCK_RETRY_BUDGET)
+    }
+}
+
+/// Set the in-process OAuth-lock retry `(delay, budget)` override (test-only).
+#[cfg(test)]
+pub(super) fn set_oauth_lock_retry_override(policy: Option<(Duration, Duration)>) {
+    *OAUTH_LOCK_RETRY_OVERRIDE.lock() = policy;
+}
 
 /// The agent driver's main loop: complete `initialize`, then service commands
 /// until shutdown. Runs concurrently with the connection's dispatch actors.
@@ -29,7 +67,8 @@ pub(super) async fn run_command_loop(
     profile: AgentRuntimeProfile,
     terminals: Arc<Mutex<crate::acp::terminal::TerminalRegistry>>,
 ) -> Result<(), agent_client_protocol::Error> {
-    // Step 1: handshake, bounded by INIT_TIMEOUT so a silent agent can never
+    // Step 1: handshake, bounded by the profile's init budget
+    // (`initialize_timeout`: 30s, longer for slow-starting agents) so a silent agent can never
     // wedge `acp_spawn_agent` forever (H1). On timeout we report the failure
     // and return; returning ends `main_fn`, which tears the connection down and
     // kills the child via the SDK's `ChildGuard`.
@@ -47,8 +86,8 @@ pub(super) async fn run_command_loop(
         }
     };
     let init_outcome =
-        tokio::time::timeout(INIT_TIMEOUT, cx.send_request(init_message).block_task()).await;
-    let (supports_session_close, api_key_shapes) = match init_outcome {
+        tokio::time::timeout(profile.init_timeout, cx.send_request(init_message).block_task()).await;
+    let (supports_session_close, supports_session_list, api_key_shapes) = match init_outcome {
         Ok(Ok(value)) => {
             let response: InitializeResponse = match serde_json::from_value(value) {
                 Ok(response) => response,
@@ -79,13 +118,14 @@ pub(super) async fn run_command_loop(
             let auth_method_ids: Vec<&str> = auth_methods.iter().map(|m| m.id.as_str()).collect();
             let session_caps = &response.agent_capabilities.session_capabilities;
             let supports_session_close = session_caps.close.is_some();
+            let supports_session_list = session_caps.list.is_some();
             log::info!(
                 "[acp] agent {agent_id} initialized: protocol={:?} auth_methods={:?} \
                  loadSession={} sessionCapabilities.list={} resume={} close={}",
                 response.protocol_version,
                 auth_method_ids,
                 response.agent_capabilities.load_session,
-                session_caps.list.is_some(),
+                supports_session_list,
                 session_caps.resume.is_some(),
                 supports_session_close,
             );
@@ -104,14 +144,14 @@ pub(super) async fn run_command_loop(
                 capabilities: response.agent_capabilities,
                 auth_methods,
             }));
-            (supports_session_close, api_key_shapes)
+            (supports_session_close, supports_session_list, api_key_shapes)
         }
         Ok(Err(e)) => {
             let _ = init_tx.send(Err(e.to_string()));
             return Err(e);
         }
         Err(_) => {
-            let message = format!("initialize timed out after {INIT_TIMEOUT:?}");
+            let message = format!("initialize timed out after {:?}", profile.init_timeout);
             let _ = init_tx.send(Err(message.clone()));
             return Err(agent_client_protocol::Error::internal_error().data(message));
         }
@@ -283,6 +323,9 @@ pub(super) async fn run_command_loop(
                                 // supplies every id, so no parent walk.
                                 if let Some(origin) = &child_origin {
                                     state.seed_child_route(origin, &session_id.0);
+                                    if origin.auto_approve {
+                                        state.auto_approve(session_id.0.clone());
+                                    }
                                 }
                             }
 
@@ -295,8 +338,12 @@ pub(super) async fn run_command_loop(
                                     .lock()
                                     .set_model_config_id(session_id.0.clone(), id);
                             }
-                            if resolved.legacy_only {
-                                req_state.lock().mark_legacy_models(session_id.0.clone());
+                            if let (true, Some(models)) =
+                                (resolved.legacy_only, resolved.models.clone())
+                            {
+                                req_state
+                                    .lock()
+                                    .mark_legacy_models(session_id.0.clone(), models);
                             }
 
                             let event = SessionCreatedEvent {
@@ -320,6 +367,9 @@ pub(super) async fn run_command_loop(
                                     models: resolved.models,
                                     config_options: response.config_options,
                                     cwd: quick_chat_id.map(|_| cwd),
+                                    antigravity_tier: response.meta.as_ref().and_then(
+                                        crate::acp::antigravity_agent::antigravity_tier_name,
+                                    ),
                                 }),
                             );
                         }
@@ -344,6 +394,7 @@ pub(super) async fn run_command_loop(
                 additional_directories,
                 mcp_servers,
                 import_history,
+                child_origin,
                 reply,
             } => {
                 let slot = reply_slot(reply);
@@ -383,7 +434,7 @@ pub(super) async fn run_command_loop(
                     // The reservation acquired by the command loop is held for
                     // the whole reopen; the RAII guard releases it on every
                     // outcome (success, agent error, timeout, early return).
-                    let _reopen_reservation = reopen_reservation;
+                    let reopen_reservation = reopen_reservation;
                     // Reinstall the durable writer BEFORE sending session/load
                     // so POST-window live events (the follow-up prompt's
                     // chunks, status updates, last_seq-derived title-gen) are
@@ -396,13 +447,16 @@ pub(super) async fn run_command_loop(
                     // from the on-disk catalog before the agent starts
                     // streaming. Idempotent (no-op if already installed) and
                     // non-fatal (unknown/ephemeral id surfaces SessionNotFound,
-                    // logged + skipped).
-                    if let Some(persistence) = &req_persistence {
-                        if let Err(error) = persistence.reopen_writer(&session_id.0).await {
-                            log::warn!(
-                                "[acp] session {} reopen_writer failed: {error} (continuing load)",
-                                crate::logging::redact_session_id(&session_id.0)
-                            );
+                    // logged + skipped). Orchestrated child sessions are
+                    // ephemeral and skip durable writer reinstall.
+                    if child_origin.is_none() {
+                        if let Some(persistence) = &req_persistence {
+                            if let Err(error) = persistence.reopen_writer(&session_id.0).await {
+                                log::warn!(
+                                    "[acp] session {} reopen_writer failed: {error} (continuing load)",
+                                    crate::logging::redact_session_id(&session_id.0)
+                                );
+                            }
                         }
                     }
                     if answer_reopen_of_held_session(&req_state, &session_id.0, "load", &task_slot)
@@ -425,7 +479,7 @@ pub(super) async fn run_command_loop(
                     } else {
                         ReplayWindowGuard::try_new(req_state.clone(), session_id.0.to_string())
                     };
-                    let Some(_replay_guard) = replay_guard else {
+                    let Some(replay_guard) = replay_guard else {
                         log::warn!(
                             "[acp] session {} load rejected: prompt turn active or history import open (ACP_REOPEN_TURN_ACTIVE)",
                             crate::logging::redact_session_id(&session_id.0)
@@ -439,22 +493,50 @@ pub(super) async fn run_command_loop(
                     // Bounded like session/new: a wedged agent must not park the
                     // renderer's reconnect forever (the reply sender would be
                     // held indefinitely).
-                    let mut request = LoadSessionRequest::new(&session_id, cwd.clone())
-                        .additional_directories(additional_directories);
-                    if let Some(mcp_servers) = mcp_servers {
-                        request = request.mcp_servers(mcp_servers);
-                    }
-                    if profile.summarize_thinking {
-                        request = request.meta(summarized_thinking_meta());
-                    }
-                    let mut result = run_session_reopen(
-                        "session/load",
-                        &session_id.0,
-                        &cwd,
+                    let mut result = run_session_reopen_with_recovery(
+                        ReopenRequest {
+                            op: "session/load",
+                            session_id: &session_id.0,
+                            cwd: &cwd,
+                            additional_directories: &additional_directories,
+                            supports_session_list,
+                        },
+                        &req_cx,
                         &req_state,
-                        send_with_legacy_models(&req_cx, request),
+                        |target_cwd, target_dirs| {
+                            let mut request = LoadSessionRequest::new(&session_id, target_cwd)
+                                .additional_directories(target_dirs);
+                            if let Some(mcp_servers) = mcp_servers.clone() {
+                                request = request.mcp_servers(mcp_servers);
+                            }
+                            if profile.summarize_thinking {
+                                request = request.meta(summarized_thinking_meta());
+                            }
+                            send_with_legacy_models(&req_cx, request)
+                        },
                     )
                     .await;
+                    if let Ok(outcome) = &result {
+                        if let Some(id) =
+                            events::model_config_id_from_options(outcome.config_options.as_deref())
+                        {
+                            req_state
+                                .lock()
+                                .set_model_config_id(session_id.0.clone(), id);
+                        }
+                        // Seed an orchestrated child's route only AFTER
+                        // `session/load` succeeds so its replayed history was
+                        // dropped by the replay window above and never
+                        // duplicated into the chat.
+                        if let Some(origin) = &child_origin {
+                            let mut state = req_state.lock();
+                            state.mark_ephemeral(session_id.0.clone());
+                            state.seed_child_route(origin, &session_id.0);
+                            if origin.auto_approve {
+                                state.auto_approve(session_id.0.clone());
+                            }
+                        }
+                    }
                     if import_history && result.is_ok() {
                         if let Err(error) = finish_history_import(
                             &req_state,
@@ -465,11 +547,29 @@ pub(super) async fn run_command_loop(
                             result = Err(error);
                         }
                     }
-                    if let (Ok(outcome), Some(persistence)) = (&result, &req_persistence) {
-                        persistence
-                            .record_session_model(&session_id.0, outcome.models.as_ref())
-                            .await;
+                    if child_origin.is_none() {
+                        if let (Ok(outcome), Some(persistence)) = (&result, &req_persistence) {
+                            if let Some(recovered_cwd) = outcome.recovered_cwd.as_deref() {
+                                if let Err(error) = persistence
+                                    .update_session_cwd(&session_id.0, recovered_cwd)
+                                    .await
+                                {
+                                    log::warn!(
+                                        "[acp] session {} failed to persist recovered cwd: {error}",
+                                        crate::logging::redact_session_id(&session_id.0)
+                                    );
+                                }
+                            }
+                            persistence
+                                .record_session_model(&session_id.0, outcome.models.as_ref())
+                                .await;
+                        }
                     }
+                    // Release both guards before waking the caller so an
+                    // immediate `SendPrompt` cannot race their drop and hit
+                    // `ACP_TURN_IN_PROGRESS`.
+                    drop(replay_guard);
+                    drop(reopen_reservation);
                     send_reply(&task_slot, result);
                 });
             }
@@ -548,23 +648,41 @@ pub(super) async fn run_command_loop(
                         );
                         return;
                     };
-                    let mut request = ResumeSessionRequest::new(&session_id, cwd.clone())
-                        .additional_directories(additional_directories);
-                    if let Some(mcp_servers) = mcp_servers {
-                        request = request.mcp_servers(mcp_servers);
-                    }
-                    if profile.summarize_thinking {
-                        request = request.meta(summarized_thinking_meta());
-                    }
-                    let result = run_session_reopen(
-                        "session/resume",
-                        &session_id.0,
-                        &cwd,
+                    let result = run_session_reopen_with_recovery(
+                        ReopenRequest {
+                            op: "session/resume",
+                            session_id: &session_id.0,
+                            cwd: &cwd,
+                            additional_directories: &additional_directories,
+                            supports_session_list,
+                        },
+                        &req_cx,
                         &req_state,
-                        send_with_legacy_models(&req_cx, request),
+                        |target_cwd, target_dirs| {
+                            let mut request = ResumeSessionRequest::new(&session_id, target_cwd)
+                                .additional_directories(target_dirs);
+                            if let Some(mcp_servers) = mcp_servers.clone() {
+                                request = request.mcp_servers(mcp_servers);
+                            }
+                            if profile.summarize_thinking {
+                                request = request.meta(summarized_thinking_meta());
+                            }
+                            send_with_legacy_models(&req_cx, request)
+                        },
                     )
                     .await;
                     if let (Ok(outcome), Some(persistence)) = (&result, &req_persistence) {
+                        if let Some(recovered_cwd) = outcome.recovered_cwd.as_deref() {
+                            if let Err(error) = persistence
+                                .update_session_cwd(&session_id.0, recovered_cwd)
+                                .await
+                            {
+                                log::warn!(
+                                    "[acp] session {} failed to persist recovered cwd: {error}",
+                                    crate::logging::redact_session_id(&session_id.0)
+                                );
+                            }
+                        }
                         persistence
                             .record_session_model(&session_id.0, outcome.models.as_ref())
                             .await;
@@ -737,6 +855,7 @@ pub(super) async fn run_command_loop(
                     continue;
                 };
                 let cancel_rx = handles.cancel_rx;
+                let cancel_token = handles.cancel_token;
                 let mut idle_rx = handles.idle_rx;
                 driver_state
                     .lock()
@@ -744,6 +863,7 @@ pub(super) async fn run_command_loop(
                 // The prompt turn takes over from any work the agent did on
                 // its own in this session.
                 if driver_state.lock().unprompted().end(&session_id.0) {
+                    host_plan_server.end_unprompted_work(&agent_id.0, &session_id.0);
                     crate::acp::events::emit_agent_working(&sinks, &agent_id, &session_id.0, false);
                 }
                 // A new prompt clears the commands that ended since the last.
@@ -784,8 +904,9 @@ pub(super) async fn run_command_loop(
                 // routed to this accepted prompt's session, even when the agent
                 // reuses an MCP child created for an older session.
                 host_plan_server.begin_turn(&agent_id.0, &session_id.0);
-                // The user's prompt turn ends a browser Stop for the session.
+                // The user's prompt turn ends a browser or Comu Stop for the session.
                 crate::browser_automation::user_turn(&session_id.0);
+                crate::comu::user_turn(&session_id.0);
                 // Story 1.8 T3.2: capture the client turn-id to echo on prompt_complete.
                 let turn_turn_id = turn_id.clone();
                 let spawn_result = cx.spawn(async move {
@@ -802,22 +923,94 @@ pub(super) async fn run_command_loop(
                     let cancel_state = turn_state.clone();
                     let cancel_session = session_id.clone();
                     let cancel_cx = turn_cx.clone();
-                    // A limit message from an earlier turn is not this turn's.
-                    turn_state.lock().quota_hits().clear(&session_id.0);
+                    // Issue #1471: an agent freshly resumed after long idle can
+                    // reject the prompt with Claude Code's transient
+                    // cross-process OAuth refresh lock error ("another Claude
+                    // Code process is refreshing it or exited mid-refresh").
+                    // Retry inside `race_turn` within a bounded budget so
+                    // single-flight admission, idle/hard deadlines, and prompt
+                    // cancellation remain enforced.
+                    let prompt_request = PromptRequest::new(&session_id, content);
                     let outcome: Result<StopReason, events::AcpErrorDetail> = race_turn(
                         async {
-                            match turn_cx
-                                .send_request(PromptRequest::new(&session_id, content))
-                                .block_task()
-                                .await
-                            {
-                                Ok(response) => {
-                                    let quota = turn_state.lock().quota_hits().take(&session_id.0);
-                                    plan_limit_outcome(&response, quota)
+                            let (retry_delay, retry_budget) = oauth_lock_retry_policy();
+                            let started = tokio::time::Instant::now();
+                            let mut attempt: u32 = 0;
+                            loop {
+                                attempt += 1;
+                                // A limit message from an earlier turn or failed
+                                // retry attempt is not this attempt's.
+                                turn_state.lock().quota_hits().clear(&session_id.0);
+                                let result = match turn_cx
+                                    .send_request(prompt_request.clone())
+                                    .block_task()
+                                    .await
+                                {
+                                    Ok(response) => {
+                                        let quota =
+                                            turn_state.lock().quota_hits().take(&session_id.0);
+                                        plan_limit_outcome(&response, quota)
+                                    }
+                                    Err(error) => {
+                                        turn_state.lock().quota_hits().clear(&session_id.0);
+                                        Err(events::AcpErrorDetail::from(error))
+                                    }
+                                };
+                                let Err(detail) = &result else {
+                                    if attempt > 1 {
+                                        log::info!(
+                                            "[acp] session {} prompt recovered after OAuth \
+                                             refresh lock on attempt {attempt}",
+                                            crate::logging::redact_session_id(&log_session.0)
+                                        );
+                                    }
+                                    return result;
+                                };
+                                if !is_oauth_refresh_lock_error(detail) {
+                                    return result;
                                 }
-                                Err(error) => {
-                                    turn_state.lock().quota_hits().clear(&session_id.0);
-                                    Err(events::AcpErrorDetail::from(error))
+                                if cancel_token.is_cancelled() {
+                                    log::info!(
+                                        "[acp] session {} OAuth refresh lock retry cancelled \
+                                         before backoff (attempt {attempt})",
+                                        crate::logging::redact_session_id(&log_session.0)
+                                    );
+                                    return Ok(StopReason::Cancelled);
+                                }
+                                if started.elapsed().saturating_add(retry_delay) >= retry_budget {
+                                    log::warn!(
+                                        "[acp] session {} prompt kept failing on the OAuth \
+                                         refresh lock past {retry_budget:?} ({attempt} attempts); \
+                                         failing the turn",
+                                        crate::logging::redact_session_id(&log_session.0)
+                                    );
+                                    return result;
+                                }
+                                log::info!(
+                                    "[acp] session {} prompt hit the transient OAuth refresh \
+                                     lock (attempt {attempt}); retrying in {retry_delay:?}",
+                                    crate::logging::redact_session_id(&log_session.0)
+                                );
+                                tokio::select! {
+                                    biased;
+                                    () = cancel_token.cancelled() => {
+                                        log::info!(
+                                            "[acp] session {} OAuth refresh lock retry cancelled \
+                                             during backoff (attempt {attempt})",
+                                            crate::logging::redact_session_id(&log_session.0)
+                                        );
+                                        return Ok(StopReason::Cancelled);
+                                    }
+                                    () = tokio::time::sleep(retry_delay) => {}
+                                }
+                                if started.elapsed() >= retry_budget {
+                                    log::warn!(
+                                        "[acp] session {} prompt kept failing on the OAuth \
+                                         refresh lock past {retry_budget:?} after backoff \
+                                         ({attempt} attempts); failing the turn",
+                                        crate::logging::redact_session_id(&log_session.0)
+                                    );
+                                    return result;
                                 }
                             }
                         },
@@ -1264,6 +1457,7 @@ pub(super) async fn run_command_loop(
                     no_turn
                 };
                 if stopped_working {
+                    host_plan_server.end_unprompted_work(&agent_id.0, &session_id.0);
                     crate::acp::events::emit_agent_working(&sinks, &agent_id, &session_id.0, false);
                 }
                 let _ = reply.send(result.map_err(|e| e.to_string()));
@@ -1299,6 +1493,7 @@ pub(super) async fn run_command_loop(
             AcpCommand::UpsertSubagent {
                 record,
                 content,
+                allow_resume,
                 reply,
             } => {
                 let slot = reply_slot(reply);
@@ -1311,11 +1506,12 @@ pub(super) async fn run_command_loop(
                     let now = crate::acp::session_persistence::now_millis();
                     let updates = {
                         let mut state = req_state.lock();
-                        super::native_subagents::orchestrated_updates(
+                        super::native_subagents::orchestrated_updates_with(
                             &mut state,
                             record,
                             content.as_deref(),
                             now,
+                            allow_resume,
                         )
                     };
                     let result = super::native_subagents::deliver_routed(
@@ -1387,10 +1583,11 @@ pub(super) async fn run_command_loop(
                     // the option value id the renderer picked.
                     //
                     // Issue #822: a session whose models came only from the legacy
-                    // `models` field is read-only. The pinned schema defines no
-                    // `session/set_model`, and a config-option call with the
-                    // guessed id `"model"` would only yield an agent error, so
-                    // fail fast without sending anything.
+                    // `models` field has no Model config option to set; it switches
+                    // with the legacy `session/set_model` request instead (Hermes
+                    // Agent). On success the updated list is fanned out as
+                    // `models_update`, so every client and the durable log (the
+                    // reload controls and the session index model) see it.
                     let (config_id, legacy_only) = {
                         let state = req_state.lock();
                         (
@@ -1399,11 +1596,36 @@ pub(super) async fn run_command_loop(
                         )
                     };
                     if legacy_only {
-                        log::info!(
-                            "[acp] session {} set_model rejected: models are legacy-only (read-only)",
-                            crate::logging::redact_session_id(&session_id.0)
-                        );
-                        send_reply(&task_slot, Err(LEGACY_MODEL_SWITCH_UNSUPPORTED.to_string()));
+                        let result = send_legacy_set_model(&req_cx, &session_id.0, &model_id).await;
+                        match &result {
+                            Ok(()) => {
+                                log::info!(
+                                    "[acp] session {} switched model via legacy session/set_model",
+                                    crate::logging::redact_session_id(&session_id.0)
+                                );
+                                let models = req_state
+                                    .lock()
+                                    .switch_legacy_model(&session_id.0, &model_id);
+                                if let Some(models) = models {
+                                    let event = events::ModelsUpdateEvent {
+                                        agent_id: req_agent_id,
+                                        session_id: session_id.clone(),
+                                        models,
+                                    };
+                                    events::fan_out(
+                                        &req_sinks,
+                                        Some(event.session_id.0.as_str()),
+                                        events::EVENT_MODELS_UPDATE,
+                                        &event,
+                                    );
+                                }
+                            }
+                            Err(_) => log::warn!(
+                                "[acp] session {} legacy session/set_model failed",
+                                crate::logging::redact_session_id(&session_id.0)
+                            ),
+                        }
+                        send_reply(&task_slot, result);
                         return;
                     }
                     let config_id = config_id.unwrap_or_else(|| "model".to_string());
@@ -1691,6 +1913,7 @@ pub(super) async fn run_command_loop(
                             (state.begin_close_session(&session_id.0), stopped_working)
                         };
                         if stopped_working {
+                            req_plan_server.end_unprompted_work(&req_agent_id.0, &session_id.0);
                             crate::acp::events::emit_agent_working(
                                 &req_sinks,
                                 &req_agent_id,

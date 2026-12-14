@@ -7,7 +7,7 @@ export interface PersistedEditorFile {
   filePath: string
   cursorPosition: { line: number; col: number }
   scrollTop: number
-  viewMode: 'code' | 'preview' | 'markdown'
+  viewMode: 'code' | 'preview' | 'split' | 'markdown'
   isDirty: boolean
   draftContent?: string
   lastModified: number
@@ -152,7 +152,10 @@ export function filterExpandedDirsByRoot(expandedDirs: string[], rootPath?: stri
   }
 
   const normalizedRoot = normalizePath(rootPath)
+  // A project at a filesystem root (`/`, `C:/`) already ends with its separator, so the
+  // prefix below would be a doubled one and match nothing.
+  const base = normalizedRoot.replace(/\/+$/, '')
   return expandedDirs
     .map((dir) => normalizePath(dir))
-    .filter((dir) => dir === normalizedRoot || dir.startsWith(`${normalizedRoot}/`))
+    .filter((dir) => dir === normalizedRoot || dir === base || dir.startsWith(`${base}/`))
 }

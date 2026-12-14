@@ -714,6 +714,20 @@ describe('AgentChatPanel restored-tab rehydration', () => {
     })
   })
 
+  it('shows Retry over the restore preload when a marked restore fails', async () => {
+    // The restore mark stays set while its history fetch has not settled; the
+    // failure must still reach the reader instead of hiding behind the preload.
+    indexRef.current = [{ id: 's1' }]
+    restoringRef.current = { s1: true }
+    mockOpen.mockRejectedValueOnce(new Error('spawn boom'))
+    render(<AgentChatPanel sessionId="s1" isVisible />)
+    await waitFor(() => {
+      expect(screen.getByText(/Failed to restore chat/)).toBeInTheDocument()
+    })
+    expect(screen.queryByRole('status', { name: 'Restoring chat' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  })
+
   it('announces a resuming banner while a closed session is being reopened', () => {
     seedLiveSession('s1')
     openingRef.current = { s1: true }
@@ -1699,6 +1713,13 @@ describe('AgentChatPanel failed-launch retry (story 5)', () => {
 describe('AgentChatPanel changed files', () => {
   beforeEach(() => {
     changedFilesArgsRef.current = []
+    // Earlier tests (e.g. the seamless-resume ones) can leave `s1` marked as
+    // opening/restoring; a restoring chat renders the preload instead of the
+    // status chips, so the changed-files read never runs.
+    openingRef.current = {}
+    restoringRef.current = {}
+    launchingRef.current = {}
+    toolCallsRef.current = {}
   })
 
   it('reads the changed files of the session cwd and tool calls', () => {
@@ -1736,6 +1757,16 @@ describe('AgentChatPanel changed files', () => {
 describe('AgentChatPanel filePathContext parity', () => {
   beforeEach(() => {
     chatMessageListPropsRef.current = null
+    // Bun shuffles describe blocks (randomize = true). Other blocks leave the
+    // session index, live sessions and restore marks set for 's1', which put
+    // it behind the "Restoring chat" preload so the message list never mounts.
+    // Start from the same clean store as the rehydration block.
+    sessionsMapRef.current = {}
+    indexRef.current = []
+    openingRef.current = {}
+    restoringRef.current = {}
+    launchingRef.current = {}
+    discoveredContextRef.current = {}
     // An empty chat shows the start hero instead of the message list.
     messagesRef.current = [{ id: 'm1', role: 'user', blocks: [{ type: 'text', text: 'hello' }] }]
   })
@@ -2371,6 +2402,13 @@ describe('AgentChatPanel live model picks', () => {
     mockSetConfigOption.mockReset()
     mockSetModel.mockReset()
     sessionsMapRef.current = {}
+    // A seamless-resume test can leave s1 restoring; the panel then renders
+    // the preload instead of the composer, and these picks read a stale
+    // composer callback from an earlier test.
+    openingRef.current = {}
+    restoringRef.current = {}
+    launchingRef.current = {}
+    chatInputBarPropsRef.current = []
     sessionRef.current = mockAcpSession({
       id: 's1',
       agentId: 'agent-1',

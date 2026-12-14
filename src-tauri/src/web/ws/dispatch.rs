@@ -49,6 +49,14 @@ pub(super) async fn route_request(req: WsRequest, env: &HandlerEnv) -> WsReply {
             // Idempotent re-auth — accept and succeed.
             WsReply::ok(id, Some(json!({})))
         }
+        // A signed device is answered by the connection's device gate before
+        // dispatch; a legacy or host-local socket has no registry approval to
+        // poll.
+        "get_auth_status" => WsReply::err_with_code(
+            id,
+            "AUTH_NOT_A_DEVICE",
+            "this connection does not carry a signed device",
+        ),
         // Application-level heartbeat: a client-emitted `ping` request keeps
         // the keepalive watchdog (`last_activity`) fresh through proxies that
         // strip WS-level Ping/Pong control frames (Cloudflare tunnels, etc.).
@@ -56,6 +64,29 @@ pub(super) async fn route_request(req: WsRequest, env: &HandlerEnv) -> WsReply {
         // before routing, so this handler only needs to round-trip a reply so
         // the client's request promise resolves (no timeout).
         "ping" => WsReply::ok(id, Some(json!({}))),
+        "pairing.create" => handle_pairing_create(id, &req.payload, env).await,
+        "push.config" => super::push::handle_push(id, "push.config", &req.payload, env).await,
+        "push.subscribe" => super::push::handle_push(id, "push.subscribe", &req.payload, env).await,
+        "push.unsubscribe" => super::push::handle_push(id, "push.unsubscribe", &req.payload, env).await,
+        "devices.list" => handle_devices_list(id, &req.payload, env).await,
+        "devices.revoke" => handle_devices_revoke(id, &req.payload, env).await,
+        "devices.approve" => handle_devices_approve(id, &req.payload, env).await,
+        "devices.reject" => handle_devices_reject(id, &req.payload, env).await,
+        "devices.set_access" => handle_devices_set_access(id, &req.payload, env).await,
+        "devices.request_changes" => handle_devices_request_changes(id, &req.payload, env).await,
+        "connect.status" => handle_connect_status(id, env).await,
+        "connect.link" => handle_connect_link(id, &req.payload, env).await,
+        "connect.unlink" => handle_connect_unlink(id, env).await,
+        "connect.settings" => handle_connect_settings(id, &req.payload, env).await,
+        "connect.github_repos" => handle_connect_github_repos(id, env).await,
+        "projects.ensure_repo" => handle_ensure_github_repo(id, &req.payload, env).await,
+        // Served by the read loop (`relay::conn`), which knows the peer; a
+        // request reaching here came another way and has none.
+        "http.invoke" => WsReply::err_with_code(
+            id,
+            crate::web::router::http_bridge::UNAVAILABLE_CODE,
+            "http.invoke is served only on a /ws connection",
+        ),
         "subscribe" => handle_subscribe(id, &req.payload, relay, out_tx, subscribed_clients).await,
         "list_persisted_sessions" => {
             handle_list_persisted_sessions(id, relay, history_mode).await
@@ -83,6 +114,9 @@ pub(super) async fn route_request(req: WsRequest, env: &HandlerEnv) -> WsReply {
         }
         "get_session_payload_tail" => {
             handle_get_session_payload_tail(id, &req.payload, relay, history_mode).await
+        }
+        "get_session_payload_before" => {
+            handle_get_session_payload_before(id, &req.payload, relay, history_mode).await
         }
         "recover_session_snapshot" => {
             handle_recover_session_snapshot(
@@ -160,6 +194,10 @@ pub(super) async fn route_request(req: WsRequest, env: &HandlerEnv) -> WsReply {
         "mark_chat_read" => handle_mark_chat_read(id, &req.payload, relay),
         // The canvas gateway's renderer leg (`canvas.rs`): mounts this
         // connection holds and its answers to forwarded canvas calls.
+        // The browser pane (`browser_pane.rs`), served by `--browser-host`.
+        pane if browser_pane::is_pane_request(pane) => {
+            browser_pane::handle(id, pane, &req.payload, env).await
+        }
         "canvas_mount" => handle_canvas_mount(id, &req.payload, env),
         "canvas_unmount" => handle_canvas_unmount(id, &req.payload, env),
         "canvas_reply" => handle_canvas_reply(id, &req.payload, env),
@@ -185,6 +223,14 @@ pub(super) async fn route_request(req: WsRequest, env: &HandlerEnv) -> WsReply {
         "add_claude_account" => handle_add_claude_account(id, &req.payload, acp).await,
         "rename_claude_account" => handle_rename_claude_account(id, &req.payload, acp).await,
         "remove_claude_account" => handle_remove_claude_account(id, &req.payload, acp).await,
+        // SSH profiles, keys, sessions and SFTP (`ssh.rs`), under the Tauri
+        // command names; `host_local` connections only.
+        t if SSH_WS_REQUESTS.contains(&t) => handle_ssh_request(id, t, &req.payload, env).await,
+        // LAN listener, tunnel and remote token (`listeners.rs`);
+        // `host_local` connections only.
+        t if LISTENERS_WS_REQUESTS.contains(&t) => {
+            handle_listeners_request(id, t, &req.payload, env).await
+        }
         "start_claude_link_login" => handle_start_claude_link_login(id, &req.payload, acp).await,
         "finish_claude_link_login" => handle_finish_claude_link_login(id, &req.payload, acp).await,
         "cancel_claude_login" => handle_cancel_claude_login(id, &req.payload, acp).await,
@@ -204,7 +250,8 @@ pub(super) async fn route_request(req: WsRequest, env: &HandlerEnv) -> WsReply {
         }
         // Antigravity Accounts: the Codex Account surface for Google logins.
         "list_antigravity_accounts" => handle_list_antigravity_accounts(id, acp).await,
-        "list_antigravity_usage" => handle_list_antigravity_usage(id, &req.payload, acp).await,
+        "list_antigravity_usage" => handle_list_antigravity_usage(id, acp),
+        "check_antigravity_usage" => handle_check_antigravity_usage(id, &req.payload, acp).await,
         "set_default_antigravity_account" => {
             handle_set_default_antigravity_account(id, &req.payload, acp).await
         }
@@ -290,6 +337,9 @@ pub(super) async fn route_request(req: WsRequest, env: &HandlerEnv) -> WsReply {
         }
         "store_delete" => {
             handle_store_delete(id, &req.payload, store, identity, env.carrier, relay).await
+        }
+        "store_migrate_legacy_device" => {
+            handle_store_migrate_legacy_device(id, &req.payload, env).await
         }
         "kill_agent" => handle_kill_agent(id, &req.payload, acp).await,
         "list_agents" => handle_list_agents(id, acp).await,

@@ -17,12 +17,15 @@ interface AntigravityAddAccountDialogProps {
   /** Names already in use, so suggestions skip them. */
   existingNames: string[]
   defaultAccountName: string | null
+  hasSignedInAccount: boolean
   /** Latest usage reads, to summarise the new Account when it is ready. */
   usage: Record<string, AntigravityAccountUsage>
   /** Called after the Account list changed (created, signed in, default). */
   onChanged: () => Promise<void>
   /** Read the new Account's usage after it signed in. */
   onSignedIn: (account: AntigravityAccountView) => Promise<void>
+  /** Persist the new default Account and propagate to follower Projects. */
+  onSetDefault?: (accountId: string) => Promise<void>
 }
 
 /**
@@ -32,22 +35,24 @@ interface AntigravityAddAccountDialogProps {
  */
 export function AntigravityAddAccountDialog({
   usage,
+  onSetDefault,
   ...props
 }: AntigravityAddAccountDialogProps): React.JSX.Element {
   const provider: AddAccountProvider<AntigravityAccountView> = {
-    name: 'Antigravity',
+    id: 'antigravity',
     create: async (name) => {
       const created = await antigravityAccountsApi.add(name)
       return { id: created.id, name: created.name, builtin: false, signedIn: false }
     },
-    setDefault: (id) => antigravityAccountsApi.setDefault(id),
+    setDefault: (id) => (onSetDefault ? onSetDefault(id) : antigravityAccountsApi.setDefault(id)),
     summary: (account) => {
       const read = usage[account.id]
       const primary = primaryAntigravityWindow(read)
       return {
         plan: planLabel(read?.planType ?? null),
         usageLabel: primary ? antigravityWindowLabel(primary) : 'Usage',
-        usageValue: primary ? `${Math.round(primary.percent)}% used` : 'not started'
+        // Usage is read only by the row's Check usage button.
+        usageValue: primary ? `${Math.round(primary.percent)}% used` : 'not checked yet'
       }
     },
     renderSignIn: ({ account, onSignedIn, onFailed, onCancel, setLocked }) => (

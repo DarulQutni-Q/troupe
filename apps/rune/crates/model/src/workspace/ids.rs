@@ -91,6 +91,12 @@ pub fn normalize_path(path: &str) -> String {
     }
 }
 
+/// [`normalize_path`] without the lowercasing: the form to read the file at.
+#[must_use]
+pub fn canonical_path(path: &str) -> String {
+    canonicalize(path)
+}
+
 fn canonicalize(path: &str) -> String {
     if path.is_empty() {
         return String::new();
@@ -209,7 +215,9 @@ fn resolve_dot_segments(path: &str) -> String {
         }
     }
     let joined = kept.join("/");
-    let slash = if !joined.is_empty() && !root.ends_with('/') {
+    // A UNC server/share root has no trailing slash of its own. A relative
+    // path has no root at all, so it must not gain a leading slash.
+    let slash = if !root.is_empty() && !joined.is_empty() && !root.ends_with('/') {
         "/"
     } else {
         ""

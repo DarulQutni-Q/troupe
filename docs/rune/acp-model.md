@@ -81,7 +81,7 @@ TypeScript lines are whole files, comments included. Every path below is under
 | `components/chat/terminal-output.ts` | 48 | `acp/tool_call.rs` | state | 1 |
 | `lib/github-handoff/read-only-guard.ts` `splitReadOnlyGuard` | 61 | `acp/transcript.rs` | state | 1 |
 | `components/chat/handoff-summary.ts` `stripHandoffPreamble` | 491 | `acp/transcript.rs` | state | 1 |
-| `lib/skills-wire-reverse.ts` `wireBlocksToDisplay` | 227 | `composer` (R6 composer unit) | state | composer unit |
+| `lib/skills-wire-reverse.ts` `wireBlocksToDisplay`, with the reverse halves of `lib/conversation-envelope.ts`, `composer/note-tokens.ts`, `composer/tool-tokens.ts` and `composer/selection-context.ts` | 227 | `acp/wire_display.rs` (skills, file links, selection quotes, the blocks), `acp/wire_labels.rs` (chat and note envelopes and labels, tool text) | state | WS6 |
 | `helpers.ts` | 2,523 | split by caller: transcript predicates to `transcript.rs`, turn-end helpers to `turn.rs`, prepared-slot and launch helpers to `launch.rs` | state | 1 to 8 |
 | `shared-state.ts` (seq counter, watermarks, replay floors) | 1,149 | `acp/book.rs` (`State::book`) | state | 1 |
 | `shared-state.ts` (`persistSession`, collectors, warm pool, spawn signatures, `ensureLiveAgent`) | (same file) | effects; the warm-pool and spawn maps go to `launch.rs` | effect | 7, 8 |
@@ -91,6 +91,9 @@ TypeScript lines are whole files, comments included. Every path below is under
 | `live-turn.ts` | 153 | `acp/session.rs` | state | 6 |
 | `slices/prompt.ts` permission, question and elicitation handlers | 1,671 | `acp/approvals.rs` | state; `respond_*` are socket effects | 2 |
 | `slices/prompt.ts` (`_onPromptComplete`, `scheduleTurnEnd`, `_onAgentWorking`, `_onBackgroundCommands`) and `lib/agent-chat-notify.ts` `bumpTurnEndNotice` | (same) | `acp/turn.rs` | state; the deferred close and the queued send are effects | 3 |
+| `lib/agent-chat-notify.ts` `decideAgentChatNotifications` and the deferred finish in `hooks/use-agent-chat-notification.ts` | 328 | `notify/chat.rs` (the snapshot reads this store; the app delivers) | state; posting a notification is the app's | R15c |
+| `stores/reload-chat.ts` (`reloadAgentChat`, `reloadChatBlockedReason`), `retryCrashedSession` in `slices/session.ts`, the `stoppedWorkText` of `ReloadChatConfirmDialog` | 280 | `acp/restart.rs` | state; the kill or close, the reopen and the resend are effects | R15g |
+| `stores/agent-update-orchestration.ts` (`teardownConfigForUpdate`, `applyAgentUpdateFlow`, `pendingRestartVersionsAfterSpawn`), `deleteAgentConfig`'s teardown, `lib/agents/agent-update-utils.ts`, `acp-registry.ts`, `use-acp-registry-catalog.ts` | 300 | `acp/agent_update.rs`, `settings/agents.rs` | the teardown is state plus kill effects; the update is a step machine the app drives (`settings_agents.rs`) | R15h |
 | `slices/prompt.ts` (send, cancel, queue, send-now, busy retry) and `../prompt-queue-orchestration.ts` | (same) + 277 | `acp/prompt.rs` | state; the dispatch, the cancel and the retry timer are effects | 5 |
 | `slices/prompt-reconcile.ts` | 173 | the client crate's command ledger, plus a `waiting to confirm` state | the resend is the ledger's | 11 |
 | `pending-permission-sync.ts` | 146 | `acp/approvals.rs` | state | 6 |
@@ -260,7 +263,8 @@ Each PR stays under 50 files, adds its vectors, and is green on its own.
      in flight. The open reads the full payload (`readSessionPayload`) and
      installs the chat closed: the controls the client lacks come from the
      payload, hidden turns and their tool cards are dropped, user bubbles
-     lose the read-only guard and a handoff preamble, the open turn comes
+     lose the read-only guard and a handoff preamble and read their wire
+     framing back as chips (`wire_display.rs`), the open turn comes
      from `turnActive` or a trailing unanswered prompt, the last turn's
      error (provider wording, stop-reason note) shows, a placeholder title
      gives way to the index's, the payload's commands apply, and the newest
@@ -283,7 +287,7 @@ Each PR stays under 50 files, adds its vectors, and is green on its own.
      prompt queued meanwhile goes out when the open ends. Not here: the
      tail-first fetch (`loadSessionPayloadTail`; the full payload is read),
      the web client's adoption of a host-owned agent and
-     `ACP_SESSION_OWNED_BY_OTHER`, the switch redirect and re-splice, the
+     `ACP_SESSION_OWNED_BY_OTHER` (the switch redirect and re-splice are 9e), the
      config reload, the Claude, Codex and Antigravity account reuse scope,
      the reopened chat's own model restore (`restoreReopenedChatSelection`,
      it needs `applyPendingLauncherOptions`), the 3 s capability wait (an
@@ -447,10 +451,83 @@ Each PR stays under 50 files, adds its vectors, and is green on its own.
      agent that already owns the chat, and an unknown config each stamp
      `Could not switch agent: …` on the chat. An armed chat gets
      `switching: { toConfigId, status: 'pending' }` and its target warms
-     through `prepareChat` (silent). Not here: `setSwitchPendingOption`,
-     `switchAgent` (the handoff summary, the transcript splice, the new
-     session and the first prompt) and the reopen's switch redirect and
-     re-splice.
+     through `prepareChat` (silent). A chat with no `cwd` arms and then
+     fails with `actionRejected`, where the TypeScript throws the engine's
+     `TypeError` from `cwd.trim()` (a unit test, since the text differs per
+     engine).
+   - 9c, armed picks (R6a-7). `setSwitchPendingOption` merges a composer
+     pick into `switching.pendingOptions` (a model pick keeps only the
+     mode-category values, read from the target's warm session or else its
+     options cache) and saves it under the target config, with the scoped
+     values under the armed model (`modelValuesPatch`). Nothing goes to the
+     chat's current agent. A pick with no switch armed is logged and dropped.
+     Once `switchAgent` runs, a pick is logged and dropped: the switch
+     already read the picks for its new session.
+   - 8d, launcher picks (R6a-7, `acp/launcher_options.rs`).
+     `applyPendingLauncherOptions` sets a launcher's or an armed switch's
+     picks on the new session, one set command at a time on a `Book::runs`
+     id: the mode unless current, the model (native `setModel`, falling back
+     to the model config option; a model the session lacks toasts and skips
+     its scoped values), then each value the session advertises and does not
+     already show. Each failure is logged and the next pick still goes. After
+     a native model switch with values still to set it waits for the
+     re-advertise (`waitForReadvertisedOptions`); the recorder cannot reach
+     that wait, whose loop only ends on the mocked clock. Not here: the
+     `restore` form the reopened chat's model restore uses.
+   - 9d, the switch (R6a-7, `acp/switch_run.rs`, `acp/handoff.rs`,
+     `acp/splice.rs`). `switchAgent`, and a `sendPrompt` or
+     `sendPromptBlocks` on an armed chat, which runs it with the draft and
+     gets no answer. The busy gate, an unknown config and the owning agent
+     refuse as arming does; a stopped chat may continue on its own config.
+     A second switch of the same chat while one runs answers null. The
+     handoff summary (`buildHandoffSummary`: the last 12 turns, the first
+     user line kept as the intent, an omission note, a 4000-character body
+     with the newest lines kept, tool one-liners from `describeToolCall`,
+     plan fences stripped) goes before the draft; the composer's own blocks
+     follow it swept of token sentinels. The draft record is deleted
+     (`deletePersisted`). Then `ensureLiveAgent` (`Caller::Switch`),
+     `createSession` (`CreateCaller::Switch`, with the chat's worktree), the
+     armed picks (8d), and the marker (`recordAgentSwitch`, answered like an
+     agent command; a failure toasts and the switch goes on). The old
+     transcript is spliced in front of the new session's (`switch-splice:`
+     ids, a negative seq band, one separator, fabricated when the host's
+     marker has not arrived; streaming bubbles settle and running tool
+     cards fail), the plan follows, and the live window trims. An open tab
+     is remapped (`remapChatTab`). The handoff prompt takes over no bubble
+     of its own: a draft shows as one, a summary-only prompt shows none and
+     its echo is dropped (`handoffOnlyTurnIds`). Its answer, a busy host or
+     a lost reply finish the switch; a definite failure banners the new
+     session (`Could not deliver the handoff prompt: …`). Finishing detaches
+     the old agent's reuse keys, appends the target to the old row's
+     `agents`, stamps the continuation and clears `switching`. A failure
+     before the new session exists rolls back: the old chat shows
+     `Could not switch agent: …`, and an agent spawned for the switch alone
+     is killed. Not here: the composer's token rendering in the summary
+     (`sanitizeDisplayText`, `serializeSelectionContexts`, composer unit).
+   - 9e, the switched reopen (R6f, `acp/reopen_switch.rs`). After a
+     history open installs its payload, `redirectSwitchedReopen` follows
+     the last marker that names a new session and its config. Each hop is a
+     fresh read (`loadFreshSourcePayload`: `reloadSessionPayload`, then
+     `readSessionPayload` when the host has none or its re-read fails, which
+     logs a warning). The walk follows at most 8 markers and stops at a hop
+     with no payload or one whose marker points at a session already
+     opening. When the last session's own chain cannot be read and that
+     session is opening, the redirect gives up and warns. Otherwise the
+     last session opens through `openHistorySession` (an active one needs
+     no open), every hop's transcript is spliced under it oldest first
+     after its live splice is dropped, the hops' watermarks count, the
+     queue moves to it, an open tab is remapped, and the original open
+     answers once the moved queue flushed. A failed open of the last
+     session warns and reopens the chat as it is. A chat that is not
+     redirected runs `respliceLiveSwitchTarget`: it walks back through the
+     live switch link, else the payload's `continuedFrom`, reading each
+     source fresh, and splices each source's band with its marker (the
+     live one, the source's own, or one made from the index's configs and
+     the target's `createdAt` or the source's `lastActivityAt`) in front of
+     the chat. A source with no payload stops the walk with an info log.
+     The splice applies only while the open is current. 19 vectors
+     (`acp-scenarios-reopen-switch.ts`); a mutation check is in the R6f
+     report.
 10. MCP, import, discovery, one-shot collectors.
     - 10a (R6a-4). The MCP slice. Every disk, probe and OAuth call is an
       effect (`loadMcpServers`, `saveMcpServers`, `probeMcpServer`,
@@ -529,6 +606,21 @@ Each PR stays under 50 files, adds its vectors, and is green on its own.
       answer. The recorder never reaches a timer, so `oneshot_tests.rs`
       checks them. `State::selected_agent_config_id` stands in for the
       config slice's selection.
+    - 10d, small leftovers (R6a-7). `setSelectedAgentConfigId` sets that
+      selection. `retargetWarmPool` cancels the warm sessions of other
+      configs in the same folder (the folder compared normalized) and seeds
+      the target's pool silently. `_onBrowserStopChanged` is
+      `setBrowserStopped`, true only for a literal `true`.
+      `respondBrowserConsent` takes the ticket out of the queue and sends
+      `answerBrowserConsent`, answered like an agent command with the
+      result. `ok` and `stale` end it; `too_early`, `refused` or a failed
+      call put the ticket back and toast, and a refusal is logged. A drain
+      and a seed in one step are separate vectors: their TypeScript
+      promises interleave by microtask depth, which the replay's in-order
+      answers do not reproduce. The views' one-line predicates
+      (`isBackgroundWorkBlock`, `sessionProjectId` and the rest the audit
+      below lists) are in `acp/queries.rs`; they read state and emit
+      nothing, so `queries_tests.rs` checks them instead of vectors.
 11. The user's own control picks (`setMode`, `setModel`, `setConfigOption`,
     `pickModel`), the saved-pick heal, and the prompt reconcile mapped onto
     the client crate's command ledger. Split in two:
@@ -603,22 +695,87 @@ so the replay drops `retryQueueAfter` before it compares.
 
 ## Not ported yet, on purpose
 
-- `wireBlocksToDisplay` on the `user_prompt` echo. It reverses the composer's
-  wire framing (skill paths, file tokens, conversation envelopes) and belongs
-  to the composer unit, which ports `lib/composer/`. The model keeps the
-  echo's blocks as sent; the vectors use prompts without framing.
-- `handoffOnlyTurnIds` on the echo. PR 9.
+- `wireBlocksToDisplay` is ported (WS6): `turn::normalize_user_message` runs it
+  on every user bubble that history install, an older page or a finished
+  stream produces, and the `user_prompt` echo runs it before the dedup, as the
+  store does. A resumed chat or a prompt another client sent shows the user's
+  text and chips, not the `# Agent Skills` framing, file markers or chat, note
+  and canvas envelopes. Still not ported: the stale-recovery fold of
+  `index.ts` (Rune installs no recovery snapshot) and the `comu` (Computer
+  Use) tool pill, which the Rune composer has no pill for, so its instruction
+  text stays text.
 - On `prompt_complete`: the update of the in-memory payload cache (PR 6).
 - In sending: the warm-pool promotion
   wait and the launch's `skipUserAppend` and `leadsQueue` (PR 8), the
   history-open wait (`openingHistoryIds`, PR 6), the read-only guard from the
   chat's GitHub link (the model reads it from the transcript only), the
-  re-auth after an expired token, the armed agent switch (PR 9), and
+  re-auth after an expired token, and
   send-now's 5 s wait timeout.
 
 On a closed session the model does not yet run the reload hand-off
 (`reloadInFlight`, PR 9) or the drop of an empty warm-pool session
 (`ephemeralSessionIds`, PR 8).
+
+## Unported exports (audit, R6a-7)
+
+Checked on 2026-11-24 against `src/renderer/stores/acp-store/` at
+`fc90e4627` plus the R6a-7 stack. Two lists: the store's actions with no
+`acp::Event`, and the runtime exports (not types) that code outside the store
+imports. An export not listed is either ported or private to the store. Each
+row is **deferred** (a slice still to port), **React-only** (glue the Rune app
+does its own way), or **missing** (a gap with no slice planned yet).
+
+### Store actions without an `acp::Event`
+
+| Action | Status | Why |
+|---|---|---|
+| `startChat`, `startQuickChat`, `finalizeChatLaunch` | deferred | The launch flow (PR 8, rest). It needs the placeholder (8a), `ensureLiveAgent`, `createSession`, the warm-pool claim and `applyPendingLauncherOptions`, all ported now. It is the largest slice left. |
+| `retryFailedLaunch` | ported (WS6, the failure path) | `acp/launch_failed.rs` (the `finalizeChatLaunch` catch: the placeholder stays, stamped `error` with `${label}: ${detail}` and the record Retry needs; `Event::RetryFailedLaunch` and `RestampFailedLaunch`) and the app's `launch_failed.rs` (the spawn and `session/new` run again, the new chat takes the failed chat's tab). Not ported: the failed row in the rail (the rail reads the host's list, not the in-memory index), the cancellation tombstone for a delete mid-retry (`cancelledChatLaunches`), and the launch of a hand-off, which keeps its rollback. |
+| `retryCrashedSession` | ported | `Event::RetryCrashedSession` (`acp/restart.rs`: a fresh agent through `forceNewAgent`, the last own prompt resent through `queries::last_own_user_prompt_blocks`); the app starts it at `chat_lifecycle.rs` `retry_stopped`. The reload hand-off it checks first (`reloadInFlight`) is still missing, as listed below. |
+| `openDiscoveredSession` | missing | Continues a `session/list` result through load or resume. Discovery (10b) is ported, but this open is not, and with it the `discoveredReopenContexts` record and the "Failed to restore agent chat. Retry restore" bar of `AgentChatPanel` (it has no Rune trigger without the open). |
+| `loadAgentConfigs`, `saveAgentConfig`, `deleteAgentConfig` | deferred | The config slice (`slices/config.ts`). Until then the app sets `agentConfigs` through `agentConfigsChanged`. |
+| `detachAgentForNewCredentials` | deferred | `applyAgentUpdate` is ported (R15h: `settings::agents::Updates` and `acp/agent_update.rs`). |
+| `testConnection` | deferred | Spawns and kills a throwaway agent for the settings form; config slice. |
+| `loadSessionIndex` | ported as effects | `refreshSessionIndex` asks the app, and `applySessionIndexSnapshot` (6b) answers. |
+| `flushLiveSessionSaves` | React-only | The `beforeunload` flush of queued payload writes. Rune's app owns its own shutdown flush. |
+| `prioritizeResync` | React-only | Forwards to the web transport's resubscribe order. The Rune client crate owns its reconnect. |
+| `_onBrowserConsentTicket` | ported | Runs inside `_onPermissionRequest`, where the store calls it. |
+| `setSelectedAgentConfigId`, `retargetWarmPool`, `_onBrowserStopChanged`, `respondBrowserConsent` | ported (R6a-7) | 10d, in the PR that adds this audit. |
+
+Two store functions that are not exports are ported too (R6f, 9e): the
+reopen's switch redirect (`redirectSwitchedReopen`) and the re-splice after
+a reinstall (`respliceLiveSwitchTarget`), in `acp/reopen_switch.rs`.
+
+The first table comes from comparing the action names of `AcpState` in
+`types.ts` with the `rename` names of `acp::Event`; `complete` and `reject`
+in that diff are fields of a nested type, not actions.
+
+### Runtime exports used outside the store
+
+| Module | Export | Status | Why |
+|---|---|---|---|
+| `index` | `useAcpStore`, `useAcpMessages`, `useAcpSession`, `useAgentIcon`, `useAgentIdentity`, `useAgentTemplateId`, `useConfigWarmState`, `usePromptQueue`, `useSessionIndexTitle`, `useSessionUsage` | React-only | Zustand selectors. Rune views read `acp::State`. |
+| `index` | `initAcpEventListeners` | React-only | Event wiring. The app crate feeds `acp::step`. |
+| `index` | `switchBlockedReason`, `BACKGROUND_COMMANDS_BLOCK_REASON`, `BACKGROUND_SUBAGENTS_BLOCK_REASON`, `sessionTurnBusy`, `configIdForAgentId`, `agentReuseKey`, `prepareChatKey`, `runsCurrentLaunch`, `renewAgentCredentials`, `historyOpenInFlight`, `plainLastError`, `persistComposerOptions` | ported | `State::switch_blocked_reason`, `Session::turn_busy`, `State::config_id_for_agent`, `reuse_key.rs`, `warm::prepare_chat_key`, `State::runs_current_launch`, `Event::RenewAgentCredentials`, `HistoryBook::opening`, the `lastError` writes, `Effect::PersistComposerOptions`. |
+| `index` | `isBackgroundWorkBlock`, `hasModelRelevantOptionsCache`, `isEphemeralAcpSession`, `mcpServerDeletionCount`, `sessionProjectId`, `configIdFromReuseKey`, `lastOwnUserPromptBlocks` | ported (R6a-7) | `acp/queries.rs`: free functions for the pure predicates, `State` methods for the reads of the book, and `State::mcp_deletions`. Checked by `queries_tests.rs`. |
+| `index` | `ChatLaunchCancelledError` | deferred | The launch flow; the failure path keeps its chat without the cancellation tombstone (see `retryFailedLaunch`). |
+| `lib/no-project-chat.ts` | `noProjectChatKind` (`older`) | ported (WS6) | `State::is_older_chat` (`acp/older_chat.rs`): an older chat is read-only, its composer disabled with "This older chat is read-only" (`AgentChatPanel`'s `olderReadOnly`). The model reads the chat's own project and kind, not the quick view's `readOnly` flag; Rune has no Older chats rail group yet, so an older chat opens only through its route or the chat list. |
+| `helpers` | `SWITCH_SPLICE_ID_PREFIX`, `prepareChatKey` | ported | `splice::SPLICE_PREFIX`, `warm::prepare_chat_key`. |
+| `helpers` | `isResumeFailureError`, `sessionProjectId` | ported (R6a-7) | `queries::is_resume_failure_error`, `State::session_project_id`. |
+| `composer-options` | `readComposerOptions`, `savedModelValues`, `savedAgentWideValues`, `modelValuesPatch`, `agentWideValues` | ported | `Effect::ReadComposerOptions`, `restore.rs`, `switch.rs`. |
+| `composer-options` | `isScopedOption`, `liveOptionValues`, `unscopedValues`, `latestArmedPick`, `nextPickSeq` | deferred | The model selector's helpers, for the composer unit. |
+| `chat-reuse-scope` | `readOwnChatAccount`, `readOwnCodexChatAccount`, `readOwnAntigravityChatAccount` | deferred | The per-chat Claude, Codex and Antigravity account scope. It is not ported in history open either (6d). |
+| `live-turn` | `isLaunchPlaceholderSessionId`, `isLiveLaunchSession`, `noteDroppedLaunchPlaceholders`, `partitionRestoredAgentChatIds` | deferred | The launch placeholders the workspace restore reads; with the launch flow. |
+| `reload-guard` | `reloadInFlight`, `liveSiblingCount` | missing | The reload hand-off on a closed session. |
+| `shared-state` | `liveSwitchSources` | ported | `SwitchBook::live_sources`. |
+| `shared-state` | `recordCurrentLaunch` | deferred | The launch signature the account switcher records; with the launch flow. |
+| `registry-mcp-fingerprints` | `recordRegistryMcpServers`, `registryMcpServersMatch` | ported | `Book::registry_mcp` and the warm-pool claim's check. |
+| `ephemeral-ids` | `ephemeralSessionIds` | ported | `Book::ephemeral_sessions`. |
+| `subagent-lifecycle` | `cancelRunningSubagents` | ported | `acp/subagent.rs`. |
+| `session-agent-config` | `sessionAgentConfigId` | ported | The Antigravity plan-limit attribution in `acp/agents.rs`. |
+| `slices/agent` | `isAnyAgentAuthInFlight` | ported (R6a-7) | `State::is_any_agent_auth_in_flight`. |
+| `model-catalog` | `readModelCatalog` | React-only | The selector reads the saved catalog from persistence. Rune reads it the same way the app reads other records. |
+| `rate-limit` | `withRateLimit` | ported | The rejected rate limit on `agent_error` (7a) and the usage writes. |
 
 ## CI
 
@@ -669,6 +826,11 @@ its pinned sources match a path glob of both workflows.
   `releaseHeld` step, which answers the oldest held command with `reply`;
   that is how a vector interleaves a close with a delete, or a durability
   probe with a close.
+- `context.openChatTabs` also decides which tabs a pane shows: a consent
+  ticket brings an open chat's tab forward (`revealChatTab`, logged), and a
+  switch remaps an open tab (`remapChatTab`). The model cannot see which
+  tab is active, so the app skips an active one.
+- A persisted record's delete is `deletePersisted`.
 - `context.projects` is the project store's list; a `setProjects` step
   replaces it, `agentConfigsChanged` replaces `agentConfigs`, and
   `renewAgentCredentials` calls the module function. The spawn bookkeeping

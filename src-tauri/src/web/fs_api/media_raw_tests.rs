@@ -3,6 +3,7 @@ use std::sync::Arc;
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use axum::Router;
+use futures::StreamExt;
 use tower::ServiceExt;
 
 use super::{hold_slot, MAX_CONCURRENT_RAW};
@@ -215,6 +216,26 @@ async fn multi_chunk_bodies_arrive_whole_and_release_their_read_slot() {
 }
 
 #[tokio::test]
+async fn polling_a_finished_multi_chunk_body_again_does_not_panic() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("frame.png");
+    let payload: Vec<u8> = (0..700 * 1024).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&file, &payload).expect("write");
+
+    let resp = get(app(dir.path(), None), file.to_str().expect("utf8"), None).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let mut stream = resp.into_body().into_data_stream();
+    let mut got: Vec<u8> = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        got.extend_from_slice(&chunk.expect("chunk"));
+    }
+    assert_eq!(&got[..], &payload[..]);
+    // The HTTP stack polls once more after the stream ends; an unfused
+    // `unfold` panics on that poll (issue #2128).
+    assert!(stream.next().await.is_none());
+}
+
+#[tokio::test]
 async fn empty_path_query_is_400_invalid_path() {
     let dir = tempfile::tempdir().expect("tempdir");
     let resp = get(app(dir.path(), None), "", None).await;
@@ -244,4 +265,36 @@ async fn a_held_slot_frees_at_its_deadline_and_on_drop() {
     assert_eq!(permits.available_permits(), 0);
     drop(finished);
     assert_eq!(permits.available_permits(), 1);
+}
+
+#[tokio::test]
+async fn fresh_auth_directory_protects_only_exact_secrets_before_challenges() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth = Arc::new(WebAuth::new(WebAuthToken::new("legacy").unwrap()));
+    auth.challenge_dir.set(dir.path().into()).unwrap();
+    let router = router_with_static(
+        Arc::new(AcpManager::new(vec![])), crate::web::test_pty_manager(),
+        Arc::new(WsRelaySink::new()), Arc::new(ProjectRegistry::new()),
+        dir.path(), false, false, Some(auth), OriginPolicy::default(), None,
+    );
+    std::fs::create_dir_all(dir.path().join("remote")).unwrap();
+    for name in ["remote/identity.json", "remote/devices.json", "remote/vapid.json", "web-auth-token", "host-local.token", "remote/routes.json", "project.svg"] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, "{}").unwrap();
+        for route in ["read", "raw"] {
+            let query: String = url::form_urlencoded::byte_serialize(path.to_str().unwrap().as_bytes()).collect();
+            let response = router.clone().oneshot(Request::builder().uri(format!("/fs/{route}?path={query}"))
+                .header("authorization", "Bearer legacy").body(Body::empty()).unwrap()).await.unwrap();
+            if name == "remote/routes.json" || name == "project.svg" {
+                if route == "raw" && name == "remote/routes.json" {
+                    assert_eq!(json_body(response).await["code"], "UNSUPPORTED_MEDIA");
+                } else {
+                    assert_eq!(response.status(), StatusCode::OK);
+                    if route == "read" { assert_eq!(json_body(response).await["success"], true); }
+                }
+            } else {
+                assert_eq!(json_body(response).await["code"], if route == "raw" { "READ_ERROR" } else { "FORBIDDEN" });
+            }
+        }
+    }
 }

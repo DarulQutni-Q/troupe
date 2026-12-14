@@ -11,6 +11,14 @@
 //! directly to a session via the WS URL. Auth / token-gating land in Epic 2.
 
 pub mod cloudflared;
+pub mod connect_pairing;
+pub mod connect_relay;
+pub mod connect_relay_auth;
+pub mod connect_service;
+pub mod e2ee;
+pub mod relay_channel_tag;
 pub mod host;
+pub mod tunnel_config;
 
 pub use host::{RemoteAccess, RemoteBindMode, RemoteServerState, RemoteStatus, SharedLiveData};
+pub use tunnel_config::TunnelMode;

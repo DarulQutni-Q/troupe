@@ -46,6 +46,7 @@ impl McpError {
     pub(super) fn rejected(&self) -> Effect {
         Effect::ActionRejected {
             message: self.shown(),
+            request: None,
         }
     }
 }
@@ -159,6 +160,9 @@ pub(crate) struct McpBook {
     pub(super) reprobe_after: BTreeSet<String>,
     /// Names of the flows this step aborted, whose cancel is still to log.
     pub(super) aborted: Vec<String>,
+    /// `loadMcpServers` was asked while a read was in flight: the re-read runs when that read
+    /// answers. React awaits its reload; dropping the ask left a fresh install missing.
+    pub(super) reread: bool,
 }
 
 pub(super) fn id_of(server: &Object) -> &str {
@@ -197,7 +201,8 @@ impl State {
         self.mcp_servers.iter().find(|server| id_of(server) == id)
     }
 
-    pub(super) fn mcp_deletions(&self, id: &str) -> u64 {
+    /// `mcpServerDeletionCount`.
+    pub fn mcp_deletions(&self, id: &str) -> u64 {
         self.book.mcp.deletions.get(id).copied().unwrap_or(0)
     }
 
@@ -209,7 +214,14 @@ impl State {
     }
 
     /// `loadMcpServers`.
-    pub(crate) fn load_mcp_servers(&self, fx: &mut Vec<Effect>) {
+    pub(crate) fn load_mcp_servers(&mut self, fx: &mut Vec<Effect>) {
+        if self.mcp_read_pending {
+            // The read will replace the list this one would have read anyway: keep the ask and
+            // run it after that answer, as React's `await loadMcpServers()` does.
+            self.book.mcp.reread = true;
+            return;
+        }
+        self.mcp_read_pending = true;
         fx.push(Effect::LoadMcpServers { reload: false });
     }
 
@@ -317,6 +329,7 @@ impl State {
         env: &mut Env<'_>,
         fx: &mut Vec<Effect>,
     ) {
+        self.mcp_read_pending = false;
         match outcome {
             Ok(list) => {
                 self.mcp_servers = objects(&list);
@@ -334,6 +347,7 @@ impl State {
                 fx.push(Effect::Toast {
                     level: "error".into(),
                     message: "Could not load MCP servers. Try reopening Settings.".into(),
+                    detail: None,
                 });
             }
             Err(_) => {}
@@ -341,6 +355,11 @@ impl State {
         if reload {
             self.book.mcp.reloading = false;
             self.run_mcp_writes(env, fx);
+        }
+        // A read asked for while this one was in flight runs now, on its answer.
+        if std::mem::take(&mut self.book.mcp.reread) {
+            self.mcp_read_pending = true;
+            fx.push(Effect::LoadMcpServers { reload: false });
         }
     }
 
@@ -388,6 +407,7 @@ impl State {
         self.mcp_tools_loaded.remove(id);
         self.mcp_probing.remove(id);
         self.mcp_probe_error.remove(id);
+        self.mcp_server_info.remove(id);
     }
 
     /// The shared registry another browser or device saved.
@@ -416,6 +436,7 @@ impl State {
         self.mcp_tools.insert(id.clone(), json!([]));
         self.mcp_tools_loaded.insert(id.clone(), json!(false));
         self.mcp_probe_error.remove(&id);
+        self.mcp_server_info.remove(&id);
         if server.get("enabled") != Some(&json!(false)) {
             self.probe_mcp_server(&id, fx);
         }
@@ -486,9 +507,11 @@ impl State {
             self.mcp_tools.insert(id.clone(), json!([]));
             self.mcp_tools_loaded.insert(id.clone(), json!(false));
             self.mcp_probe_error.remove(&id);
+            self.mcp_server_info.remove(&id);
             return;
         };
         let status = result.get("status").cloned();
+        set_or_remove(&mut self.mcp_server_info, &id, result.get("serverInfo").cloned());
         set_or_remove(&mut self.mcp_probe_status, &id, status.clone());
         set_or_remove(&mut self.mcp_tools, &id, result.get("tools").cloned());
         self.mcp_tools_loaded.insert(id.clone(), json!(true));

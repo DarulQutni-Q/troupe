@@ -218,3 +218,232 @@ grammar draws a key's quotes as punctuation.
   JavaScript, so the two Rune clients would colour code differently.
 
 **Source.** R6b (`reports/R6b.md`). Tools: `tools/parity/highlight/`.
+
+## Code editor buffer
+
+**Answer.** `troupe-editor` keeps one file in a `ropey` rope (default
+features off, so only `\n` breaks lines, as in CodeMirror) with snapshot undo:
+each undo step is a clone of the rope before the edit, which shares every node
+the edit did not touch. Every user action is a `Command` that `Editor::apply`
+runs, so tests replay recorded input. One caret, because the React editor does
+not turn on `allowMultipleSelections`. Steps join as CodeMirror's `history()`
+joins them: the same kind of edit, from the caret the last one left, within
+500 ms. Soft wrap breaks lines by columns, because the editor face is
+monospace.
+
+**Candidates weighed (one sequential pass; workers spawn no subagents).**
+
+- Snapshot undo (chosen). Undo cannot drift from the text, because it restores
+  the text it saved. A step costs a few rope nodes, about 1 to 4 KB (inferred
+  from ropey's node size). The R0 spike measured undo p95 at 6.08 ms at 1 MB.
+- Inverse-change undo (CodeMirror's `ChangeSet` shape): smaller steps, but
+  every edit kind needs an inverse that must be right, and a wrong one corrupts
+  the file. The memory win does not matter at 10,000 steps.
+- Pixel wrap through `text::measure` per line, as `TextEdit` does. Rejected:
+  the caret and Up and Down would need Rune's layout to place them. Column
+  wrap needs no layout. Wide characters (CJK) wrap late, a known gap.
+
+**Numbers.** `cargo test -p troupe-editor` (measured 2026-11-25): 1,000
+recorded edits of every command kind, mixed with moves and selections, undo
+back to the original text and redo back to the edited text.
+
+**Source.** R8a (`reports/R8a.md`), `R0-editor.md`.
+
+## Code editor highlighting
+
+**Answer.** rune-highlights' lexers, the same as chat code, with each token
+named by the Lezer tag that the React editor's grammar gives the same text.
+The view colours that tag from the theme's syntax map, using
+`codemirror-theme.ts`'s `HighlightStyle` rules. A re-cut per language
+(`troupe-editor` `recut.rs`) covers where the two engines split text
+differently. Examples are a method call after `.` (property), CSS units
+(keyword), Markdown marks (keyword), Rust attributes (meta), and JavaScript and
+Rust definitions. The view lexes only the 32-line chunks on screen, each with
+up to 64 lines above it, so a block comment opened above a chunk still colours
+it. Files the React editor loads no grammar for (Go, TOML, shell, XML) draw
+plain in both clients.
+
+**Numbers.** `bun tools/parity/editor-highlight/parity.ts` runs CodeMirror's
+grammars with the `termul` theme's styles and the Rune dump over nine samples
+copied from this repo. It counts non-space characters drawn in the same
+colour (measured 2026-11-25):
+
+| Engine | css | html | js | json | md | py | rs | ts | yaml | all (13,747 chars) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| rune-highlights, tags mapped | 98.1% | 88.8% | 86.8% | 100% | 77.5% | 83.4% | 77.4% | 90.0% | 98.3% | 88.8% |
+| mapped and re-cut (shipped) | 99.3% | 96.3% | 99.6% | 100% | 100% | 96.0% | 91.9% | 97.6% | 100% | 98.3% |
+
+The gaps left are grammar context, not palette. Rust enum variants, struct
+fields and `use` paths are tagged by position in Lezer's tree. Python
+f-string parts and TypeScript type arguments are the others.
+
+**Alternative weighed.** Lezer itself in Rust. There is no Rust Lezer runtime,
+and porting the LR tables and the nine grammars' external tokenizers is a
+project of its own. Take it only if the matrix shows editor colour keeps
+editor surfaces from scoring ported.
+
+**Source.** R8a (`reports/R8a.md`). Tools: `tools/parity/editor-highlight/`.
+
+## Explorer tree
+
+**Answer.** The explorer keeps its own state in `model::explorer`: the listed
+folders, which are open, the selection, the inline name field and the delete
+confirm. `ui::explorer` draws each visible row with rune-kit's `TreeItem` and
+`TreeStyle`, the same row the `Tree` widget draws, in Rune's `virtual_rows`.
+It does not use the `Tree` widget itself. The phone's Files sheet reads the
+same listings and runs the same operations.
+
+**Candidates weighed (one sequential pass).**
+
+- rune-kit `Tree` over a `TreeModel` (rejected). Its rows take only
+  `on_press` and `on_double_press`, so a row cannot open a context menu, be
+  dragged onto a pane, or turn into the rename field. Its model also has no
+  "listed or not" state for a folder whose children are not loaded yet. Such
+  a folder would draw as a leaf with no chevron.
+- Hand-drawn rows (rejected). They would duplicate the indent guides,
+  chevron, icon and selection that `TreeItem::build` already draws.
+
+**Source.** R8a (`reports/R8a.md`). Lanes: `tools/parity/lanes/explorer.ts`
+(desktop and `--phone`), `tools/parity/lanes/editor-desktop.ts`.
+
+## Markdown editor
+
+**Answer.** The Markdown editor is the code editor's buffer drawn as a
+document. `model::editor::markdown` splits the text into top-level blocks
+(front matter, ATX headings, fenced code, and runs of other lines). Each
+block is drawn rendered by rune-kit's `Markdown`, so a `mermaid` fence draws
+as a diagram. The block under the caret is drawn as its source lines in the
+code editor's rows, and it takes the code editor's keys. The toolbar's
+Preview and Source switch shows the same buffer in the code view. The view
+mode is kept in the workspace record (`OpenFile.viewMode`).
+
+**Why.** The buffer is the file's text, so an unedited file saves byte for
+byte and an edit changes only what was typed. The buffer keeps a file's
+`\r\n` line breaks and its byte order mark aside and puts them back on write.
+BlockNote, the web client's editor, parses the file into blocks and writes
+them out again, which rewrites lists, spacing and line breaks.
+
+**Candidates weighed (one sequential pass).**
+
+- A rich-text model (blocks with styled runs) serialised back to Markdown
+  (rejected). It is BlockNote's design, and every Markdown construct it does
+  not model is lost or rewritten on save.
+- A styled source view (rejected). Headings in a larger face break the code
+  view's fixed row height, which its 32-line virtual rows and Up and Down
+  need, and a mermaid fence would stay source.
+
+**Limits.** A block draws alone, so a reference-style link whose definition
+is in another block shows as text. A loose list splits at its blank lines.
+
+**Source.** R8b (`reports/R8b.md`). Tests:
+`apps/rune/crates/ui/src/editor/markdown_tests.rs` (20 fixture files).
+
+## PDF engine
+
+**Answer.** hayro 0.9, a pure-Rust PDF rasteriser (MIT or Apache-2.0), on
+both targets. `ui::viewers::PdfDoc` parses the file once, keeps each page's
+size, and rasterises a page on the CPU at the scale it draws at, the first
+time `virtual_rows` shows it. On the desktop the parse runs on a thread of
+its own and pages rasterise on one rasteriser thread per document; wasm has
+no threads, so both run inline there. A page rasterises to at most 8192 px a
+side, and the rasterised pages drawn longest ago are dropped past 256 MB
+(at least four stay). Rune decodes the pixels into its image atlas off the
+UI thread. Fonts are hayro's embedded standard 14; the CJK CMaps are
+left out to keep the wasm build small.
+
+**Candidates weighed (architect, one sequential pass: no subagents in this
+unit).**
+
+| Candidate | Native | Web | Verdict |
+|---|---|---|---|
+| hayro everywhere | pure Rust, a thread-free call | the same code in wasm | chosen: one path, headless tests render real pages |
+| pdfium (`pdfium-render`) | a 5 MB native library per OS to ship | needs a pdfium wasm build | rejected: three binaries to ship, no shared test path |
+| Native engine plus the browser's viewer in an `<iframe>` | hayro or pdfium | DOM over the canvas | rejected: two engines, and Rune menus cannot draw over the iframe |
+| Server-side page images | none | none | rejected for now: needs a `troupe-server` route, outside R8 |
+| MuPDF | C library | wasm build exists | rejected: AGPL |
+
+**Limits.** hayro does not open encrypted PDFs (the viewer says the file is
+password-protected) and lacks some blend and knockout features. On wasm a
+page still renders on the UI thread when it first shows; a 612x792 page at
+2x took tens of milliseconds in a debug test build.
+
+**Source.** R8b (`reports/R8b.md`). Tests:
+`apps/rune/crates/ui/src/viewers/tests.rs` (a 10-page fixture, page 5
+rasterised and its pixels checked).
+
+## Video viewer
+
+**Answer.** The desktop player follows "Video on Linux": ffprobe reads the
+clip's size, rate and length, and an ffmpeg subprocess decodes NV12 frames
+into a `NativeSurface`, paced on the player's own clock. It has no sound
+yet. The clip is staged for ffmpeg in a private temporary file (mode 0600,
+a random name per player) that goes with the player, and staging, probing
+and the first frame run off the UI thread. Clips larger than 8K
+(7680 x 4320 pixels, or 8192 a side) are refused. The web client hands the bytes to a hidden `<video>` element, which
+plays with sound, and copies its frames into `Pixels` every 33 ms, so Rune
+draws the picture and menus stay over it.
+
+## Desktop-only renderer sites
+
+**Question.** The React renderer refuses some operations off the Tauri
+desktop with a typed code: `WEB_UNSUPPORTED` (web client), `NOT_TAURI`
+(browser pane) and `UNSUPPORTED_SURFACE` (phone-width shell). The Rune
+desktop app talks to `troupe-server` like the web client does, so each
+refusal needs a server route for a host-local client, or an operator ruling
+that the desktop app may lose it.
+
+**Answer.** 25 sites at `46df9af5a`, found with
+`grep -rn "WEB_UNSUPPORTED\|NOT_TAURI\|UNSUPPORTED_SURFACE" src/renderer`
+(tests left out). Sites 1 to 16 refuse an operation. Sites 17 to 25 only
+react to a refusal or describe one, so they follow the site they name.
+"Host-local" means the `/ws` grant from R10b (#2177): only the desktop app
+on the server's own host, holding the owner-only credential, gets it. A route
+that acts with the host's credentials, or reveals what the host runs, is
+host-local only. A plain project operation uses the existing write
+capability and project boundary instead, so the web client gains it too.
+
+| # | Site | Refused operation | Decision |
+|---|---|---|---|
+| 1 | `lib/tauri-opener-api.ts:35` | `openWithExternalApp` | No route. The desktop app opens the path itself (`troupe-desktop` `services.rs` opener, R10a). A remote client stays refused. |
+| 2 | `lib/tauri-opener-api.ts:108` | `revealInFileManager` | No route, as 1. |
+| 3 | `lib/worktree-api.ts:30`, `removeAllManaged` | Remove every managed worktree | Route `POST /worktree/remove-all-managed`, calling `worktree_remove_all_managed_guarded` with the guards of `/worktree/remove`. |
+| 4 | `lib/worktree-api.ts:30`, `archive` | Archive a worktree | Route `POST /worktree/archive`, same guards. |
+| 5 | `lib/worktree-api.ts:30`, `restore` | Restore an archived worktree | Route `POST /worktree/restore`, same guards. |
+| 6 | `lib/worktree-api.ts:30`, `mergePreview` | Preview a merge into a branch | Route `POST /worktree/merge-preview`. It reads only, inside the project boundary. |
+| 7 | `lib/worktree-api.ts:30`, `mergeExecute` | Merge a worktree into a branch | Route `POST /worktree/merge-execute`, same guards as 3, ledgered like `/git/commit`. |
+| 8 | `lib/tauri-filesystem-api.ts:475` | `searchContentStreamStart` | `/ws` request `search_content_stream` with results as events. It needs a request and an event name in `troupe-protocol`. Until then the one-shot `POST /search/content` serves the desktop app. |
+| 9 | `lib/tauri-filesystem-api.ts:501` | `searchContentStreamCancel` | Served by the existing `POST /search/cancel` once 8 exists. |
+| 10 | `lib/browser-api.ts:84-147` | Browser tabs: create, navigate, resize, history, reload, stop, zoom, screenshot | Owned by R11 ("Host the browser pane"). Not an R10 route. |
+| 11 | `lib/browser-api.ts:155-176`, `:199` | Annotation, outbox sync, crop save, agentation injection | Owned by R11, as 10. |
+| 12 | `lib/browser-api.ts:184-189` | Local dev server discovery, local port check | Host-local `/ws` requests `discover_local_servers` and `check_local_port`. They reveal what runs on the host, so never a plain route. |
+| 13 | `lib/browser-api.ts:194` | Browser devtools | Needs operator ruling. Rune has no devtools, and R10a dropped Toggle DevTools from the menu. Default: the desktop app loses it. |
+| 14 | `lib/ssh-api.ts:110` | SSH sessions, SFTP, keys, port forwarding | Served to host-local clients by R10b (#2178). Port forwarding is not served yet: no client calls it. SSH events need an `ssh` watch name in `troupe-protocol` before they reach the client. A remote client stays refused. |
+| 15 | `lib/canvas-api.ts:31` | Canvas open on the phone-width shell | Needs operator ruling. It is a phone surface rule, not a desktop gap, so the desktop app keeps the canvas (R11). Default: the phone stays without it. |
+| 16 | `lib/web-server-api.ts:167` | Streaming search and directory watching | Streaming search is 8. Directory watching is already served by the `fs` watch, so this comment is stale. A React edit is out of scope here. |
+| 17 | `components/CommandPalette.tsx:258` | Hides Open Canvas on the phone | Follows 15. |
+| 18 | `layouts/workspace-layout/use-tab-openers.ts:72` | Canvas open path | Follows 15. |
+| 19 | `components/file-explorer/FileExplorer.tsx:42` | `.figcraft` opens as text on the phone | Follows 15. |
+| 20 | `hooks/use-mobile-web-shell.ts:124` | The phone-width predicate the canvas facade reads | Follows 15. |
+| 21 | `components/browser/BrowserControls.tsx:213` | Ignores `NOT_TAURI` from agentation | Follows 11. |
+| 22 | `components/browser/BrowserPanel.tsx:109` | Ignores `NOT_TAURI` from tab calls | Follows 10. |
+| 23 | `components/browser/AnnotationToolbar.tsx:94` | Ignores `NOT_TAURI` from annotation | Follows 11. |
+| 24 | `lib/ssh-messages.ts:175`, `components/sidebar/ssh-section.tsx:95` | "SSH runs in the desktop app" message, and the SSH panel hidden on web | Follow 14. The Rune desktop app shows the panel. |
+| 25 | `components/shell/use-chat-row-menu-actions.ts:86` | Reveal falls back to copying the path | Follows 2. |
+
+`lib/web-setup-api.ts:187` names `WEB_UNSUPPORTED` only to explain its own
+`DESKTOP_UNSUPPORTED` code, which refuses setup calls inside Tauri. It is not
+a web gap, so it is not counted.
+
+**Also needed (from R10a).** The Rune desktop app is a new device to the
+store, so it does not see the Tauri webview's per-device settings
+(`device/<tauri device>/…`). Since R10b (#2177) a host-local client takes
+over the retired `termul-data.json` import at authenticate, but not a device
+partition the Tauri webview already wrote. Proposal: a host-local `/ws`
+request `adopt_device_partition { fromDeviceId }` that copies the partition
+once, only into an empty one, and records the adoption like
+`host.desktopImported`.
+
+**Operator rulings to record in `preferences.md`.** 13 (devtools) and
+15 (canvas on the phone), each with the default above.
+
+**Source.** R10b (`reports/R10b.md`).

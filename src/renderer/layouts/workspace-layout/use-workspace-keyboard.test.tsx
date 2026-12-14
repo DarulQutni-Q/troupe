@@ -1,9 +1,10 @@
 import { act, fireEvent, renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { useCanvasStore } from '@/stores/canvas-store'
 import { resetShellLayoutStoreForTests, useShellLayoutStore } from '@/stores/shell-layout-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
-import { DEFAULT_KEYBOARD_SHORTCUTS } from '@/types/settings'
+import { DEFAULT_APP_SETTINGS, DEFAULT_KEYBOARD_SHORTCUTS } from '@/types/settings'
 import { useWorkspaceKeyboard } from './use-workspace-keyboard'
 
 const { mockWriteDebounced, mockWrite, mockToastError, mockLog } = vi.hoisted(() => ({
@@ -83,13 +84,13 @@ describe('useWorkspaceKeyboard panel toggles (shell-layout store)', () => {
   it('keeps the shortcut ids, with Ctrl+B on the Rail and Ctrl+Alt+B on the Side panel', () => {
     expect(DEFAULT_KEYBOARD_SHORTCUTS.sidebarToggle).toMatchObject({
       id: 'sidebarToggle',
-      label: 'Toggle Projects',
+      label: 'Show or hide projects',
       description: 'Expand or collapse the projects sidebar',
       defaultKey: 'ctrl+b'
     })
     expect(DEFAULT_KEYBOARD_SHORTCUTS.toggleFileExplorer).toMatchObject({
       id: 'toggleFileExplorer',
-      label: 'Toggle Side Panel',
+      label: 'Show or hide side panel',
       description: 'Show or hide the side panel at the right edge',
       defaultKey: 'ctrl+alt+b'
     })
@@ -239,5 +240,24 @@ describe('useWorkspaceKeyboard new chat (Ctrl+T)', () => {
     press('t', { ctrlKey: true, code: 'KeyT' })
     expect(openNewChat).not.toHaveBeenCalled()
     expect(useWorkspaceStore.getState().agentLauncherPaneId).toBeNull()
+  })
+})
+
+describe('useWorkspaceKeyboard UI zoom (#2788 item 6)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockWriteDebounced.mockResolvedValue({ success: true, data: undefined })
+    useAppSettingsStore.setState({ settings: { ...DEFAULT_APP_SETTINGS } })
+  })
+
+  it('snaps a repeated step, so Reset is inert at a displayed 100%', () => {
+    mountKeyboard()
+
+    // Stepping to the floor and back up lands on 0.9999999999999999 unsnapped: it displays
+    // as 100% while Reset's `value === resetValue` stays false.
+    for (let i = 0; i < 6; i++) press('-', { ctrlKey: true, code: 'Minus' })
+    for (let i = 0; i < 5; i++) press('=', { ctrlKey: true, code: 'Equal' })
+
+    expect(useAppSettingsStore.getState().settings.uiZoomLevel).toBe(1)
   })
 })

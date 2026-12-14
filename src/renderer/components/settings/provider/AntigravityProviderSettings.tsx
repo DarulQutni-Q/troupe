@@ -1,4 +1,7 @@
-import type { AntigravityAccountView } from '@shared/types/antigravity-accounts.types'
+import {
+  ANTIGRAVITY_AGENT_CONFIG_ID,
+  type AntigravityAccountView
+} from '@shared/types/antigravity-accounts.types'
 import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
@@ -9,16 +12,23 @@ import { useServerAdmitsRemoteWrites } from '@/hooks/use-server-admits-remote-wr
 import { antigravityAccountsApi } from '@/lib/antigravity-accounts-api'
 import { planLabel } from '@/lib/antigravity-usage-format'
 import { getColorClasses } from '@/lib/colors'
+import { logFrontendError } from '@/lib/log-api'
 import { cn } from '@/lib/utils'
 import { READ_ONLY_SERVER_REASON } from '@/lib/write-gate'
-import { applyRemovedAntigravityAccount } from '@/stores/antigravity-account-switch'
+import { renewAgentCredentials } from '@/stores/acp-store'
+import {
+  applyProjectAntigravityAccount,
+  applyRemovedAntigravityAccount
+} from '@/stores/antigravity-account-switch'
 import { useProjectStore } from '@/stores/project-store'
 import type { ProjectColor } from '@/types/project'
+import { SETTINGS_CARD_CLASS } from '../SettingsGroup'
 import { AccountGroupFooter } from './AccountGroupFooter'
 import { AccountNameDialog } from './AccountNameDialog'
 import { AntigravityAccountActions } from './AntigravityAccountActions'
 import { AntigravityAddAccountDialog } from './AntigravityAddAccountDialog'
 import { AntigravitySignInDialog } from './AntigravitySignInDialog'
+import { AntigravityUsageCheck } from './AntigravityUsageCheck'
 import { AntigravityUsageMeters } from './AntigravityUsageMeters'
 import { toastAccountChoiceError } from './account-choice-error'
 import { StatusDot } from './account-status'
@@ -28,7 +38,7 @@ import {
   antigravityAccountReadiness
 } from './antigravity-account-status'
 import { AccountAvatar, DefaultPill } from './ClaudeAccountRow'
-import { ProviderGroupHeader } from './ProviderGroupHeader'
+import { ProviderGroup } from './ProviderGroupHeader'
 
 const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error)
@@ -39,10 +49,17 @@ const errorText = (error: unknown): string =>
  * Google. The automatic-switching control only stores the flag.
  */
 export function AntigravityProviderSettings(): React.JSX.Element {
-  const { snapshot, usage, loading, error, reload, refreshUsage, refreshingUsage } =
-    useAntigravityAccounts({
-      usage: true
-    })
+  const {
+    snapshot,
+    usage,
+    loading,
+    error,
+    reload,
+    refreshUsage,
+    refreshingUsage,
+    checkingAccountIds,
+    checkUsage
+  } = useAntigravityAccounts({ usage: true })
   const canManage = useServerAdmitsRemoteWrites()
   const projects = useProjectStore((s) => s.projects)
   const [addOpen, setAddOpen] = useState(false)
@@ -67,12 +84,34 @@ export function AntigravityProviderSettings(): React.JSX.Element {
   const defaultAccount = accounts.find((a) => a.id === snapshot?.defaultAccountId) ?? null
   const failed = !loading && (error !== null || !snapshot)
 
+  const setDefaultAccount = async (accountId: string): Promise<void> => {
+    const followers =
+      snapshot && accountId !== snapshot.defaultAccountId
+        ? projects.filter((p) => !snapshot.projectAccounts[p.id]).map((p) => p.id)
+        : []
+    for (const projectId of followers) renewAgentCredentials(ANTIGRAVITY_AGENT_CONFIG_ID, projectId)
+    await antigravityAccountsApi.setDefault(accountId)
+    void logFrontendError({
+      level: 'info',
+      source: 'AntigravityProviderSettings.makeDefault',
+      message: `Default Antigravity account changed; restarting chats of ${followers.length} follower project${followers.length === 1 ? '' : 's'}`
+    })
+    for (const projectId of followers) {
+      void applyProjectAntigravityAccount(projectId, { credentialsRenewed: true })
+    }
+  }
+
   const makeDefault = async (account: AntigravityAccountView): Promise<void> => {
     try {
-      await antigravityAccountsApi.setDefault(account.id)
+      await setDefaultAccount(account.id)
       await reload()
       toast.success(`${account.name} is now the default account`)
     } catch (err) {
+      void logFrontendError({
+        level: 'warn',
+        source: 'AntigravityProviderSettings.makeDefault',
+        message: `Could not change the default Antigravity account: ${errorText(err)}`
+      })
       toastAccountChoiceError(err, 'Could not change the default account')
       await reload()
     }
@@ -111,33 +150,40 @@ export function AntigravityProviderSettings(): React.JSX.Element {
     }
   }
 
+  const check = async (account: AntigravityAccountView): Promise<void> => {
+    try {
+      await checkUsage(account.id)
+    } catch (err) {
+      toast.error(`Could not check the usage of ${account.name}: ${errorText(err)}`)
+    }
+  }
+
   const removingProjects = removing ? (projectsByAccount[removing.id] ?? []) : []
 
   return (
-    <div className="mt-8 flex flex-col gap-1" data-testid="antigravity-provider-settings">
-      <ProviderGroupHeader
-        iconKey="acp:antigravity-acp"
-        name="Antigravity"
-        count={
-          snapshot && !failed
-            ? accounts.length === 1
-              ? '1 account'
-              : `${accounts.length} accounts`
-            : undefined
-        }
-        lastChecked={null}
-        refreshing={refreshingUsage}
-        action={
-          canManage &&
-          !failed && (
-            <Button type="button" size="xs" variant="outline" onClick={() => setAddOpen(true)}>
-              <Plus />
-              Add account
-            </Button>
-          )
-        }
-      />
-
+    <ProviderGroup
+      data-testid="antigravity-provider-settings"
+      iconKey="acp:antigravity-acp"
+      name="Antigravity"
+      count={
+        snapshot && !failed
+          ? accounts.length === 1
+            ? '1 account'
+            : `${accounts.length} accounts`
+          : undefined
+      }
+      lastChecked={null}
+      refreshing={refreshingUsage}
+      action={
+        canManage &&
+        !failed && (
+          <Button type="button" size="xs" variant="outline" onClick={() => setAddOpen(true)}>
+            <Plus />
+            Add account
+          </Button>
+        )
+      }
+    >
       {loading && (
         <div className="py-4 text-xs text-muted-foreground" aria-busy="true">
           Loading Antigravity accounts…
@@ -163,10 +209,10 @@ export function AntigravityProviderSettings(): React.JSX.Element {
       )}
 
       {!loading && !failed && snapshot && (
-        <div>
+        <div className={cn(SETTINGS_CARD_CLASS, 'px-4')}>
           {accounts.map((account) => {
             const read = usage[account.id]
-            const readiness = antigravityAccountReadiness(account, read)
+            const readiness = antigravityAccountReadiness(account)
             const projectNames = (projectsByAccount[account.id] ?? []).map((p) => p.name)
             const windows = read?.status === 'ok' ? read.windows : []
             return (
@@ -197,6 +243,13 @@ export function AntigravityProviderSettings(): React.JSX.Element {
                     </span>
                   </span>
                   <AntigravityUsageMeters windows={windows} />
+                  <AntigravityUsageCheck
+                    accountName={account.name}
+                    read={read}
+                    checking={checkingAccountIds.has(account.id)}
+                    canCheck={canManage && readiness !== 'signed-out'}
+                    onCheck={() => void check(account)}
+                  />
                 </div>
                 {canManage && (
                   <AntigravityAccountActions
@@ -221,7 +274,7 @@ export function AntigravityProviderSettings(): React.JSX.Element {
 
       {!loading && !failed && snapshot && (
         <AccountGroupFooter
-          id="antigravity"
+          provider="antigravity"
           accountCount={accounts.length}
           canManage={canManage}
           autoSwitch={snapshot.autoSwitch}
@@ -248,9 +301,13 @@ export function AntigravityProviderSettings(): React.JSX.Element {
             onOpenChange={setAddOpen}
             existingNames={accounts.map((a) => a.name)}
             defaultAccountName={defaultAccount?.name ?? null}
+            hasSignedInAccount={accounts.some(
+              (a) => antigravityAccountReadiness(a, usage[a.id]) === 'ready'
+            )}
             usage={usage}
             onChanged={reload}
             onSignedIn={() => refreshUsage(true)}
+            onSetDefault={setDefaultAccount}
           />
           <AntigravitySignInDialog
             account={signingIn}
@@ -311,6 +368,6 @@ export function AntigravityProviderSettings(): React.JSX.Element {
           </div>
         )}
       </ConfirmDialog>
-    </div>
+    </ProviderGroup>
   )
 }

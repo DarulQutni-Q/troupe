@@ -14,6 +14,7 @@ vi.mock('@/lib/log-api', () => ({ logFrontendError: vi.fn() }))
 
 import { useEditorStore } from '@/stores/editor-store'
 import { hydrateProject } from './hydrate'
+import { filterExpandedDirsByRoot } from './types'
 
 function persistedFile(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -148,6 +149,26 @@ describe('hydrateProject', () => {
     })
   })
 
+  it('restores the split view of an html file, and a markdown file saved in split as preview', async () => {
+    const openFile = (filePath: string): Record<string, unknown> =>
+      persistedFile({ filePath, viewMode: 'split', isDirty: false, draftContent: undefined })
+    mockRead.mockResolvedValue({
+      success: true,
+      data: {
+        openFiles: [openFile('/p/index.html'), openFile('/p/notes.md')],
+        activeFilePath: '/p/index.html',
+        expandedDirs: [],
+        activeTabId: null
+      }
+    })
+    mockReadFile.mockResolvedValue({ success: true, data: { content: '<p>hi</p>', modifiedAt: 1 } })
+
+    const staged = await hydrateProject('p1', () => true)
+
+    expect(staged.editorFiles.get('/p/index.html')).toMatchObject({ viewMode: 'split' })
+    expect(staged.editorFiles.get('/p/notes.md')).toMatchObject({ viewMode: 'preview' })
+  })
+
   it('withTree:false stages editor state only and no tree', async () => {
     mockRead.mockResolvedValue(persistedState(persistedFile()))
     mockReadFile.mockResolvedValue({ success: true, data: { content: 'disk', modifiedAt: 1 } })
@@ -226,5 +247,24 @@ describe('hydrateProject', () => {
     expect(
       root.children.map((pane) => (pane.type === 'leaf' ? pane.tabs.map((t) => t.id) : []))
     ).toEqual([['edit-/w/a.ts'], ['edit-/w/README.md']])
+  })
+})
+
+describe('filterExpandedDirsByRoot', () => {
+  it('keeps saved folders when the project is a filesystem root', () => {
+    expect(filterExpandedDirsByRoot(['/tmp', '/', '/home/me/src', '/elsewhere'], '/')).toEqual([
+      '/tmp',
+      '/',
+      '/home/me/src',
+      '/elsewhere'
+    ])
+    expect(filterExpandedDirsByRoot(['C:/src', 'C:/'], 'C:\\')).toEqual(['C:/src', 'C:/'])
+  })
+
+  it('drops folders outside a normal root', () => {
+    expect(filterExpandedDirsByRoot(['/p/src', '/p', '/elsewhere', '/pp/x'], '/p')).toEqual([
+      '/p/src',
+      '/p'
+    ])
   })
 })

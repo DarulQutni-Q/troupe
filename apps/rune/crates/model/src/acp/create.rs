@@ -23,8 +23,9 @@ pub type CreateId = u64;
 
 const LOOKUP_SOURCE: &str = "acp.createSession.lookup";
 
-/// The project a quick chat belongs to (`QUICK_CHAT_PROJECT_ID`).
-const QUICK_CHAT_PROJECT: &str = "__unassigned__";
+/// The project a quick chat belongs to (`QUICK_CHAT_PROJECT_ID`), the
+/// host's sentinel for a chat in no project.
+pub(super) const QUICK_CHAT_PROJECT: &str = "__unassigned__";
 
 /// `createSession`'s options.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -69,6 +70,7 @@ pub(crate) enum CreateCaller {
     Action(RequestId),
     OneShot(super::oneshot::OneShotId),
     Prepare(super::warm::PrepareId),
+    Switch(super::switch_run::SwitchId),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -92,6 +94,9 @@ pub(crate) struct CreateBook {
     /// the error their caller sees once the kill is over.
     evicting: BTreeMap<CreateId, HostError>,
 }
+
+/// The warning a new chat shows when its agent can't take enabled registry servers.
+pub const MCP_SKIPPED: &str = "Some MCP servers were skipped";
 
 /// `selectMcpServersForAgent`: the enabled registry servers the agent can
 /// start, as the wire sends them, and the names of the ones it cannot.
@@ -154,6 +159,17 @@ fn is_absolute(path: &str) -> bool {
 }
 
 impl State {
+    /// The enabled registry servers a new chat on `agent_id` starts with, as
+    /// `createSession` picks them when its caller names none, and the names of
+    /// the enabled servers the agent's known capabilities can't take.
+    pub fn registry_mcp_servers(&self, agent_id: &str) -> (Vec<Value>, Vec<String>) {
+        let capabilities = self
+            .agents
+            .get(agent_id)
+            .and_then(|agent| agent.get("capabilities"));
+        select_mcp_servers(&self.mcp_servers, capabilities)
+    }
+
     /// `additionalWorkspaceRoots`: the Project's folder and its worktrees,
     /// for an agent that advertises `additionalDirectories`.
     pub(crate) fn additional_workspace_roots(
@@ -214,16 +230,17 @@ impl State {
         let servers = match mcp_servers {
             Some(servers) => servers,
             None => {
-                let capabilities = self
-                    .agents
-                    .get(&agent_id)
-                    .and_then(|agent| agent.get("capabilities"));
-                let pending = capabilities.is_none_or(Value::is_null);
-                let (servers, skipped) = select_mcp_servers(&self.mcp_servers, capabilities);
-                if !pending && !skipped.is_empty() {
+                let (servers, skipped) = self.registry_mcp_servers(&agent_id);
+                if !skipped.is_empty() {
+                    // The warm prepare is the user-visible createSession this entry serves; a
+                    // launch shows this toast itself with the names. React's createSession gives
+                    // the skipped names as the toast's description, and so does the prepare.
+                    let detail = matches!(by, CreateCaller::Prepare(_))
+                        .then(|| format!("{} require HTTP or SSE support from this agent.", skipped.join(", ")));
                     fx.push(Effect::Toast {
                         level: "warning".into(),
-                        message: "Some MCP servers were skipped".into(),
+                        message: MCP_SKIPPED.into(),
+                        detail,
                     });
                 }
                 servers
@@ -302,6 +319,12 @@ impl State {
         }
         self.invalidate_session_reopen(&session_id);
         self.add_created_session(&call, &session_id, reply, env);
+        if !call.options.ephemeral {
+            // A warm-pool prepare is not a chat the user opened; it must not hide Restart.
+            // Nor may a chat on a detached agent: that process still runs the old version.
+            let config_id = self.current_config_id_for_agent(&call.agent_id);
+            self.clear_pending_restart(config_id.as_deref());
+        }
         if call.options.ephemeral {
             self.book.ephemeral_sessions.insert(session_id.clone());
         }
@@ -393,6 +416,7 @@ impl State {
             models: advertised("models"),
             config_options: advertised("configOptions")
                 .and_then(|options| options.as_array().cloned()),
+            registry_mcp_servers: None,
         };
         add_advertised_options(&mut session, &created);
         let defaults = carried("creationOptionDefaults").unwrap_or_else(|| {
@@ -455,6 +479,7 @@ impl State {
             }),
             Some(CreateCaller::OneShot(id)) => self.on_oneshot_session(id, session_id, env, fx),
             Some(CreateCaller::Prepare(id)) => self.on_prepare_session(id, session_id, env, fx),
+            Some(CreateCaller::Switch(id)) => self.on_switch_session(id, Ok(session_id), fx),
             None => {}
         }
     }
@@ -515,6 +540,7 @@ impl State {
                 self.on_oneshot_session_failed(id, message, fx);
             }
             Some(CreateCaller::Prepare(id)) => self.on_prepare_session_failed(id, error, fx),
+            Some(CreateCaller::Switch(id)) => self.on_switch_session(id, Err(error.clone()), fx),
             None => {}
         }
     }

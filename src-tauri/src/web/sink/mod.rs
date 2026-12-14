@@ -35,6 +35,7 @@ use crate::acp::session_persistence::{
 
 mod activity;
 mod fanout;
+mod ring_replay;
 mod session_log;
 mod tickets;
 mod watch_bridge;
@@ -88,6 +89,24 @@ pub trait EventSink: Send + Sync {
     fn as_ws_relay(&self) -> Option<&WsRelaySink> {
         None
     }
+
+    /// Notification that a durable prompt turn was accepted on `session_id`
+    /// (with its optional `turn_id`), invoked on the driver thread from the
+    /// prompt's accept hook. Default no-op.
+    fn note_prompt_accepted(&self, _session_id: &str, _turn_id: Option<&str>) {}
+
+    /// Notification that a turnless prompt claim was released for `session_id`
+    /// after its turn completed. Default no-op.
+    fn note_turn_claim_released(&self, _session_id: &str) {}
+}
+
+/// The currently advertised remote share route a one-time pairing URL can
+/// replace. Implementations return `None` while sharing is stopped or before
+/// its public tunnel URL exists; the share fragment is deliberately stripped
+/// later so the pairing URL never carries the long-lived bearer token.
+#[async_trait::async_trait]
+pub trait PairingRouteProvider: Send + Sync {
+    async fn pairing_route(&self) -> Option<String>;
 }
 
 /// Live WS relay sink (Story 1.4 — replaces the Story 1.1 in-memory recorder).
@@ -195,6 +214,20 @@ pub struct WsRelaySink {
     /// What every chat list shows for each chat, derived from the events
     /// this relay numbers and served to every `chat_activity` watcher.
     chat_activity: crate::web::chat_activity::ChatActivities,
+    /// The SSH manager behind the host-local `/ws` SSH requests. Only
+    /// `troupe-server --desktop` attaches one; the Tauri app keeps its own
+    /// behind its commands.
+    ssh: Mutex<Option<Arc<crate::ssh::SSHManager>>>,
+    /// The remote access controls behind the host-local `/ws` requests.
+    /// Only `troupe-server --desktop` attaches them.
+    listeners: Mutex<Option<Arc<crate::web::listeners_api::Listeners>>>,
+    /// The host's live share-route source for `pairing.create`. This is
+    /// separate from the listeners control object because the Tauri desktop's
+    /// shared-live lifecycle is owned by `remote::RemoteServerState`, not by
+    /// the standalone listeners API.
+    pairing_route_provider: Mutex<Option<Arc<dyn PairingRouteProvider>>>,
+    /// Host state directory used to scope push events emitted through this relay.
+    push_state_dir: Mutex<Option<std::path::PathBuf>>,
 }
 
 /// Where a session's log stands at a point under the seq lock: the identity
@@ -270,7 +303,63 @@ impl WsRelaySink {
             presence: Arc::new(crate::web::presence::PresenceRegistry::new()),
             chat_reads: crate::web::chat_reads::ChatReads::default(),
             chat_activity: crate::web::chat_activity::ChatActivities::default(),
+            ssh: Mutex::new(None),
+            listeners: Mutex::new(None),
+            pairing_route_provider: Mutex::new(None),
+            push_state_dir: Mutex::new(None),
         }
+    }
+
+    /// Record the host state directory so push events emitted through this
+    /// relay only reach the dispatcher bound to the same host.
+    pub fn set_push_state_dir(&self, dir: std::path::PathBuf) {
+        if !dir.as_os_str().is_empty() {
+            *self.push_state_dir.lock() = Some(dir);
+        }
+    }
+
+    /// The host state directory attached for push event scoping, if any.
+    #[must_use]
+    pub fn push_state_dir(&self) -> Option<std::path::PathBuf> {
+        self.push_state_dir.lock().clone()
+    }
+
+    /// Attach (`Some`) or detach (`None`) the live share-route source used by
+    /// `pairing.create`.
+    pub fn set_pairing_route_provider(&self, provider: Option<Arc<dyn PairingRouteProvider>>) {
+        *self.pairing_route_provider.lock() = provider;
+    }
+
+    /// The currently advertised share route, or `None` when this host is not
+    /// reachable by a remote device.
+    pub async fn pairing_route(&self) -> Option<String> {
+        let provider = self.pairing_route_provider.lock().clone();
+        match provider {
+            Some(provider) => provider.pairing_route().await,
+            None => None,
+        }
+    }
+
+    /// Attach (`Some`) or detach (`None`) the remote access controls.
+    pub fn set_listeners(&self, listeners: Option<Arc<crate::web::listeners_api::Listeners>>) {
+        *self.listeners.lock() = listeners;
+    }
+
+    /// The attached remote access controls, if any.
+    #[must_use]
+    pub fn listeners(&self) -> Option<Arc<crate::web::listeners_api::Listeners>> {
+        self.listeners.lock().clone()
+    }
+
+    /// Attach the SSH manager the `/ws` SSH requests run on.
+    pub fn set_ssh(&self, ssh: Arc<crate::ssh::SSHManager>) {
+        *self.ssh.lock() = Some(ssh);
+    }
+
+    /// The attached SSH manager, if any.
+    #[must_use]
+    pub fn ssh(&self) -> Option<Arc<crate::ssh::SSHManager>> {
+        self.ssh.lock().clone()
     }
 
     /// The command receipt ledger.
@@ -541,6 +630,20 @@ pub fn fan_out<P: Serialize>(
             return;
         }
     };
+    if crate::web::push::events::is_push_agent_event(type_)
+        && crate::web::push::events::has_listeners()
+    {
+        let relay = sinks.iter().find_map(|sink| sink.as_ws_relay());
+        let state_dir = relay.and_then(WsRelaySink::push_state_dir);
+        crate::web::push::events::agent(sid, type_, &payload, state_dir, || {
+            sid.and_then(|session_id| {
+                relay
+                    .and_then(WsRelaySink::persistence)
+                    .and_then(|persistence| persistence.metadata(session_id).ok())
+                    .and_then(|metadata| metadata.title)
+            })
+        });
+    }
     let event = AcpEvent {
         sid: sid.map(str::to_string),
         type_,
@@ -635,5 +738,7 @@ impl std::error::Error for HostRecordError {}
 mod epoch_tests;
 #[cfg(test)]
 mod log_integrity_tests;
+#[cfg(test)]
+mod ring_replay_tests;
 #[cfg(test)]
 mod tests;

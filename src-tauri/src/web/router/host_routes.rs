@@ -7,10 +7,11 @@ use axum::{
     extract::{ConnectInfo, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    Json,
+    Extension, Json,
 };
 use serde::{Deserialize, Serialize};
 
+use crate::web::host_policy;
 use crate::web::ws::AppState;
 
 /// Liveness + capability probe for the ACP web server. Returns JSON so the
@@ -38,6 +39,7 @@ use crate::web::ws::AppState;
 pub(super) async fn health_check(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    rune_client: Option<Extension<RuneClientOn>>,
 ) -> impl IntoResponse {
     // The same predicate `/ws`, `/terminal/ws` and the write routes use.
     let allow = crate::web::capabilities::write_decision(
@@ -55,6 +57,14 @@ pub(super) async fn health_check(
         opt_in = state.allow_remote_writes,
         "health capability probe",
     );
+    // The durable remote host id, when this host already carries one —
+    // `/health` is the route probe's last word on WHO answered, so a saved
+    // host's route wins only when the reply names the pinned identity. The
+    // runtime caches a loaded id (stable across resets; a not-yet-created
+    // identity is re-checked), so a polled probe does not re-read and
+    // re-validate `remote/identity.json` on every request. Read-only: the
+    // probe must never create identity state.
+    let host_id = state.connections.remote_host_id();
     (
         StatusCode::OK,
         Json(HealthBody {
@@ -62,6 +72,10 @@ pub(super) async fn health_check(
             allow_remote_writes: allow,
             case_insensitive_paths: PATHS_CASE_INSENSITIVE_BY_TARGET,
             setup_required: false,
+            standalone_server: state.server_admin.is_some(),
+            rune_client: rune_client.is_some_and(|Extension(RuneClientOn(on))| on),
+            remote_policy: host_policy::current().as_str(),
+            host_id,
         }),
     )
 }
@@ -81,7 +95,26 @@ pub(crate) struct HealthBody {
     /// always reports `false` — see [`health_check`].
     #[schemars(description = r#"`true` only while the server runs in first-run setup mode; `false` once it is configured."#)]
     setup_required: bool,
+    /// `true` when served by standalone `troupe-server`; `false` on the
+    /// desktop shared-live host.
+    #[schemars(description = r#"`true` when served by standalone `troupe-server`; `false` on desktop shared-live remote."#)]
+    standalone_server: bool,
+    /// `true` when this host serves the Rune web client at `/rune/`.
+    #[schemars(description = r#"`true` when this host serves the experimental Rune web client at `/rune/`, so `/?ui=rune` switches this device to it."#)]
+    rune_client: bool,
+    /// Administrator remote-access policy pinned at startup (`unrestricted`, `view-only`, or `off`).
+    #[schemars(description = r#"Administrator remote-access policy pinned at startup: `unrestricted`, `view-only`, or `off`."#)]
+    remote_policy: &'static str,
+    /// The host's durable remote identity id, when one exists. A route probe
+    /// pins a saved host to this value; `null` means the host never created
+    /// remote identity state.
+    #[schemars(description = r#"The host's durable remote identity id when one exists; a route probe pins a saved host to this value, and `null` means no remote identity was ever created."#)]
+    host_id: Option<String>,
 }
+
+/// Whether the router serves the Rune web client, for `/health`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RuneClientOn(pub bool);
 
 /// `GET /host/agent-idle-window` — the live idle-chat window. Same `IpcResult`
 /// envelope as the other host reads so the web client can parse it with

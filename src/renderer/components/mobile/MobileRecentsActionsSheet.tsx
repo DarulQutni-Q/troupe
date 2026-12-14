@@ -33,7 +33,7 @@ interface MobileRecentsActionsSheetProps {
 
 /**
  * The Recents row actions, opened by a long-press (`contextmenu`) or the row's
- * keyboard-reachable actions button: Rename for a quick chat, Copy chat
+ * keyboard-reachable actions button: Rename for a project or quick chat, Copy chat
  * reference for every chat, Close for an open chat, Delete for a history
  * chat. Recents rows carry no trailing icons of their own.
  */
@@ -99,6 +99,7 @@ export function MobileRecentsActionsSheet({
               <Input
                 autoFocus
                 value={draft}
+                enterKeyHint="done"
                 aria-label={`Rename ${title}`}
                 className="min-h-11 text-base md:text-base"
                 onChange={(event) => setDraft(event.target.value)}

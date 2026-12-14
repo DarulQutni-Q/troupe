@@ -18,7 +18,7 @@ use super::oneshot::{Disposer, OneShotId};
 use super::restore::RunId;
 use super::turn::TurnEnd;
 use super::types::Object;
-use super::window::PayloadRead;
+use super::window::{PayloadRead, Reload};
 use super::{FlightId, Killer};
 use crate::Level;
 
@@ -59,8 +59,13 @@ pub enum Effect {
         agent_id: String,
         session_id: String,
     },
-    /// The action the user took failed; show this.
-    ActionRejected { message: String },
+    /// The action the user took failed; show this. `request` names the action when it
+    /// carried an id (an open from history), so its caller can tell its own refusal.
+    ActionRejected {
+        message: String,
+        #[serde(skip_serializing)]
+        request: Option<RequestId>,
+    },
     /// Send `Event::QueueRetryDue` with this generation after `delay_ms`.
     RetryQueueAfter {
         session_id: String,
@@ -83,6 +88,9 @@ pub enum Effect {
         agent_id: String,
         session_id: String,
         mode_id: String,
+        /// The run that sent it, which its outcome moves on.
+        #[serde(skip_serializing)]
+        run: Option<RunId>,
         /// Sent again after an authenticate on demand (`withAuthRetry`).
         #[serde(skip_serializing)]
         retried: bool,
@@ -128,6 +136,31 @@ pub enum Effect {
     /// Close the chat tab of this session in every project's tree: the chat
     /// is neither live nor in the index, so the tab could show nothing.
     CloseChatTab { session_id: String },
+    /// Write the durable switch marker on the old session's log, then send
+    /// `Event::AgentCommandDone` or `AgentCommandFailed` with this effect.
+    RecordAgentSwitch {
+        session_id: String,
+        marker: Value,
+        #[serde(skip)]
+        switch: super::switch_run::SwitchId,
+    },
+    /// Answer a browser consent ticket (`answerBrowserConsent`), then send
+    /// `Event::AgentCommandDone` with the result (`ok`, `stale`,
+    /// `too_early` or `refused`), or `AgentCommandFailed`.
+    AnswerBrowserConsent {
+        request_id: String,
+        option_id: String,
+        agent_id: String,
+        /// The ticket, put back when the answer is refused.
+        #[serde(skip)]
+        ticket: Value,
+    },
+    /// Show the session's agent browser as stopped, or running again.
+    SetBrowserStopped { session_id: String, stopped: bool },
+    /// Delete this key from the app's persisted records.
+    DeletePersisted { key: String },
+    /// Point the chat tab of `from` at `to`, in the pane that shows it.
+    RemapChatTab { from: String, to: String },
     /// Merge this patch into the config's saved composer picks.
     PersistComposerOptions { config_id: String, patch: Value },
     /// Reload the chat index from the desktop's history store, then send
@@ -187,11 +220,21 @@ pub enum Effect {
     /// Save the remembered auth method per config.
     PersistAuthMethods { methods: BTreeMap<String, String> },
     /// Show a toast; `level` is `error`, `warning` or `success`.
-    Toast { level: String, message: String },
+    Toast {
+        level: String,
+        message: String,
+        /// The line under the message (`toast`'s `description`), when the toast has one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
     /// Ask the browser policy views to re-read: a hint may have been lost.
     RequestBrowserPolicyResync,
     /// Hand a `browser_policy_changed` hint to the policy views.
     PublishBrowserPolicyChange { payload: Value },
+    /// Ask the Computer Use policy views to re-read: a hint may have been lost.
+    RequestComuPolicyResync,
+    /// Hand a `comu_policy_changed` hint to the policy views.
+    PublishComuPolicyChange { payload: Value },
     /// Ask the automation views to re-read: a change may have been lost.
     RequestAutomationResync,
     /// Hand an `automation_changed` hint to the automation views.
@@ -201,10 +244,13 @@ pub enum Effect {
     /// No session drives this browser tab any more.
     UntrackAgentTab { tab_id: String },
     /// Open the agent's browser tab in the workspace (desktop only).
+    /// `project_id` is the event's project. `None` means the app uses the project on screen.
     OpenAgentBrowserTab {
         tab_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_id: Option<String>,
     },
     /// Close the agent's browser tab and its browser session (desktop only).
     CloseAgentBrowserTab { tab_id: String },
@@ -319,10 +365,7 @@ pub enum Effect {
     ReloadSessionPayload {
         session_id: String,
         #[serde(skip_serializing)]
-        count: usize,
-        /// The cached copy, paged from when the host has none.
-        #[serde(skip_serializing)]
-        cached: Value,
+        read: Reload,
     },
     /// Send `session/new`; then `AgentCommandDone` with the new session
     /// (`lookup` set when a resend was answered from the host's records),
@@ -497,7 +540,9 @@ impl Effect {
     /// The restore a set command belongs to.
     pub(crate) fn run(&self) -> Option<RunId> {
         match self {
-            Self::SetModel { run, .. } | Self::SetConfigOption { run, .. } => *run,
+            Self::SetMode { run, .. }
+            | Self::SetModel { run, .. }
+            | Self::SetConfigOption { run, .. } => *run,
             _ => None,
         }
     }
@@ -515,6 +560,16 @@ impl Effect {
     pub(crate) fn rejected(message: impl std::fmt::Display) -> Self {
         Self::ActionRejected {
             message: format!("Error: {message}"),
+            request: None,
+        }
+    }
+
+    /// The same refusal, named for the action `request` that met it, so its caller
+    /// can tell its own failure from another action's.
+    pub(crate) fn for_request(self, request: RequestId) -> Self {
+        match self {
+            Self::ActionRejected { message, .. } => Self::ActionRejected { message, request: Some(request) },
+            other => other,
         }
     }
 
@@ -523,6 +578,7 @@ impl Effect {
     pub(crate) fn rejected_by(error: &HostError) -> Self {
         Self::ActionRejected {
             message: error_text(error),
+            request: None,
         }
     }
 

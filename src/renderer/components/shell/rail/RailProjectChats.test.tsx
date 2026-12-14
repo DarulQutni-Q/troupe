@@ -6,10 +6,11 @@ import {
   waitFor,
   within
 } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { mockSessionIndexEntry } from '@/lib/test-utils/acp'
 import { resetChatActivity, seedChatActivity } from '@/lib/test-utils/chat-activity'
+import { _resetThreadWindowsForTesting } from '@/lib/thread-window'
 import { useAcpStore } from '@/stores/acp-store'
 import { useProjectStore } from '@/stores/project-store'
 import { resetShellLayoutStoreForTests, useShellLayoutStore } from '@/stores/shell-layout-store'
@@ -24,6 +25,8 @@ const mocks = vi.hoisted(() => ({
   openHistorySession: vi.fn(),
   deleteHistorySession: vi.fn(),
   logFrontendError: vi.fn(),
+  renameChat: vi.fn(),
+  toastError: vi.fn(),
   paneDnd: {
     startChatDrag: vi.fn(),
     dragPayload: null as { type: 'chat'; sessionId: string } | null
@@ -35,7 +38,11 @@ const render = (ui: React.ReactElement) => rtlRender(ui, { wrapper: TooltipProvi
 
 vi.mock('@/lib/log-api', () => ({ logFrontendError: mocks.logFrontendError }))
 vi.mock('@/hooks/use-pane-dnd', () => ({ usePaneDnd: () => mocks.paneDnd }))
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: mocks.toastError } }))
+vi.mock('@/lib/acp-api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/acp-api')>()),
+  acpRenameChat: mocks.renameChat
+}))
 
 const project = {
   id: 'p1',
@@ -65,6 +72,7 @@ beforeEach(() => {
   mocks.paneDnd.dragPayload = null
   mocks.openHistorySession.mockResolvedValue(undefined)
   mocks.deleteHistorySession.mockResolvedValue(undefined)
+  mocks.renameChat.mockResolvedValue(undefined)
   resetShellLayoutStoreForTests()
   useShellLayoutStore.setState({ status: 'ready' })
   resetChatActivity()
@@ -83,10 +91,15 @@ beforeEach(() => {
 })
 
 const list = () => screen.getByRole('list', { name: 'Chats in Alpha' })
+/** A row's hover action ("…" or open in new window), not the row itself. */
+const isRowAction = (button: HTMLElement) => {
+  const label = button.getAttribute('aria-label') ?? ''
+  return label.startsWith('More actions') || label.endsWith('in new window')
+}
 const rows = () =>
   within(list())
     .getAllByRole('button')
-    .filter((button) => !button.getAttribute('aria-label')?.startsWith('More actions'))
+    .filter((button) => !isRowAction(button))
 
 describe('RailProjectChats', () => {
   it('renders nothing without chats', () => {
@@ -302,11 +315,13 @@ describe('RailProjectChats row menu', () => {
     ).toEqual([
       'Reload this chat',
       'Open in split',
+      'Open in new window',
       'Open terminal here',
       'Open in file explorer',
       'Copy path',
       'Copy chat reference',
       'Copy chat ID',
+      'Rename',
       'Delete chat'
     ])
   })
@@ -358,6 +373,115 @@ describe('RailProjectChats row menu', () => {
     )
   })
 
+  it('renames the chat in place from the row menu: Enter stores the new title', async () => {
+    useAcpStore.setState({ sessionIndex: [entry('a', 1)] })
+    render(<RailProjectChats project={project} isOpenProject />)
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Chat a' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Rename' }))
+    const input = screen.getByRole('textbox', { name: 'Rename Chat a' })
+    expect(input).toHaveValue('Chat a')
+    fireEvent.change(input, { target: { value: '  Login fix  ' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(mocks.renameChat).toHaveBeenCalledWith('a', 'Login fix')
+    expect(mocks.renameChat).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Login fix' })).toBeInTheDocument()
+    expect(useAcpStore.getState().sessionIndex[0]?.title).toBe('Login fix')
+  })
+
+  it('opens the rename field with F2 on the row; Escape keeps the title', () => {
+    useAcpStore.setState({ sessionIndex: [entry('a', 1)] })
+    render(<RailProjectChats project={project} isOpenProject />)
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Chat a' }), { key: 'F2' })
+    const input = screen.getByRole('textbox', { name: 'Rename Chat a' })
+    fireEvent.change(input, { target: { value: 'Nope' } })
+    fireEvent.keyDown(input, { key: 'Escape' })
+    fireEvent.blur(input)
+    expect(mocks.renameChat).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Chat a' })).toBeInTheDocument()
+  })
+
+  it('saves when the field loses focus, and a blank title changes nothing', () => {
+    useAcpStore.setState({ sessionIndex: [entry('a', 1), entry('b', 2)] })
+    render(<RailProjectChats project={project} isOpenProject />)
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Chat a' }), { key: 'F2' })
+    const blank = screen.getByRole('textbox', { name: 'Rename Chat a' })
+    fireEvent.change(blank, { target: { value: '   ' } })
+    fireEvent.blur(blank)
+    expect(mocks.renameChat).not.toHaveBeenCalled()
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Chat b' }), { key: 'F2' })
+    const input = screen.getByRole('textbox', { name: 'Rename Chat b' })
+    fireEvent.change(input, { target: { value: 'Notes' } })
+    fireEvent.blur(input)
+    expect(mocks.renameChat).toHaveBeenCalledWith('b', 'Notes')
+  })
+
+  it('puts the old title back and tells the user when the host refuses', async () => {
+    mocks.renameChat.mockRejectedValue(new Error('disk full'))
+    useAcpStore.setState({ sessionIndex: [entry('a', 1)] })
+    render(<RailProjectChats project={project} isOpenProject />)
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Chat a' }), { key: 'F2' })
+    const input = screen.getByRole('textbox', { name: 'Rename Chat a' })
+    fireEvent.change(input, { target: { value: 'Login fix' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Chat a' })).toBeInTheDocument())
+    expect(mocks.toastError).toHaveBeenCalledWith('Could not rename the chat. Try again.')
+  })
+
+  it('puts focus back on the row after Enter, so F2 works again', async () => {
+    useAcpStore.setState({ sessionIndex: [entry('a', 1)] })
+    render(<RailProjectChats project={project} isOpenProject />)
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Chat a' }), { key: 'F2' })
+    const input = screen.getByRole('textbox', { name: 'Rename Chat a' })
+    fireEvent.change(input, { target: { value: 'Renamed' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Renamed' }))
+    )
+  })
+
+  it('closes the field when its chat is deleted elsewhere', () => {
+    useAcpStore.setState({ sessionIndex: [entry('a', 1), entry('b', 2)] })
+    render(<RailProjectChats project={project} isOpenProject />)
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Chat a' }), { key: 'F2' })
+    expect(screen.getByRole('textbox')).toBeInTheDocument()
+    act(() => useAcpStore.setState({ sessionIndex: [entry('b', 2)] }))
+    act(() => useAcpStore.setState({ sessionIndex: [entry('a', 1), entry('b', 2)] }))
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    expect(mocks.renameChat).not.toHaveBeenCalled()
+  })
+
+  it('keeps a row past "Show more" on screen while it is renamed', () => {
+    useAcpStore.setState({
+      sessionIndex: Array.from({ length: 7 }, (_, i) => entry(`c${i}`, i))
+    })
+    render(<RailProjectChats project={project} isOpenProject />)
+    fireEvent.click(screen.getByRole('button', { name: 'Show 2 more' }))
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Chat c0' }), { key: 'F2' })
+    fireEvent.click(screen.getByRole('button', { name: 'Show less' }))
+    expect(screen.getByRole('textbox', { name: 'Rename Chat c0' })).toBeInTheDocument()
+  })
+
+  it('rolls a folded chain back to the title stored on the renamed session', async () => {
+    mocks.renameChat.mockRejectedValue(new Error('refused'))
+    useAcpStore.setState({
+      sessionIndex: [
+        { ...entry('root', 1), title: 'Plans' },
+        { ...entry('tip', 2), title: '', continuedFrom: 'root' } as never
+      ]
+    })
+    render(<RailProjectChats project={project} isOpenProject />)
+    const row = rows()[0] as HTMLElement
+    fireEvent.keyDown(row, { key: 'F2' })
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: 'New name' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(mocks.toastError).toHaveBeenCalled())
+    const tip = useAcpStore.getState().sessionIndex.find((e) => e.id === 'tip')
+    await waitFor(() => expect(tip?.title ?? '').not.toBe('New name'))
+    expect(useAcpStore.getState().sessionIndex.find((e) => e.id === 'tip')?.title).toBe('')
+  })
+
   it('keeps the chat when the confirm is cancelled', async () => {
     useAcpStore.setState({ sessionIndex: [entry('a', 1)] })
     render(<RailProjectChats project={project} isOpenProject />)
@@ -368,6 +492,84 @@ describe('RailProjectChats row menu', () => {
     )
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
     expect(mocks.deleteHistorySession).not.toHaveBeenCalled()
+  })
+})
+
+describe('RailProjectChats open in new window (#2476)', () => {
+  const tauriWindow = window as unknown as { __TAURI_INTERNALS__?: Record<string, unknown> }
+  let open: ReturnType<typeof vi.spyOn>
+
+  beforeEach(() => {
+    _resetThreadWindowsForTesting()
+    open = vi.spyOn(window, 'open').mockReturnValue({ focus: vi.fn(), closed: false } as never)
+  })
+
+  afterEach(() => {
+    open.mockRestore()
+    delete tauriWindow.__TAURI_INTERNALS__
+  })
+
+  it('shows the pop out button beside "…", over the row, with the hover actions', () => {
+    useAcpStore.setState({ sessionIndex: [entry('a', 1)] })
+    render(<RailProjectChats project={project} isOpenProject />)
+    const popout = screen.getByRole('button', { name: 'Open Chat a in new window' })
+    // Absolute, so the hover moves nothing in the row; 36px in, 4px left of "…".
+    expect(popout).toHaveClass('absolute', 'right-9', 'size-5', 'opacity-0')
+    expect(popout).toHaveClass('group-hover/rail-chat:opacity-100', 'focus-visible:opacity-100')
+    expect(popout).toHaveClass('motion-reduce:transition-none')
+    expect(screen.getByRole('button', { name: 'More actions for Chat a' })).toHaveClass('right-3')
+    // The title fades out before both buttons instead of being shortened.
+    expect(screen.getByText('Chat a')).toHaveClass(
+      'group-hover/rail-chat:fade-before-chat-row-actions'
+    )
+  })
+
+  it('opens the chat in a named popup window and not in this window', () => {
+    useAcpStore.setState({ sessionIndex: [entry('a', 1)] })
+    render(<RailProjectChats project={project} isOpenProject />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open Chat a in new window' }))
+    expect(open).toHaveBeenCalledTimes(1)
+    const [url, name, features] = open.mock.calls[0] as [string, string, string]
+    expect(url).toBe(`${window.location.origin}${window.location.pathname}#/popout/c/a`)
+    expect(name).toBe('troupe-chat-a')
+    expect(features).toMatch(/^popup=yes,width=\d+,height=\d+,left=-?\d+,top=-?\d+$/)
+    expect(mocks.openHistorySession).not.toHaveBeenCalled()
+    expect(mocks.addAgentChatTab).not.toHaveBeenCalled()
+  })
+
+  it('opens it from the row menu too', async () => {
+    useAcpStore.setState({ sessionIndex: [entry('a', 1)] })
+    render(<RailProjectChats project={project} isOpenProject />)
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Chat a' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Open in new window' }))
+    expect(open).toHaveBeenCalledWith(
+      expect.stringMatching(/#\/popout\/c\/a$/),
+      'troupe-chat-a',
+      expect.any(String)
+    )
+  })
+
+  it('offers neither the button nor the menu item in the Tauri app', async () => {
+    tauriWindow.__TAURI_INTERNALS__ = {}
+    useAcpStore.setState({ sessionIndex: [entry('a', 1)] })
+    render(<RailProjectChats project={project} isOpenProject />)
+    expect(screen.queryByRole('button', { name: /in new window$/ })).not.toBeInTheDocument()
+    expect(screen.getByText('Chat a')).not.toHaveClass(
+      'group-hover/rail-chat:fade-before-chat-row-actions'
+    )
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Chat a' }))
+    const menu = await screen.findByTestId('rail-chat-menu')
+    expect(within(menu).queryByRole('menuitem', { name: 'Open in new window' })).toBeNull()
+  })
+
+  it('draws no pop out button on the collapsed Rail', () => {
+    useAcpStore.setState({ sessionIndex: [entry('a', 1)] })
+    render(
+      <RailDensityProvider density="collapsed">
+        <RailProjectChats project={project} isOpenProject />
+      </RailDensityProvider>
+    )
+    expect(screen.queryByRole('button', { name: /in new window$/ })).not.toBeInTheDocument()
   })
 })
 
@@ -431,7 +633,7 @@ describe('RailProjectChats on the collapsed Rail', () => {
     expect(panel).toHaveTextContent('Alpha')
     const peekRows = within(panel)
       .getAllByRole('button')
-      .filter((button) => !button.getAttribute('aria-label')?.startsWith('More actions'))
+      .filter((button) => !isRowAction(button))
     expect(peekRows.map((row) => row.textContent)).toEqual([
       expect.stringContaining('Chat a'),
       expect.stringContaining('Chat b')
