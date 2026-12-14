@@ -320,6 +320,7 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
                     HostRead::Missing
                 };
             }
+            let replay = failed.is_none();
             if let Some(code) = failed {
                 effects.push(log(
                     Level::Warn,
@@ -327,7 +328,9 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
                     format!("App settings read failed ({code}); using defaults"),
                 ));
             }
-            for timeout in Timeout::ALL {
+            // A failed read keeps the host's time limits: the defaults would clear another
+            // client's (`useAppSettingsLoader`'s `replayTimeLimits`).
+            for timeout in Timeout::ALL.into_iter().filter(|_| replay) {
                 effects.push(Effect::PushTimeout {
                     timeout,
                     secs: state.get(timeout.key()).clone(),
