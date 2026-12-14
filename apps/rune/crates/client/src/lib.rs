@@ -20,6 +20,7 @@ pub mod link;
 pub mod machine;
 pub mod raced_ws;
 pub mod route_probe;
+pub mod session;
 pub mod terminal;
 pub mod ws;
 
