@@ -205,6 +205,14 @@ pub(crate) fn keep_wire_skills(rest: &mut super::types::Object, skills: SkillPat
     }
 }
 
+/// A Retry's new bubble keeps the skill paths the retried prompt was framed with, so a later
+/// Retry of that bubble frames them again.
+pub fn carry_wire_skills(message: &mut ChatMessage, skills: Vec<(String, String)>) {
+    if !message.rest.contains_key(super::queries::WIRE_SKILLS_KEY) {
+        keep_wire_skills(&mut message.rest, skills);
+    }
+}
+
 /// `finalizeStreaming`: every streaming message of the session stops.
 pub(crate) fn finalize_streaming(messages: Option<&mut Vec<ChatMessage>>) {
     for message in messages.into_iter().flatten().filter(|m| m.streaming) {

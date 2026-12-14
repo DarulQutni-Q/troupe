@@ -308,4 +308,7 @@ fn retrying_a_restored_skill_prompt_sends_its_original_skill_header() {
     let sent = calls(&rt.state, WsRequestType::SendPrompt);
     let text = serde_json::to_string(sent.last().expect("the retry was sent")).expect("json");
     assert!(text.contains("git-worktree: /w/git-worktree/SKILL.md"), "{text}");
+    // The retry's own bubble keeps the path, so retrying it again frames the skill again.
+    let last = rt.state.session.chat.acp.messages["chat-1"].iter().rev().find(|m| model::acp::subagent_update::is_user_turn(m)).cloned().expect("a user turn");
+    assert_eq!(model::acp::queries::wire_skills(&last), [("git-worktree".to_owned(), "/w/git-worktree/SKILL.md".to_owned())]);
 }
