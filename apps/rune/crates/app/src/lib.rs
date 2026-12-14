@@ -30,6 +30,9 @@ mod agent_switch_tests;
 mod answers;
 #[cfg(test)]
 mod answers_tests;
+mod automation_agents;
+#[cfg(test)]
+mod automation_agents_tests;
 mod automation_canvas;
 mod automation_editor;
 mod automation_editor_view;
@@ -42,6 +45,9 @@ mod automation_run_view;
 mod automation_schedule;
 mod automation_secrets;
 mod automation_step_fields;
+mod automation_suggestions;
+#[cfg(test)]
+mod automation_suggestions_tests;
 mod automation_templates;
 mod automations;
 #[cfg(test)]
@@ -177,11 +183,18 @@ mod editor_host;
 #[cfg(test)]
 mod editor_host_tests;
 mod editor_images;
+mod editor_tab_limit;
+#[cfg(test)]
+mod editor_tab_limit_tests;
+#[cfg(test)]
+mod unsupported_reveal_tests;
 #[cfg(test)]
 mod elicitation_tests;
 mod explorer_host;
 #[cfg(test)]
 mod explorer_host_tests;
+#[cfg(test)]
+mod workspace_browser_url_tests;
 #[cfg(test)]
 mod workspace_restore_tests;
 mod file_link;
@@ -276,6 +289,10 @@ mod markdown_links;
 mod markdown_links_tests;
 mod link_previews;
 mod launch;
+mod launch_failed;
+#[cfg(test)]
+mod launch_failed_tests;
+mod launch_holds;
 #[cfg(test)]
 mod launch_claim_tests;
 #[cfg(test)]
@@ -454,6 +471,8 @@ mod ssh;
 mod ssh_files_view;
 mod ssh_form;
 mod ssh_hosts_view;
+mod ssh_keys;
+mod ssh_keys_view;
 mod ssh_view;
 #[cfg(test)]
 mod subagent_panel_tests;
@@ -480,6 +499,14 @@ mod connection;
 mod link_open;
 mod tool_strip;
 mod strip_qr;
+mod remote_access_popover;
+#[cfg(test)]
+mod toast_pile_tests;
+mod remote_access_popover_view;
+mod project_switch;
+mod project_switch_view;
+mod shell_ticks;
+mod crash_screen;
 #[cfg(test)]
 mod connection_tests;
 #[cfg(test)]
@@ -488,12 +515,15 @@ mod link_open_tests;
 mod tool_strip_tests;
 #[cfg(test)]
 mod strip_qr_tests;
+#[cfg(test)]
+mod remote_access_popover_tests;
 mod terminal;
 mod terminal_view;
 mod theme_picker;
 #[cfg(test)]
 mod turn_motion_tests;
 mod updater;
+mod updater_toast;
 mod updater_view;
 mod view;
 mod viewer_host;
@@ -524,6 +554,7 @@ pub use model::notify as notifications;
 pub use notify::{Notifier, set_notifier};
 pub use push::{DeepLink, ValidatedPush, build_deep_link, parse_deep_link, parse_push_payload};
 pub use settings_about::{LogActions, set_build_version, set_log_actions, set_switch_back};
+pub use crash_screen::set_recovered_hook as set_panic_recovered_hook;
 pub use updater::{ShellHooks, UpdaterHooks, set_updater, updater_available};
 pub use view::view;
 
@@ -592,6 +623,10 @@ pub struct State {
     /// The tool strip terminal button's shell menu.
     pub strip_menu: Option<rune::PointerPress>,
     pub(crate) strip_qr: strip_qr::StripQr,
+    /// The desktop strip's Remote access popover.
+    pub(crate) remote_popover: remote_access_popover::RemoteAccessPopover,
+    /// The "Switching project…" pill's clock.
+    pub(crate) project_switch: project_switch::SwitchUi,
     pub layout: shell_layout::State,
     pub overlays: Overlays,
     pub route: Route,
@@ -764,6 +799,8 @@ impl Default for State {
             link_menu: None,
             strip_menu: None,
             strip_qr: strip_qr::StripQr::default(),
+            remote_popover: remote_access_popover::RemoteAccessPopover::default(),
+            project_switch: project_switch::SwitchUi::default(),
             layout: shell_layout::State::default(),
             overlays: Overlays::default(),
             route: launch.route,
@@ -1049,6 +1086,8 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= connection_changed;
     let (qr_changed, next_qr) = state.strip_qr_tick();
     changed |= qr_changed;
+    let (shell_changed, next_shell) = state.shell_ticks(now, tx);
+    changed |= shell_changed;
     state.refocus_after_close(tx);
     state.focus_new_terminal(tx);
     changed |= state.blink_flipped();
@@ -1242,6 +1281,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         next_connection,
         next_parked,
         next_qr,
+        next_shell,
     ];
     for due in waits.into_iter().flatten() {
         tx.wake_at(due);
@@ -1252,6 +1292,9 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     state.session.workspace.reveal_active_tabs(tx);
     state.persist_workspace();
+    if let Some(due) = state.pages_wake() {
+        tx.wake_at(due);
+    }
     // Last: the route the app moved to this poll, after the store effects wrote theirs.
     state.chat_route_sync();
     changed
@@ -1293,6 +1336,10 @@ pub fn spec(launch: Launch) -> AppSpec<State> {
 pub fn app_with(spec: AppSpec<State>) -> rune::App<State> {
     // Chromium's text on Linux: the autohinted outline on whole-pixel pens.
     rune::App::new(spec)
+        // A panic while building a frame or running a handler shows the crash screen, not a
+        // closed window (React's `ErrorBoundary`).
+        .recover_panics_with(crash_screen::view)
+        .on_panic(crash_screen::caught)
         .font_smoothing(FontSmoothing::HintedGpu)
         .on_ime(editor_host::on_ime)
         .on_focus(notify::on_focus)
