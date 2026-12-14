@@ -144,8 +144,9 @@ impl Seen {
 impl State {
     /// Asks for the saved record once, while the link is up.
     pub(crate) fn read_changes_seen(&mut self) {
-        let down = matches!(self.session.status, Status::Reconnecting { .. } | Status::Halted { .. } | Status::Stopped);
-        if down || self.session.chat.changes.seen.read != Read::Unasked {
+        // Only on a live link: a read queued while the host is offline is dropped with the old
+        // host on reconnect and would leave the record `Asked` for the rest of the run.
+        if self.session.status != Status::Live || self.session.chat.changes.seen.read != Read::Unasked {
             return;
         }
         self.session.chat.changes.seen.read = Read::Asked;

@@ -266,3 +266,14 @@ fn relive(s: &mut crate::State) {
     s.session.status = client::link::Status::Reconnecting { tries: 1, delay_s: 1.0 };
     s.apply(Output::Status(client::link::Status::Live));
 }
+
+#[test]
+fn the_record_is_not_read_while_the_host_is_offline() {
+    let mut s = connected();
+    s.session.status = client::link::Status::HostOffline;
+    s.read_changes_seen();
+    assert!(calls(&s).is_empty(), "no read is queued while the host is offline");
+    s.apply(Output::Status(client::link::Status::Live));
+    s.read_changes_seen();
+    assert_eq!(calls(&s).len(), 1, "the live link reads it");
+}
