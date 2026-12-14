@@ -598,3 +598,80 @@ for line in sys.stdin:
         manager.kill_all().await;
     }
 }
+
+/// Review case: two spawns of the same launch fail at once on the missing
+/// shim. Both take the one gate for the launch's entry, which is held across
+/// heal and retry, so the second spawn's retry starts only after the first
+/// spawn's retry has finished: the two successful runs never overlap.
+#[cfg(unix)]
+#[tokio::test]
+async fn e2e_concurrent_spawns_serialize_their_retries() {
+    let Some(python) = super::super::real_loop_tests::find_python() else {
+        return;
+    };
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cache_dir = tmp.path().join("npm-cache");
+    let entry = codex_entry(&cache_dir, false);
+    let log_file = tmp.path().join("runs.log");
+
+    let script = r#"
+import json, os, pathlib, sys, time
+
+entry = pathlib.Path(os.environ["TEST_ENTRY"])
+log = open(os.environ["TEST_LOG"], "a", encoding="utf-8", buffering=1)
+shim = entry / "node_modules" / ".bin" / "codex-acp"
+if entry.exists() and not shim.exists():
+    log.write("fail\n")
+    time.sleep(0.3)
+    sys.stderr.write("sh: 1: codex-acp: not found\n")
+    sys.stderr.flush()
+    sys.exit(1)
+
+log.write("ok-start\n")
+shim.parent.mkdir(parents=True, exist_ok=True)
+shim.write_text("", encoding="utf-8")
+time.sleep(0.5)
+log.write("ok-end\n")
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    if msg.get("method") == "initialize":
+        sys.stdout.write(json.dumps({
+            "jsonrpc": "2.0",
+            "id": msg.get("id"),
+            "result": {"protocolVersion": 1, "agentCapabilities": {}, "authMethods": []}
+        }) + "\n")
+        sys.stdout.flush()
+"#;
+    let fake_npx = write_fake_npx(&tmp.path().join("bin"), python, script);
+    let mut config = codex_config(&cache_dir);
+    config.command = fake_npx.to_string_lossy().into_owned();
+    for (key, value) in [("TEST_ENTRY", &entry), ("TEST_LOG", &log_file)] {
+        config
+            .env
+            .insert(key.to_string(), value.to_string_lossy().into_owned());
+    }
+
+    let manager = super::super::AcpManager::new(vec![]);
+    let (a, b) = tokio::join!(manager.spawn(config.clone()), manager.spawn(config));
+    a.expect("spawn A recovers");
+    b.expect("spawn B recovers");
+
+    let runs = fs::read_to_string(&log_file).expect("log");
+    let lines: Vec<&str> = runs.lines().collect();
+    assert_eq!(
+        lines.iter().filter(|l| **l == "fail").count(),
+        2,
+        "{lines:?}"
+    );
+    let successes: Vec<&str> = lines.iter().copied().filter(|l| *l != "fail").collect();
+    assert_eq!(
+        successes,
+        ["ok-start", "ok-end", "ok-start", "ok-end"],
+        "the two retries overlapped: {lines:?}"
+    );
+    manager.kill_all().await;
+}
