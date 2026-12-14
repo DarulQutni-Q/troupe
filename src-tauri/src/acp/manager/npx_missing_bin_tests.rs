@@ -292,6 +292,23 @@ fn heals_an_entry_whose_package_manifest_is_gone() {
 }
 
 #[test]
+fn reads_a_cache_setting_from_an_npmrc() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let file = tmp.path().join("npmrc");
+    for (text, sets) in [
+        ("cache=/x\n", true),
+        ("  CACHE = C:\\npm\n", true),
+        ("registry=https://r/\n", false),
+        ("; cache=/x\n# cache=/y\n", false),
+        ("cache-min=10\n", false),
+    ] {
+        fs::write(&file, text).expect("write");
+        assert_eq!(npmrc_sets_cache(&file), sets, "{text:?}");
+    }
+    assert!(!npmrc_sets_cache(&tmp.path().join("missing")));
+}
+
+#[test]
 fn reads_package_names_and_declared_bins() {
     assert_eq!(
         package_name(CODEX_SPEC),
@@ -332,6 +349,15 @@ fn repairs_only_in_the_cache_npm_uses_for_the_launch() {
     config
         .env
         .insert("HOME".to_string(), home.to_string_lossy().into_owned());
+    // Keep the machine's own npmrc files out of the test.
+    for (key, file) in [
+        ("npm_config_userconfig", home.join(".npmrc")),
+        ("npm_config_globalconfig", tmp.path().join("global-npmrc")),
+    ] {
+        config
+            .env
+            .insert(key.to_string(), file.to_string_lossy().into_owned());
+    }
 
     // npm_config_cache=A: A's healthy entry is kept, and $HOME/.npm is not npm's cache.
     assert_eq!(heal_npx_cache(&config, WINDOWS_REPORT), None);
@@ -343,6 +369,23 @@ fn repairs_only_in_the_cache_npm_uses_for_the_launch() {
     if saved.iter().all(|(_, value)| value.is_none()) {
         assert!(heal_npx_cache(&config, WINDOWS_REPORT).is_some());
         assert!(!elsewhere.exists());
+    }
+
+    // A user .npmrc that sets `cache` makes the default unknown: a damaged
+    // entry in $HOME/.npm and one in the configured cache are both kept.
+    let elsewhere = codex_entry(&home.join(".npm"), false);
+    let configured = codex_entry(&tmp.path().join("cache-c"), false);
+    fs::write(
+        home.join(".npmrc"),
+        format!(
+            "registry=https://registry.npmjs.org/\ncache = {}\n",
+            tmp.path().join("cache-c").display()
+        ),
+    )
+    .expect("npmrc");
+    if saved.iter().all(|(_, value)| value.is_none()) {
+        assert_eq!(heal_npx_cache(&config, WINDOWS_REPORT), None);
+        assert!(elsewhere.exists() && configured.exists());
     }
 
     // An explicit `--cache` makes the cache unknown here: nothing is inferred.

@@ -239,10 +239,10 @@ pub(super) fn candidates(
 /// The one `_npx` directory npm uses for this launch, so a pathless repair
 /// never picks an entry by existence in a cache npm is not reading: the
 /// agent's `npm_config_cache`, else Troupe's own, else the OS default
-/// (`$HOME/.npm`, or `%LocalAppData%\npm-cache` on Windows). A `--cache`
-/// argument or a root outside `npx_roots` declines. A `cache=` line in an
-/// `.npmrc` is not read; then the entry this finds is absent or healthy and
-/// nothing is removed.
+/// (`$HOME/.npm`, or `%LocalAppData%\npm-cache` on Windows). An environment
+/// value outranks any `.npmrc`, as in npm. The default is used only when no
+/// user or global `.npmrc` this can see sets `cache`; a `--cache` argument,
+/// such an `.npmrc`, or a root outside `npx_roots` declines.
 fn effective_npx_root(config: &AgentConfig, npx_roots: &[PathBuf]) -> Option<PathBuf> {
     if config
         .args
@@ -264,11 +264,79 @@ fn effective_npx_root(config: &AgentConfig, npx_roots: &[PathBuf]) -> Option<Pat
             .find_map(|var| std::env::var_os(var).filter(|value| !value.is_empty()))
             .map(PathBuf::from)
     };
-    let cache = from_config
-        .or_else(from_process)
-        .or_else(|| default_npm_cache(config))?;
+    let from_default = || {
+        if npmrc_files(config)
+            .iter()
+            .any(|file| npmrc_sets_cache(file))
+        {
+            log::info!("[acp] npx self-heal: an .npmrc sets the npm cache; not inferring an entry");
+            return None;
+        }
+        default_npm_cache(config)
+    };
+    let cache = from_config.or_else(from_process).or_else(from_default)?;
     let root = std::fs::canonicalize(cache.join("_npx")).ok()?;
     npx_roots.contains(&root).then_some(root)
+}
+
+/// The user and global `npmrc` files npm reads for this launch: the ones
+/// `npm_config_userconfig` / `npm_config_globalconfig` name, else the user's
+/// `~/.npmrc` and the usual global locations.
+fn npmrc_files(config: &AgentConfig) -> Vec<PathBuf> {
+    let env_value = |name: &str| {
+        config
+            .env
+            .iter()
+            .find(|(key, value)| key.eq_ignore_ascii_case(name) && !value.trim().is_empty())
+            .map(|(_, value)| PathBuf::from(value.trim()))
+            .or_else(|| {
+                [name.to_string(), name.to_ascii_uppercase()]
+                    .iter()
+                    .find_map(|var| std::env::var_os(var).filter(|v| !v.is_empty()))
+                    .map(PathBuf::from)
+            })
+    };
+    let home_var = if cfg!(target_os = "windows") {
+        "USERPROFILE"
+    } else {
+        "HOME"
+    };
+    let mut files = Vec::new();
+    match env_value("npm_config_userconfig") {
+        Some(file) => files.push(file),
+        None => files.extend(env_value(home_var).map(|home| home.join(".npmrc"))),
+    }
+    match env_value("npm_config_globalconfig") {
+        Some(file) => files.push(file),
+        None if cfg!(target_os = "windows") => {
+            files.extend(env_value("APPDATA").map(|dir| dir.join("npm").join("etc").join("npmrc")));
+        }
+        None => files.extend(
+            [
+                "/etc/npmrc",
+                "/usr/local/etc/npmrc",
+                "/opt/homebrew/etc/npmrc",
+            ]
+            .iter()
+            .map(PathBuf::from),
+        ),
+    }
+    files
+}
+
+/// True when an ini-style `npmrc` assigns `cache`.
+pub(super) fn npmrc_sets_cache(file: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return false;
+    };
+    text.lines().any(|line| {
+        let line = line.trim();
+        !line.starts_with(';')
+            && !line.starts_with('#')
+            && line
+                .split_once('=')
+                .is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case("cache"))
+    })
 }
 
 fn default_npm_cache(config: &AgentConfig) -> Option<PathBuf> {
