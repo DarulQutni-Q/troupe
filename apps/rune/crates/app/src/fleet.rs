@@ -235,6 +235,15 @@ impl State {
         }
     }
 
+    /// Shows the computer `host_id` and opens its chat `chat_id`: a press on another
+    /// computer's chat in the command palette.
+    pub(crate) fn open_chat_on(&mut self, host_id: &str, chat_id: &str) {
+        self.switch_host(host_id);
+        if self.host_switcher.active_host_id == host_id {
+            self.open_chat(chat_id);
+        }
+    }
+
     /// Disconnects and forgets a parked computer.
     pub(crate) fn drop_parked(&mut self, host_id: &str) {
         if self.fleet.parked.remove(host_id).is_some() {

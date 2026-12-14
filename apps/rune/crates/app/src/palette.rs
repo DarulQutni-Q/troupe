@@ -167,6 +167,13 @@ const UNTITLED: &str = "Untitled Chat";
 /// A chat row's id prefix: `chat:` opens a project chat, `quick-chat:` a quick chat.
 const CHAT: &str = "chat:";
 const QUICK_CHAT: &str = "quick-chat:";
+/// A chat on another computer, `host-chat:{host}|{chat}`: picking it shows that computer
+/// with the chat open. A saved chat of an offline one, `saved-chat:{host}|{chat}`, opens read
+/// only.
+const HOST_CHAT: &str = "host-chat:";
+const SAVED_CHAT: &str = "saved-chat:";
+/// The most rows the On other computers group shows.
+const OTHER_COMPUTERS_LIMIT: usize = 10;
 
 /// The project whose chats the Chats group searches (`chatsProject`): the active one, never on
 /// the phone shell.
@@ -230,6 +237,73 @@ fn chat_rows(s: &State) -> Vec<(Heading, Row)> {
     };
     let mut out: Vec<(Heading, Row)> = chats.into_iter().map(|c| (Heading::Chats, row(format!("{CHAT}{}", c.id), &c.title, &meta(c)))).collect();
     out.extend(quick.into_iter().map(|q| (Heading::QuickChats, row(format!("{QUICK_CHAT}{}", q.id), &q.title, "Quick chat"))));
+    out.extend(other_computer_rows(s, query).into_iter().map(|r| (Heading::OtherComputers, r)));
+    out
+}
+
+/// The chats on the window's other computers that match the query, in rail order of the
+/// computers and best first within each: every chat a reachable computer has loaded, and the
+/// chats saved on this device from one that is offline. Nothing without a query.
+fn other_computer_rows(s: &State, query: &str) -> Vec<Row> {
+    if query.trim().is_empty() || s.fleet.parked.is_empty() {
+        return Vec::new();
+    }
+    let row = |id: String, label: &str, meta: String| Row {
+        id,
+        category: Category::Workspace,
+        label: label.to_owned(),
+        description: Some(meta),
+        keywords: Vec::new(),
+        shortcut: None,
+    };
+    let mut out = Vec::new();
+    for (host, computer) in crate::rail_hosts_view::computers(s) {
+        if std::ptr::eq(computer, s) {
+            continue;
+        }
+        let name = crate::rail_hosts_view::computer_label(s, &host);
+        if crate::fleet::parked_offline(computer) {
+            let cards: Vec<ChatCard> = s
+                .offline_chats
+                .host_chats(&host)
+                .into_iter()
+                .map(|c| ChatCard {
+                    id: c.chat_id.clone(),
+                    title: if c.title.is_empty() { UNTITLED.to_owned() } else { c.title.clone() },
+                    agent_name: None,
+                    index_model: None,
+                    branch: String::new(),
+                })
+                .collect();
+            let (found, _) = palette::chat_groups(&cards, &[], query);
+            out.extend(found.into_iter().map(|c| {
+                row(format!("{SAVED_CHAT}{host}|{}", c.id), &c.title, format!("{name} · Saved, read only"))
+            }));
+            continue;
+        }
+        let chats: Vec<&model::chats::Chat> = computer.session.chats.list().iter().filter(|c| !c.discovered).collect();
+        let cards: Vec<ChatCard> = chats
+            .iter()
+            .map(|c| ChatCard {
+                id: c.session_id.clone(),
+                title: if c.title.is_empty() { UNTITLED.to_owned() } else { c.title.clone() },
+                agent_name: computer.shown_agent_name(&crate::composer::Host::Chat(c.session_id.clone())),
+                index_model: c.model_name.clone().filter(|m| !m.is_empty()).or_else(|| c.model_id.clone()),
+                branch: c.worktree_branch.clone().unwrap_or_default(),
+            })
+            .collect();
+        let (found, _) = palette::chat_groups(&cards, &[], query);
+        out.extend(found.into_iter().map(|card| {
+            let place = chats
+                .iter()
+                .find(|c| c.session_id == card.id)
+                .and_then(|c| c.project_id.as_deref())
+                .and_then(|id| computer.project_by_id(id))
+                .map_or_else(|| "Quick chat".to_owned(), |p| p.name.clone());
+            row(format!("{HOST_CHAT}{host}|{}", card.id), &card.title, format!("{name} · {place}"))
+        }));
+    }
+    out.truncate(OTHER_COMPUTERS_LIMIT);
     out
 }
 
@@ -264,7 +338,7 @@ fn item(s: &State, t: &'static Tokens, heading: Heading, r: &Row, index: usize, 
         Some(p) => crate::project_icons::view(s, t, p, 16.0),
         None => icon(glyph(&r.id), 16.0).color(if lit { c.foreground } else { c.muted_foreground }),
     };
-    if matches!(heading, Heading::Chats | Heading::QuickChats) {
+    if matches!(heading, Heading::Chats | Heading::QuickChats | Heading::OtherComputers) {
         return chat_item(s, t, r, index, lit);
     }
     let mut words = col().min_w(0.0).shrink().child(text(r.label.clone()).font(sans(12.0, 500.0, 20.0)).color(c.foreground).truncate());
@@ -304,7 +378,7 @@ fn item(s: &State, t: &'static Tokens, heading: Heading, r: &Row, index: usize, 
     let prefix = match heading {
         Heading::Pinned => "pinned:",
         Heading::Recent => "recent:",
-        Heading::Chats | Heading::QuickChats | Heading::Category(_) => "",
+        Heading::Chats | Heading::QuickChats | Heading::OtherComputers | Heading::Category(_) => "",
     };
     let mut e = row()
         .key(format!("cmd-{prefix}{}", r.id))
@@ -337,12 +411,22 @@ fn item(s: &State, t: &'static Tokens, heading: Heading, r: &Row, index: usize, 
 /// Picking it opens the chat; it is not a command, so it has no pin and no recent entry.
 fn chat_item(s: &State, t: &'static Tokens, r: &Row, index: usize, lit: bool) -> El {
     let c = &t.colors;
-    let session = r.id.strip_prefix(CHAT).or_else(|| r.id.strip_prefix(QUICK_CHAT)).unwrap_or_default();
-    let agent = match s.session.chats.get(session) {
-        Some(chat) => crate::rail_live_view::chat_icon(s, t, chat, c.popover, 14.0, false),
-        None => {
-            let data = crate::agent_icons::chat_data(s, session);
-            crate::agent_icons::glyph(s, t, &data, 14.0)
+    let agent = if let Some((host, session)) = r.id.strip_prefix(HOST_CHAT).and_then(|rest| rest.split_once('|')) {
+        // The chat's own computer knows its agents.
+        match s.fleet.parked.get(host).and_then(|p| Some((p, p.session.chats.get(session)?))) {
+            Some((parked, chat)) => crate::rail_live_view::chat_icon(parked, t, chat, c.popover, 14.0, false),
+            None => icon(theme::icons::named("MessageSquare").expect("bundled icon"), 14.0).color(c.muted_foreground),
+        }
+    } else if r.id.starts_with(SAVED_CHAT) {
+        icon(theme::icons::named("MessageSquare").expect("bundled icon"), 14.0).color(c.muted_foreground)
+    } else {
+        let session = r.id.strip_prefix(CHAT).or_else(|| r.id.strip_prefix(QUICK_CHAT)).unwrap_or_default();
+        match s.session.chats.get(session) {
+            Some(chat) => crate::rail_live_view::chat_icon(s, t, chat, c.popover, 14.0, false),
+            None => {
+                let data = crate::agent_icons::chat_data(s, session);
+                crate::agent_icons::glyph(s, t, &data, 14.0)
+            }
         }
     };
     let mut words = col().min_w(0.0).shrink().child(text(r.label.clone()).font(sans(12.0, 500.0, 20.0)).color(c.foreground).truncate());
@@ -393,7 +477,8 @@ pub fn build(s: &State, t: &'static Tokens, phone: bool, window: (f32, f32), lay
     let shown = shown(s);
     let lit = s.palette.lit(shown.len());
     let search = theme::icons::named("Search").expect("bundled icon");
-    let placeholder = if chats_project(s).is_some() {
+    // Other computers' chats are searched with or without a project open here.
+    let placeholder = if chats_project(s).is_some() || !s.fleet.parked.is_empty() {
         "Search commands, projects, chats, settings…"
     } else {
         "Search commands, projects, settings…"
@@ -522,6 +607,18 @@ impl State {
 
     /// `executeCommand`: remember it, close the palette, then run it.
     pub(crate) fn run_command(&mut self, id: &str) -> Dispatch {
+        if let Some((host, chat)) = id.strip_prefix(HOST_CHAT).and_then(|rest| rest.split_once('|')) {
+            log::info!("[palette] open chat {chat} on {host}");
+            self.close(KEY);
+            self.open_chat_on(host, chat);
+            return Dispatch::Handled;
+        }
+        if let Some((host, chat)) = id.strip_prefix(SAVED_CHAT).and_then(|rest| rest.split_once('|')) {
+            log::info!("[palette] read saved chat {chat} from {host}");
+            self.close(KEY);
+            self.read_saved_chat(host, chat);
+            return Dispatch::Handled;
+        }
         if let Some(chat) = id.strip_prefix(CHAT).or_else(|| id.strip_prefix(QUICK_CHAT)) {
             log::info!("[palette] open chat {chat}");
             self.close(KEY);
@@ -657,3 +754,7 @@ impl State {
 #[cfg(test)]
 #[path = "palette_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "palette_computers_tests.rs"]
+mod computers_tests;
