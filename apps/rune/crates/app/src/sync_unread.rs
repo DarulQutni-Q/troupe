@@ -62,10 +62,10 @@ impl Unread {
     }
 
     /// A Reset all: the merge starts from `data`, apart from the `keep` fields, which stay the
-    /// host's; earlier changes are replaced by it.
+    /// host's unless the user changed them; earlier changes to other fields are replaced by it.
     pub(crate) fn reset(&mut self, data: &Value, keep: &'static [&'static str]) {
-        self.set.clear();
-        self.removed.clear();
+        self.set.retain(|field, _| keep.contains(&field.as_str()));
+        self.removed.retain(|field| keep.contains(&field.as_str()));
         self.reset = Some((data.clone(), keep));
         self.shown = data.clone();
     }

@@ -327,3 +327,20 @@ fn a_reset_of_a_read_key_is_not_held() {
     s.unread_note_reset(Shared::AppSettings);
     assert!(s.session.sync.unread_resetting.is_empty());
 }
+
+#[test]
+fn a_reset_all_keeps_an_earlier_held_edit_to_a_field_the_reset_keeps() {
+    let mut s = unread_settings();
+    s.set_setting("onboardingCompletedAt", json!("2026-12-01T10:00:00Z"));
+    s.set_setting("terminalFontSize", json!(19));
+    s.reset_all_settings_for_test();
+    let held = &s.session.sync.unread[&Shared::AppSettings];
+    assert_eq!(held.set_field("onboardingCompletedAt"), Some(&json!("2026-12-01T10:00:00Z")));
+    assert_eq!(held.set_field("terminalFontSize"), None, "the reset replaces the other edit");
+    let call = *reads(&s, SETTINGS).last().expect("read again");
+    let mut host = model::settings::defaults();
+    host.insert("onboardingCompletedAt".into(), json!("2026-11-01T09:00:00Z"));
+    answer(&mut s, call, 7, Value::Object(host));
+    let (_, data) = writes(&s, SETTINGS).last().cloned().expect("written");
+    assert_eq!(data["onboardingCompletedAt"], json!("2026-12-01T10:00:00Z"), "the user's edit, not the host's");
+}
