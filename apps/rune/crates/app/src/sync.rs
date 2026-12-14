@@ -250,6 +250,9 @@ pub struct Sync {
     /// The newest write to each shared key not read yet, held until a read lands
     /// (`sync_unread`).
     pub(crate) unread: HashMap<Shared, crate::sync_unread::Unread>,
+    /// What each key's screen showed when the reads were reset, the view a first held write's
+    /// changes count against (`sync_unread`).
+    pub(crate) unread_screens: HashMap<Shared, Value>,
     /// `AcpAuthMethods` has a read on the wire.
     auth_methods_reading: bool,
     /// A read of `AcpAuthMethods` failed for a reason other than a dropped socket.

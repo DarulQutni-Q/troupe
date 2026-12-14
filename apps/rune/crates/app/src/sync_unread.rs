@@ -35,8 +35,10 @@ pub(crate) struct Unread {
 }
 
 impl Unread {
-    pub(crate) fn new(baseline: Value) -> Self {
-        Unread { shown: baseline.clone(), baseline, set: Map::new(), removed: BTreeSet::new() }
+    /// `shown` is what the screen showed before the first held write: the defaults at boot, or
+    /// the previous computer's values kept on screen through an in-place host switch.
+    pub(crate) fn new(baseline: Value, shown: Value) -> Self {
+        Unread { shown, baseline, set: Map::new(), removed: BTreeSet::new() }
     }
 
     /// Records the fields `data` changes against what the screen showed, then takes it as shown.
@@ -96,7 +98,8 @@ impl State {
         };
         let first = !self.session.sync.unread.contains_key(&shared);
         let key = shared.host_key();
-        self.session.sync.unread.entry(shared).or_insert_with(|| Unread::new(baseline)).record(&data);
+        let shown = self.session.sync.unread_screens.remove(&shared).unwrap_or_else(|| baseline.clone());
+        self.session.sync.unread.entry(shared).or_insert_with(|| Unread::new(baseline, shown)).record(&data);
         let coming = self.shared_read_in_flight(shared);
         log::warn!("[app] holding the write to {key}: it was never read (read in flight: {coming})");
         if !coming {
@@ -145,6 +148,16 @@ impl State {
         }
     }
 
+    /// The link's reads were reset (an in-place host switch) while the screens keep the
+    /// previous values: a held write's changes count against what the screen shows now.
+    pub(crate) fn unread_note_screens(&mut self) {
+        for shared in [Shared::AppSettings, Shared::Shortcuts] {
+            if let Some(screen) = self.unread_screen(shared) {
+                self.session.sync.unread_screens.insert(shared, screen);
+            }
+        }
+    }
+
     /// The link is live again: a held key whose read was dropped with the old link is read again.
     pub(crate) fn unread_reconnected(&mut self) {
         let held: Vec<Shared> = self.session.sync.unread.keys().copied().collect();
@@ -172,8 +185,9 @@ impl State {
 /// The stored record (`fresh`, or the unread baseline when the key is absent) with every field
 /// the user set replaced by its held value, and every field the user removed dropped.
 pub(crate) fn merge_held(fresh: Option<&Value>, held: &Unread) -> Value {
-    let mut out: Map<String, Value> = match fresh.or(Some(&held.baseline)) {
-        Some(Value::Object(map)) => map.clone(),
+    // A missing or non-object record (the loader reads it as empty) starts from the baseline.
+    let mut out: Map<String, Value> = match (fresh, &held.baseline) {
+        (Some(Value::Object(map)), _) | (_, Value::Object(map)) => map.clone(),
         _ => return held.shown.clone(),
     };
     for (field, value) in &held.set {

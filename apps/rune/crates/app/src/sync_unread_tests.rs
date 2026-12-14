@@ -174,7 +174,7 @@ fn the_pinned_commands_and_agent_configs_keep_their_own_unread_handling() {
 }
 
 fn held(latest: Value, baseline: Value) -> Unread {
-    let mut held = Unread::new(baseline);
+    let mut held = Unread::new(baseline.clone(), baseline);
     held.record(&latest);
     held
 }
@@ -246,4 +246,26 @@ fn a_held_key_is_read_again_when_the_link_comes_back() {
     assert_eq!(reads(&s, SETTINGS).len(), before + 1, "the dropped read is asked again");
     s.unread_reconnected();
     assert_eq!(reads(&s, SETTINGS).len(), before + 1, "not while that read is on the wire");
+}
+
+#[test]
+fn a_record_that_is_not_an_object_still_takes_the_held_fields() {
+    let defaults = Value::Object(model::settings::defaults());
+    let mut latest = model::settings::defaults();
+    latest.insert("terminalFontSize".into(), json!(17));
+    let merged = merge_held(Some(&json!([])), &held(Value::Object(latest), defaults));
+    assert_eq!(merged["terminalFontSize"], json!(17));
+}
+
+#[test]
+fn after_a_host_switch_only_the_users_edit_is_held_not_the_previous_hosts_values() {
+    let mut s = unread_settings();
+    // The previous computer's font size is on screen when the reads are reset.
+    s.set_setting("terminalFontSize", json!(20));
+    s.session.sync = Default::default();
+    s.unread_note_screens();
+    s.set_setting("editorAutoSave", json!(true));
+    let held = &s.session.sync.unread[&Shared::AppSettings];
+    assert_eq!(held.set_field("editorAutoSave"), Some(&json!(true)));
+    assert_eq!(held.set_field("terminalFontSize"), None, "the previous host's value is not an edit");
 }
