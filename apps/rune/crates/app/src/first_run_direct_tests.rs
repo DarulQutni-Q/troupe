@@ -208,3 +208,68 @@ fn a_credential_for_this_host_connects_straight_away() {
         "no token probe when this host's credential is stored"
     );
 }
+
+/// Replies to the `/v1/grants` request the switch to `host_id` sent.
+fn grant_arrives(s: &mut State, host_id: &str) {
+    assert!(grant_requested(s), "a grant is minted to enroll this device");
+    let (seq, generation) = (s.troupe_connect.switch_seq, s.troupe_connect.model.sign_in_generation);
+    s.troupe_connect_control_replied(
+        ConnectControlAsk::MintHostGrant { seq, host_id: host_id.into(), generation },
+        Ok(json!({ "grant": "connect_grant_jwt" })),
+    );
+}
+
+#[test]
+fn opening_this_pages_own_host_keeps_talking_to_the_page_origin() {
+    let mut s = booting(ORIGIN, ORIGIN);
+    with_remote_fleet_target(&mut s);
+    refused_at_boot(&mut s);
+    let target = s.troupe_connect_switch_target(HOST).expect("a switch target");
+    assert_eq!(target.base_url, ORIGIN);
+    assert!(target.remote_host.is_none(), "no route race for the page's own host");
+    grant_arrives(&mut s, HOST);
+    let config = s.first_run.config.as_ref().expect("a config");
+    assert_eq!(config.base_url, ORIGIN, "the page's own origin, not the relay");
+    assert!(config.device.is_some(), "the enrolled device signs the challenge");
+    assert_eq!(s.session.server, ORIGIN);
+    assert!(s.session.remote_host.is_none(), "this page is not a remote host");
+    assert_eq!(s.first_run.auth, AuthGate::Ok);
+}
+
+#[test]
+fn switching_to_another_host_from_a_direct_page_uses_that_hosts_routes() {
+    let mut s = booting(ORIGIN, ORIGIN);
+    with_remote_fleet_target(&mut s);
+    // This page is some other server; host-remote-3 is a different computer in the fleet.
+    s.first_run_replied(Ask::Health, Ok(json!({ "status": "ok", "setupRequired": false, "hostId": "host-page" })));
+    s.first_run_replied(
+        Ask::Projects { submitted: false },
+        Err(HttpError::Refused { status: 401, code: "UNAUTHORIZED".into(), message: "Unauthorized".into() }),
+    );
+    assert!(!grant_requested(&s), "the page's host is not in the fleet");
+    s.troupe_connect_switch_to_host(HOST);
+    let target = s.troupe_connect_switch_target(HOST).expect("a switch target");
+    assert!(target.remote_host.is_some(), "another host races its own routes");
+    grant_arrives(&mut s, HOST);
+    let config = s.first_run.config.as_ref().expect("a config");
+    assert_ne!(config.base_url, ORIGIN);
+    assert!(config.base_url.starts_with("https://connect.usetroupe.dev"), "{}", config.base_url);
+    assert_eq!(s.session.remote_host.as_ref().map(|h| h.id.as_str()), Some(HOST));
+}
+
+#[test]
+fn a_server_without_a_host_id_ignores_credentials_for_other_hosts() {
+    let store = Arc::new(MemoryDeviceStore::new());
+    store.save("other-host", &record(Some("other-credential")));
+    let mut s = booting(ORIGIN, ORIGIN);
+    if let Some(c) = s.first_run.config.as_mut() {
+        c.device = Some(client::DeviceAuth::new(store as Arc<dyn DeviceCredentialStore>));
+    }
+    s.first_run_replied(Ask::Health, Ok(json!({ "status": "ok", "setupRequired": false, "hostId": null })));
+    assert_eq!(
+        s.first_run.sent.last().map(|(a, _)| a.clone()),
+        Some(Ask::Projects { submitted: false }),
+        "no host identity: no browser holds a credential for it, so probe"
+    );
+    assert_eq!(s.first_run.connect_attempts, 0);
+}
