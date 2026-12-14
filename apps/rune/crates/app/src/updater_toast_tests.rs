@@ -113,6 +113,20 @@ fn download_closes_the_toast_and_remembers_it_started_the_download() {
 }
 
 #[test]
+fn a_finished_toast_download_does_not_claim_a_later_card_download_failure() {
+    let mut s = state();
+    s.updater.toasts.download_from_toast = true;
+    s.updater.phase = Phase::Downloading { version: "0.7.1".into(), percent: 3 };
+    s.updater_report(Phase::Ready { version: "0.7.1".into() });
+    assert!(!s.updater.toasts.download_from_toast, "the toast's download ended");
+    // A later download the Settings card starts fails: the card says so, no toast.
+    let before = s.toasts.visible().len();
+    s.updater.phase = Phase::Downloading { version: "0.7.2".into(), percent: 3 };
+    s.updater_report(Phase::Failed { step: Step::Download, message: "offline".into() });
+    assert_eq!(s.toasts.visible().len(), before);
+}
+
+#[test]
 fn a_download_the_toast_started_reports_its_failure_in_a_toast() {
     let mut s = state();
     s.updater.toasts.download_from_toast = true;

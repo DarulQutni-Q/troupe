@@ -232,6 +232,11 @@ impl State {
         if let Phase::Failed { step, message } = &phase {
             self.updater_failed_toast(*step, message);
         }
+        // The download the toast started has ended (ready, idle or failed): a later download
+        // the Settings card starts reports in the card only.
+        if !matches!(phase, Phase::Downloading { .. }) {
+            self.updater.toasts.download_from_toast = false;
+        }
         if check_ended
             && self.updater.from_menu
             && let Some((title, detail)) = updater::menu_answer(&phase, self.update_channel())
