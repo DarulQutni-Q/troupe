@@ -102,6 +102,7 @@ fn escape_shows_the_computer_shown_before() {
     tap(&mut rt, "settings-computer-host-b");
 
     rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+    rt.frame(0.1);
     settle(&mut rt);
 
     assert_eq!(rt.state.host_switcher.active_host_id, LOCAL_HOST_ID);
@@ -109,7 +110,8 @@ fn escape_shows_the_computer_shown_before() {
 }
 
 /// Change theme closes Settings and opens the theme picker on the computer edited, so
-/// that computer stays in front. Likewise a skill Settings opens.
+/// that computer stays in front. Likewise a skill Settings opens. Only Back and Escape
+/// show the computer shown before.
 #[test]
 fn a_launch_from_settings_stays_on_the_computer_edited() {
     let mut rt = runtime_with(window(LOCAL_HOST_ID, &["host-b"]), SIZE);

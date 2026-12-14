@@ -131,7 +131,13 @@ impl State {
 
     fn close_window(&mut self, w: Window) {
         match w {
-            Window::App => self.close_settings(),
+            Window::App => {
+                let back = self.settings_back_to();
+                self.close_settings();
+                if let Some(back) = back {
+                    self.switch_host(&back);
+                }
+            }
             Window::Project => self.close_project_settings(),
         }
     }
@@ -172,6 +178,8 @@ impl State {
         self.drawer_end_rename(true);
         self.close_drawer_raw();
         if !self.overlays.is_open(APP) {
+            // A close that skipped `forget` (Troupe Connect's switch) can leave one behind.
+            self.fleet.settings_return = None;
             self.overlays.open(APP);
         }
     }
