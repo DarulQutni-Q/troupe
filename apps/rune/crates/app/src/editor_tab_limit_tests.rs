@@ -11,7 +11,7 @@ fn path(i: usize) -> String {
 }
 
 fn editor_tabs(s: &State) -> Vec<String> {
-    model::workspace::leaves(s.workspace.root())
+    model::workspace::leaves(s.session.workspace.root())
         .iter()
         .flat_map(|l| l.tabs.iter())
         .filter_map(|t| match t {
@@ -25,18 +25,18 @@ fn editor_tabs(s: &State) -> Vec<String> {
 fn opened(count: usize) -> State {
     let mut s = loaded();
     // The project's workspace is on screen: only then do editor tabs mount their files.
-    s.workspace.ready = true;
+    s.session.workspace.ready = true;
     for i in 0..count {
         s.open_file(&path(i));
         let read = Read { content: "a".into(), modified_at: i as f64 + 1.0, content_hash: Some(sha256_hex("a")) };
-        s.editors.step(Event::Loaded { path: path(i), result: Ok(read) });
-        s.editors.effects.clear();
+        s.session.editors.step(Event::Loaded { path: path(i), result: Ok(read) });
+        s.session.editors.effects.clear();
     }
     s
 }
 
 fn dirty(s: &mut State, p: &str) {
-    s.editors.key(p, &KeyEvent { key: Key::Text("x".into()), mods: Mods::default() });
+    s.session.editors.key(p, &KeyEvent { key: Key::Text("x".into()), mods: Mods::default() });
 }
 
 fn toasts(s: &State) -> Vec<(String, Option<String>)> {
@@ -53,13 +53,13 @@ fn fifteen_files_open_without_a_toast() {
 #[test]
 fn the_sixteenth_file_closes_the_oldest_clean_one_that_is_not_active() {
     let mut s = opened(EDITOR_TAB_LIMIT);
-    s.workspace.files.active = Some(path(14));
+    s.session.workspace.files.active = Some(path(14));
     s.open_file(&path(15));
     let tabs = editor_tabs(&s);
     assert_eq!(tabs.len(), 15);
     assert!(!tabs.contains(&path(0)), "the oldest clean file went");
     assert!(tabs.contains(&path(15)));
-    assert!(s.workspace.files.get(&path(0)).is_none() && !s.editors.docs.docs.contains_key(&path(0)));
+    assert!(s.session.workspace.files.get(&path(0)).is_none() && !s.session.editors.docs.docs.contains_key(&path(0)));
     assert!(toasts(&s).is_empty(), "an eviction says nothing, as in React");
 }
 
@@ -67,7 +67,7 @@ fn the_sixteenth_file_closes_the_oldest_clean_one_that_is_not_active() {
 fn the_active_file_and_files_with_unsaved_work_are_not_evicted() {
     let mut s = opened(EDITOR_TAB_LIMIT);
     dirty(&mut s, &path(0));
-    s.workspace.files.active = Some(path(1));
+    s.session.workspace.files.active = Some(path(1));
     s.open_file(&path(15));
     let tabs = editor_tabs(&s);
     assert!(tabs.contains(&path(0)), "the oldest file is dirty");
@@ -82,7 +82,7 @@ fn with_every_other_file_unsaved_the_sixteenth_is_refused_with_the_toast() {
     for i in 0..EDITOR_TAB_LIMIT {
         dirty(&mut s, &path(i));
     }
-    s.workspace.files.active = Some(path(3));
+    s.session.workspace.files.active = Some(path(3));
     s.open_file(&path(15));
     assert_eq!(editor_tabs(&s).len(), 15);
     assert!(!editor_tabs(&s).contains(&path(15)), "a refused file gets no tab");
@@ -104,9 +104,9 @@ fn a_file_already_open_activates_at_the_limit_without_evicting() {
 fn a_conflicted_draft_counts_as_unsaved_work() {
     let mut s = opened(EDITOR_TAB_LIMIT - 1);
     s.open_file(&path(14));
-    s.editors.docs.docs.get_mut(&path(0)).expect("doc").draft_conflict =
+    s.session.editors.docs.docs.get_mut(&path(0)).expect("doc").draft_conflict =
         Some(model::editor::Draft { content: "d".into(), saved_at: 0.0 });
-    s.workspace.files.active = Some(path(14));
+    s.session.workspace.files.active = Some(path(14));
     s.open_file(&path(15));
     assert!(editor_tabs(&s).contains(&path(0)), "its draft is unsaved work");
     assert!(!editor_tabs(&s).contains(&path(1)));

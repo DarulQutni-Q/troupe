@@ -17,7 +17,7 @@ impl State {
     /// Makes room for `path` before its tab opens. Returns false, with the toast, when every
     /// open file but the active one has unsaved work and `path` is not open already.
     pub(crate) fn admit_editor_file(&mut self, path: &str) -> bool {
-        let files = &self.workspace.files;
+        let files = &self.session.workspace.files;
         if files.get(path).is_some() || files.open.len() < EDITOR_TAB_LIMIT {
             return true;
         }
@@ -25,12 +25,12 @@ impl State {
             .open
             .iter()
             .filter(|f| files.active.as_deref() != Some(f.file_path.as_str()))
-            .filter(|f| match self.editors.docs.docs.get(&f.file_path) {
+            .filter(|f| match self.session.editors.docs.docs.get(&f.file_path) {
                 Some(doc) => !doc.needs_attention(),
                 None => !f.needs_attention(),
             })
             .map(|f| {
-                let at = self.editors.docs.docs.get(&f.file_path).map_or(f.last_modified, |doc| doc.modified_at);
+                let at = self.session.editors.docs.docs.get(&f.file_path).map_or(f.last_modified, |doc| doc.modified_at);
                 (f.file_path.clone(), at)
             })
             .reduce(|best, next| if next.1 < best.1 { next } else { best });
@@ -43,12 +43,12 @@ impl State {
         // The same file may be open in more than one pane: each close takes one tab, and the
         // last closes the file.
         for _ in 0..EDITOR_TAB_LIMIT {
-            if self.workspace.files.get(&evicted).is_none() {
+            if self.session.workspace.files.get(&evicted).is_none() {
                 break;
             }
-            self.workspace.close_deleted(&evicted);
+            self.session.workspace.close_deleted(&evicted);
         }
-        self.workspace.files.close(&evicted);
+        self.session.workspace.files.close(&evicted);
         self.sync_editors();
         true
     }

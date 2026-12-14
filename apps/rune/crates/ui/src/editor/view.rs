@@ -247,10 +247,10 @@ fn code_viewport<S: 'static>(get: Get<S>, lens: Lens<S>, t: &'static Tokens, pat
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
+        .on_scroll_offset(progress.hook(t.colors.muted_foreground))
         .child(text_rows)
 }
 
-        .on_scroll_offset(progress.hook(t.colors.muted_foreground))
 fn on_key<S: 'static>(s: &mut S, lens: Lens<S>, path: &str, key: &rune::KeyEvent, tx: &mut Tx) -> bool {
     let editors = lens(s);
     editors.focused = Some(path.to_owned());
