@@ -151,7 +151,7 @@ fn an_unknown_read_failure_keeps_writes_blocked_and_asks_again_on_the_next_mark_
     let mut s = connected();
     s.read_changes_seen();
     s.changes_seen_unread("boom");
-    s.begin();
+    relive(&mut s);
     s.read_changes_seen();
     let sent = calls(&s);
     assert_eq!(sent.len(), 2, "the next link asks again");
@@ -170,15 +170,15 @@ fn a_failed_write_goes_again_on_the_next_link_until_it_is_acknowledged() {
     fail_last_write(&mut s, "closed");
     s.mark_seen_files("chat-1", "fp");
     assert_eq!(writes(&s).len(), 1, "an unchanged mark does not resend on every frame");
-    s.begin();
+    relive(&mut s);
     assert_eq!(writes(&s).len(), 2, "the latest record is sent again on the next link");
     assert_eq!(writes(&s)[1], writes(&s)[0]);
     fail_last_write(&mut s, "STORE_WRITE_FAILED");
-    s.begin();
+    relive(&mut s);
     assert_eq!(writes(&s).len(), 3, "and again while it keeps failing");
     let call = calls(&s).into_iter().rfind(|(_, kind, _)| *kind == WsRequestType::StoreWrite).expect("a write").0;
     s.apply(Output::Reply { call, result: Ok(None) });
-    s.begin();
+    relive(&mut s);
     assert_eq!(writes(&s).len(), 3, "an acknowledged write is not sent again");
 }
 
@@ -202,7 +202,7 @@ fn marks_made_before_the_read_that_fail_to_write_are_not_lost() {
     s.apply(read_reply(calls(&s)[0].0, Value::Null));
     assert_eq!(writes(&s).len(), 1);
     fail_last_write(&mut s, "closed");
-    s.begin();
+    relive(&mut s);
     assert_eq!(writes(&s).len(), 2);
 }
 
@@ -235,7 +235,7 @@ fn switching_hosts_starts_the_seen_record_over() {
     let first = calls(&s)[0].0;
     s.mark_seen_files("chat-a", "fp");
     s.reset_for_host_switch();
-    s.begin();
+    relive(&mut s);
     assert!(s.session.chat.changes.seen.is_empty(), "host A's marks are not host B's");
     s.apply(read_reply(first, json!({ "_version": 1, "data": { "seen": { "chat-x": "fp" }, "order": ["chat-x"] } })));
     assert!(s.session.chat.changes.seen.is_empty(), "a reply to host A's read is dropped");
@@ -255,8 +255,14 @@ fn a_new_link_to_the_same_host_keeps_what_was_seen() {
     s.read_changes_seen();
     s.apply(read_reply(calls(&s)[0].0, Value::Null));
     s.mark_seen_files("chat-a", "fp");
-    s.begin();
+    relive(&mut s);
     s.read_changes_seen();
     assert!(s.session.chat.changes.seen.is_seen("chat-a", "fp"));
     assert_eq!(calls(&s).iter().filter(|(_, kind, _)| *kind == WsRequestType::StoreRead).count(), 1, "the record is not read again");
+}
+
+/// The link drops and comes back on its own (`Status::Live` after a reconnect).
+fn relive(s: &mut crate::State) {
+    s.session.status = client::link::Status::Reconnecting { tries: 1, delay_s: 1.0 };
+    s.apply(Output::Status(client::link::Status::Live));
 }

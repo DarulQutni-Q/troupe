@@ -360,7 +360,6 @@ impl State {
         self.session.composer.agents_asked = false;
         self.session.sync.auth_methods_reading = false;
         self.session.sync.auth_methods_gave_up = false;
-        self.changes_seen_reconnected();
         self.selector_reconnected();
         self.codex_auth_reconnected();
         // Agent-level facts (spawn, disconnect, browser and sign-in prompts)
@@ -740,6 +739,9 @@ impl State {
                 self.host_switcher_status_changed(&self.session.status.clone());
                 self.note_link_status(&previous);
                 if became_live {
+                    // A new link or an automatic reconnect: retry an unknown read failure and
+                    // re-send an unacknowledged changes-seen record.
+                    self.changes_seen_reconnected();
                     self.selector_reconnected();
                     self.codex_auth_reconnected();
                     self.agents_link_live();
