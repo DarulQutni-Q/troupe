@@ -135,8 +135,10 @@ fn a_corrupt_line_inside_the_replayed_tail_fails_closed() {
         writeln!(file, "{line}").unwrap();
     }
     writeln!(file, "{{not json").unwrap();
-    let line = serde_json::to_string(&record("s", 5, "message_chunk", json!({}))).unwrap();
-    writeln!(file, "{line}").unwrap();
+    for seq in 4..=5u64 {
+        let line = serde_json::to_string(&record("s", seq, "message_chunk", json!({}))).unwrap();
+        writeln!(file, "{line}").unwrap();
+    }
     drop(file);
 
     assert!(matches!(
@@ -148,7 +150,7 @@ fn a_corrupt_line_inside_the_replayed_tail_fails_closed() {
         load_jsonl_after(&path, "other", 4),
         Err(SessionPersistenceError::CorruptSession)
     ));
-    // Above the bad line, the tail is readable.
+    // The read stops at seq 4, before the bad line, so the tail is readable.
     let tail = load_jsonl_after(&path, "s", 4).unwrap();
     assert_eq!(tail.iter().map(|record| record.seq).collect::<Vec<_>>(), [5]);
     fs::remove_dir_all(dir).unwrap();

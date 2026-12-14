@@ -21,7 +21,6 @@ use super::*;
 /// `CorruptSession`, which the caller's seq-intruder salvage handles. Lines
 /// before the stop line are not read, so a corrupt line there goes unnoticed
 /// here; the full reads still catch it.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn load_jsonl_after(
     path: &Path,
     session_id: &str,

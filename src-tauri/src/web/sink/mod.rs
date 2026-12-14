@@ -35,6 +35,7 @@ use crate::acp::session_persistence::{
 
 mod activity;
 mod fanout;
+mod ring_replay;
 mod session_log;
 mod tickets;
 mod watch_bridge;
