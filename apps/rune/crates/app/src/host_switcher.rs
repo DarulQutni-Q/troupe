@@ -423,6 +423,13 @@ impl State {
             .device_auth
             .clone()
             .or_else(|| remote_hosts::native_device_auth(None));
+        // Every route of a saved host signs device challenges for that host only
+        // (`client::host_pin`): a route's server cannot relay another host's challenge.
+        if let Some(device) = &device {
+            for route in &saved.routes {
+                device.pin_route_host(&route.url, &saved.id);
+            }
+        }
         Some(client::Config {
             base_url,
             token: None,

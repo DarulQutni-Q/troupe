@@ -14,6 +14,9 @@
 //! the request both go to that base URL. The bearer, the
 //! credential and the signature are never logged.
 //!
+//! A challenge is signed only for the host the route is pinned to ([`crate::host_pin`]), and
+//! concurrent requests for one base URL share one exchange ([`Exchange::guard`]).
+//!
 //! The flow is written once, as `async` over [`Exchange`]: the browser awaits real `fetch`es
 //! and WebCrypto signing, while native's exchange is blocking, so its futures are always ready
 //! and [`block_on`] drives them without an executor.
@@ -300,7 +303,7 @@ impl Sessions {
             .get("expiresAt")
             .and_then(Value::as_u64)
             .ok_or(Failure::Skipped("SESSION_REPLY_INVALID".into()))?;
-        let lifetime_ms = expires_at_ms.saturating_sub(asked_at);
+        let lifetime_ms = expires_at_ms.saturating_sub(expires_at.saturating_sub(CHALLENGE_TTL_MS));
         Ok(Issued {
             cached: Cached {
                 bearer,
@@ -406,7 +409,11 @@ impl LocalFlights {
         let key = key.to_owned();
         std::future::poll_fn(move |cx| {
             let mut running = flights.running.borrow_mut();
-            let _ = (&mut running, cx);
+            if let Some(waiters) = running.get_mut(&key) {
+                waiters.push(cx.waker().clone());
+                return std::task::Poll::Pending;
+            }
+            running.insert(key.clone(), Vec::new());
             std::task::Poll::Ready(LocalFlight { flights: std::rc::Rc::clone(&flights), key: key.clone() })
         })
     }

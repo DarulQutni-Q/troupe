@@ -92,7 +92,7 @@ impl FakeHost {
         // The device signed the `http` carrier transcript of this nonce with its credential.
         let challenge = AuthChallenge {
             version: 2,
-            host_id: HOST.into(),
+            host_id: self.challenge_host.get().into(),
             public_spki: String::new(),
             nonce: body["nonce"].as_str().unwrap().into(),
             expires_at: 0,
@@ -165,13 +165,20 @@ impl Exchange for Rc<FakeHost> {
 
 /// A device that enrolled on `HOST`, and the device's public SPKI.
 fn enrolled_device() -> (DeviceAuth, String) {
+    enrolled_on(&[HOST])
+}
+
+/// A device that enrolled on each of `hosts` with one key, and the device's public SPKI.
+fn enrolled_on(hosts: &[&str]) -> (DeviceAuth, String) {
     let store = Arc::new(MemoryDeviceStore::new());
     let mut record = generate_device_key().unwrap();
     record.host_public_spki = Some("host-key".into());
     record.credential = Some("cred-1".into());
     record.device_id = Some("dev-1".into());
     let spki = record.public_spki.clone();
-    store.install(HOST, record);
+    for host in hosts {
+        store.install(host, record.clone());
+    }
     (DeviceAuth::new(store), spki)
 }
 
@@ -294,9 +301,11 @@ fn a_session_never_goes_to_another_origin() {
 fn two_relay_hosts_on_one_connect_origin_keep_separate_sessions() {
     const RELAY_A: &str = "https://connect.usetroupe.dev/v1/relay/host-a";
     const RELAY_B: &str = "https://connect.usetroupe.dev/v1/relay/host-b";
-    let (device, spki) = enrolled_device();
+    let (device, spki) = enrolled_on(&["host-a", "host-b"]);
     let a = FakeHost::new(RELAY_A, &spki);
     let b = FakeHost::new(RELAY_B, &spki);
+    a.challenge_host.set("host-a");
+    b.challenge_host.set("host-b");
     // B's sessions are told apart from A's by their numbers: s101, s102, ...
     b.issued.set(100);
     let sessions = Sessions::default();

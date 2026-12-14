@@ -22,8 +22,9 @@ pub fn relay_host_id(base_url: &str) -> Option<String> {
 
 /// The host id `config` may sign challenges for, when it is known.
 #[must_use]
-pub fn expected_host_id(_config: &Config) -> Option<String> {
-    None
+pub fn expected_host_id(config: &Config) -> Option<String> {
+    relay_host_id(&config.base_url)
+        .or_else(|| config.device.as_ref()?.pinned_route_host(&config.base_url))
 }
 
 /// Whether a challenge naming `host_id` may be signed for `config`. A refusal is logged with
