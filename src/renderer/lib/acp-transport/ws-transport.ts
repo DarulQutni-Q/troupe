@@ -302,6 +302,8 @@ type Pending = {
   timer: ReturnType<typeof setTimeout> | null
   type: WsRequestType
   sessionId?: string
+  /** A `subscribe`'s session, whose replay events count as its progress. */
+  progressSid?: string
   /** Absolute deadline (epoch-ms) for send_prompt — the inactivity timer never
    * extends past it. `undefined` when the server imposes no hard cap
    * (unlimited) or for non-send_prompt requests. */
@@ -380,8 +382,11 @@ export class WsAcpTransport implements AcpTransport {
   /** Application-level heartbeat timer (`setInterval`) — cleared on close /
    * dispose / force-reconnect. `null` while no socket is live. */
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
-  /** When the last host frame other than a `heartbeat` arrived: replay progress. */
-  private lastProgressAt = 0
+  /**
+   * For each session with a `subscribe` in flight: when its last replay event
+   * arrived. Frames for other sessions are not progress for this one.
+   */
+  private readonly subscribeProgressAt = new Map<string, number>()
   /** Host frames received on this transport, for timeout logs. */
   private inboundFrames = 0
   /** Judges host liveness from received frames (heartbeat included). */
@@ -878,6 +883,7 @@ export class WsAcpTransport implements AcpTransport {
       p.reject(new AcpTransportError('closed', 'transport disposed'))
     }
     this.pending.clear()
+    this.subscribeProgressAt.clear()
     this.socket?.close()
     this.socket = null
     this.connectivityEpoch.dispose()
@@ -3111,6 +3117,7 @@ export class WsAcpTransport implements AcpTransport {
       p.reject(new AcpTransportError(code, message))
     }
     this.pending.clear()
+    this.subscribeProgressAt.clear()
   }
 
   /**
@@ -3926,8 +3933,8 @@ export class WsAcpTransport implements AcpTransport {
       return
     }
     if (!parsed || typeof parsed !== 'object') return
-    if ((parsed as { type?: unknown }).type !== 'heartbeat') this.lastProgressAt = receivedAt
     const obj = parsed as Record<string, unknown>
+    if (this.subscribeProgressAt.size > 0) this.noteSubscribeProgress(obj, receivedAt)
 
     if (!this.authed) {
       if (obj.type === 'authChallenge') {
@@ -4035,6 +4042,7 @@ export class WsAcpTransport implements AcpTransport {
     // `timer` is `number | null`; the guard narrows to a live handle.
     if (pending.timer) clearTimeout(pending.timer)
     this.pending.delete(reply.id)
+    if (pending.progressSid) this.subscribeProgressAt.delete(pending.progressSid)
     const visibleAt = parseVisibleAt(reply.visible_at)
     if (reply.ok) {
       // A command resend that finds the first run still going answers
@@ -4514,11 +4522,23 @@ export class WsAcpTransport implements AcpTransport {
     return 0
   }
 
+  /** Stamp replay progress for each subscribing session a frame (or `events` batch) carries. */
+  private noteSubscribeProgress(obj: Record<string, unknown>, receivedAt: number): void {
+    const frames = obj.type === 'events' && Array.isArray(obj.events) ? obj.events : [obj]
+    for (const frame of frames) {
+      const sid = (frame as { sid?: unknown } | null)?.sid
+      if (typeof sid === 'string' && this.subscribeProgressAt.has(sid)) {
+        this.subscribeProgressAt.set(sid, receivedAt)
+      }
+    }
+  }
+
   /**
    * A `subscribe` timer that measures no progress, not total time: the host
-   * streams the replay before the reply, so it re-arms while non-heartbeat
-   * frames keep arriving and fires after `idleMs` without one, or at
-   * {@link SUBSCRIBE_MAX_MS} overall.
+   * streams the session's replay before the reply, so it re-arms while that
+   * session's events keep arriving and fires after `idleMs` without one, or at
+   * {@link SUBSCRIBE_MAX_MS} overall. Frames for other sessions (another chat
+   * streaming) and heartbeats are not progress: the reply settles the request.
    */
   private armProgressTimer(
     id: string,
@@ -4528,16 +4548,26 @@ export class WsAcpTransport implements AcpTransport {
   ): ReturnType<typeof setTimeout> {
     const startedAt = Date.now()
     const framesAtStart = this.inboundFrames
+    const sid = typeof sessionId === 'string' ? sessionId : null
+    if (sid) {
+      this.subscribeProgressAt.set(sid, 0)
+      entry.progressSid = sid
+    }
     const fire = (): void => {
-      if (this.pending.get(id) !== entry) return
+      if (this.pending.get(id) !== entry) {
+        if (sid) this.subscribeProgressAt.delete(sid)
+        return
+      }
       const now = Date.now()
+      const progressAt = sid ? (this.subscribeProgressAt.get(sid) ?? 0) : 0
       const capLeft = startedAt + SUBSCRIBE_MAX_MS - now
-      const idleLeft = this.lastProgressAt + idleMs - now
-      if (this.lastProgressAt > startedAt && idleLeft > 0 && capLeft > 0) {
+      const idleLeft = progressAt + idleMs - now
+      if (progressAt > startedAt && idleLeft > 0 && capLeft > 0) {
         entry.timer = setTimeout(fire, Math.min(idleLeft, capLeft))
         return
       }
       this.pending.delete(id)
+      if (sid) this.subscribeProgressAt.delete(sid)
       const elapsedS = Math.round((now - startedAt) / 1000)
       const frames = this.inboundFrames - framesAtStart
       void logFrontendError({
