@@ -30,7 +30,7 @@ fn desktop() -> State {
 }
 
 fn sent(s: &State, kind: WsRequestType) -> Vec<(u64, Value)> {
-    s.sync
+    s.session.sync
         .sent
         .iter()
         .filter_map(|c| match c {
