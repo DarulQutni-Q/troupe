@@ -1757,10 +1757,12 @@ async fn authenticate_carrier(peer: &mut Peer) {
 /// client request or terminal output has to keep the wire busy.
 #[tokio::test(start_paused = true)]
 async fn idle_terminal_socket_receives_keepalive_ping() {
+    use crate::web::keepalive::{PING_INTERVAL, PING_PAYLOAD};
+
     let state = gate_test_state(None);
     let (mut peer, task) = serve_carrier(&state);
 
-    let payload = tokio::time::timeout(Duration::from_secs(21), async {
+    let payload = tokio::time::timeout(PING_INTERVAL + Duration::from_secs(1), async {
         loop {
             match peer.next_frame().await {
                 Some(Message::Ping(payload)) => break payload,
@@ -1770,8 +1772,8 @@ async fn idle_terminal_socket_receives_keepalive_ping() {
         }
     })
     .await
-    .expect("an idle terminal socket did not emit a keepalive ping within 21 seconds");
-    assert_eq!(&payload[..], b"keepalive");
+    .expect("an idle terminal socket did not emit its scheduled keepalive ping");
+    assert_eq!(&payload[..], PING_PAYLOAD);
 
     drop(peer);
     tokio::time::timeout(Duration::from_secs(5), task)
