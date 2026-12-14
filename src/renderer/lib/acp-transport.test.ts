@@ -696,6 +696,9 @@ class FakeWebSocket {
       this.emitReply({ id: req.id, ok: true, payload: { watch, scope: scope ?? '' } })
       return
     }
+    // A held (half-open) socket delivers nothing: any host frame proves the
+    // link alive, so the lifecycle notices go unanswered too.
+    if (this.holdPing && (req.type === 'background' || req.type === 'foreground')) return
     this.emitReply({
       id: req.id,
       ok: false,
@@ -4282,7 +4285,9 @@ describe('WsAcpTransport resubscribe on a socket that keeps delivering frames', 
 
     heldSubscribeId(sessionId: string): string {
       const req = this.sent
-        .map((raw) => JSON.parse(raw) as { id: string; type: string; payload: { sessionId: string } })
+        .map(
+          (raw) => JSON.parse(raw) as { id: string; type: string; payload: { sessionId: string } }
+        )
         .find((r) => r.type === 'subscribe' && r.payload.sessionId === sessionId)
       if (!req) throw new Error(`no subscribe for ${sessionId}`)
       return req.id
