@@ -21,6 +21,10 @@ use super::*;
 /// `CorruptSession`, which the caller's seq-intruder salvage handles. Lines
 /// before the stop line are not read, so a corrupt line there goes unnoticed
 /// here; the full reads still catch it.
+///
+/// A visited record whose seq is not below the one after it means the log
+/// is out of seq order (the tail scan treats that as possible for old tool
+/// logs), so the stop line proves nothing: the whole file is read instead.
 pub(super) fn load_jsonl_after(
     path: &Path,
     session_id: &str,
@@ -30,6 +34,8 @@ pub(super) fn load_jsonl_after(
     let end = file.metadata()?.len();
     let mut records = Vec::new();
     let mut corrupt = false;
+    let mut unordered = false;
+    let mut later_seq = u64::MAX;
     let bytes_read = scan_lines_backward(&mut file, end, 0, |line, _terminated| {
         // The envelope probe skips the payload, so the stop line (often one
         // large tool output) is never materialized.
@@ -37,6 +43,11 @@ pub(super) fn load_jsonl_after(
             corrupt = true;
             return ControlFlow::Break(());
         };
+        if probe.seq == 0 || probe.seq >= later_seq {
+            unordered = true;
+            return ControlFlow::Break(());
+        }
+        later_seq = probe.seq;
         if probe.seq <= cursor {
             return ControlFlow::Break(());
         }
@@ -58,6 +69,16 @@ pub(super) fn load_jsonl_after(
     note_replay_read(session_id, bytes_read);
     if corrupt {
         return Err(SessionPersistenceError::CorruptSession);
+    }
+    if unordered {
+        log::info!(
+            "[acp-history] replay_after session_id={} cursor={cursor} source=full \
+             (log out of seq order)",
+            crate::logging::redact_session_id(session_id)
+        );
+        let records = load_jsonl(path, session_id, false)?;
+        note_replay_read(session_id, fs::metadata(path).map_or(0, |meta| meta.len()));
+        return Ok(records);
     }
     records.reverse();
     super::tail_scan::note_full_parses(session_id, records.len());
