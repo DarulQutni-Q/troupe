@@ -34,12 +34,15 @@ pub const CHALLENGE_PATH: &str = "/api/auth/session/challenge";
 pub const SESSION_PATH: &str = "/api/auth/session";
 /// How long before its expiry a session is replaced (React's `REFRESH_MARGIN_MS`).
 pub const REFRESH_MARGIN_MS: u64 = 30_000;
+/// After an exchange fails for a reason other than device trust (a host without the session
+/// routes, an expired Connect edge session, no credential for this host), requests go without
+/// a session for this long instead of each asking again.
+pub const EXCHANGE_BACKOFF_MS: u64 = 30_000;
 
 /// One issued session. The bearer is a secret and never printed.
 #[derive(Clone)]
 struct Cached {
     bearer: String,
-    host_id: String,
     refresh_at_ms: u64,
 }
 
@@ -47,6 +50,8 @@ struct Cached {
 #[derive(Default)]
 pub struct Sessions {
     by_origin: Mutex<HashMap<String, Cached>>,
+    /// When each origin may be asked for a session again after a failed exchange.
+    backoff: Mutex<HashMap<String, u64>>,
 }
 
 impl std::fmt::Debug for Sessions {
@@ -130,9 +135,29 @@ where
     F: FnMut(Option<String>) -> Fut,
     Fut: Future<Output = Result<R, HttpError>>,
 {
-    // Not built yet: every request goes without a session (the bug).
-    let _ = (sessions, config, exchange);
-    attempt(None).await
+    if !uses_session(config) {
+        return attempt(None).await;
+    }
+    let Some(origin) = origin_of(&config.base_url) else {
+        return attempt(None).await;
+    };
+    let Some(bearer) = sessions.bearer(config, &origin, exchange, None).await? else {
+        return attempt(None).await;
+    };
+    let first = attempt(Some(bearer.clone())).await;
+    let code = match &first {
+        Err(error @ HttpError::Refused { code, .. }) if is_session_refusal(error) => code.clone(),
+        Err(HttpError::Refused { code, .. }) if is_device_trust_code(code) => {
+            sessions.forget(&origin, Some(&bearer));
+            return first;
+        }
+        _ => return first,
+    };
+    log::info!("[client] HTTP device session refused ({code}); refreshing it once");
+    match sessions.bearer(config, &origin, exchange, Some(&bearer)).await? {
+        Some(next) => attempt(Some(next)).await,
+        None => first,
+    }
 }
 
 impl Sessions {
@@ -150,6 +175,14 @@ impl Sessions {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Cached>> {
         self.by_origin.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn backoffs(&self) -> std::sync::MutexGuard<'_, HashMap<String, u64>> {
+        self.backoff.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn backing_off(&self, origin: &str, now_ms: u64) -> bool {
+        self.backoffs().get(origin).is_some_and(|until| now_ms < *until)
     }
 
     /// A still-fresh session that is not `failed`.
@@ -183,6 +216,9 @@ impl Sessions {
         if let Some(bearer) = self.usable(origin, exchange.now_ms(), failed) {
             return Ok(Some(bearer));
         }
+        if self.backing_off(origin, exchange.now_ms()) {
+            return Ok(None);
+        }
         let refresh = failed.is_some() || self.cached(origin).is_some();
         self.forget(origin, None);
         match self.issue(auth, origin, exchange).await {
@@ -195,6 +231,7 @@ impl Sessions {
                 );
                 let bearer = issued.cached.bearer.clone();
                 self.lock().insert(origin.to_owned(), issued.cached);
+                self.backoffs().remove(origin);
                 Ok(Some(bearer))
             }
             Err(Failure::Refused(error)) => {
@@ -204,10 +241,17 @@ impl Sessions {
                 Err(error)
             }
             Err(Failure::Skipped(code)) => {
-                log::warn!("[client] HTTP device session refresh failed on {origin}: {code}");
+                log::warn!(
+                    "[client] HTTP device session refresh failed on {origin}: {code}; retrying in {} s",
+                    EXCHANGE_BACKOFF_MS / 1000
+                );
+                self.backoffs().insert(origin.to_owned(), exchange.now_ms() + EXCHANGE_BACKOFF_MS);
                 Ok(None)
             }
-            Err(Failure::NoCredential) => Ok(None),
+            Err(Failure::NoCredential) => {
+                self.backoffs().insert(origin.to_owned(), exchange.now_ms() + EXCHANGE_BACKOFF_MS);
+                Ok(None)
+            }
         }
     }
 
@@ -239,7 +283,6 @@ impl Sessions {
         Ok(Issued {
             cached: Cached {
                 bearer,
-                host_id: host_id.clone(),
                 refresh_at_ms: refresh_at(issued_at, expires_at_ms),
             },
             host_id,

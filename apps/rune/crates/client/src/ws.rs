@@ -157,7 +157,7 @@ type Fx = Effects<Effect<Output>>;
 
 /// How long a signed-device client waits for `authChallenge` before treating
 /// the host as a pre-credential server. Mirrors the React transport.
-const DEVICE_CHALLENGE_WAIT_S: f64 = 2.0;
+pub(crate) const DEVICE_CHALLENGE_WAIT_S: f64 = 2.0;
 /// Approval polling cadence while enrollment is pending.
 const DEVICE_APPROVAL_POLL_S: f64 = 1.0;
 #[derive(Default, serde::Deserialize)]

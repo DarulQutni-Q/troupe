@@ -291,6 +291,23 @@ fn a_device_without_a_credential_sends_no_exchange() {
 }
 
 #[test]
+fn a_failed_exchange_backs_off_instead_of_asking_on_every_request() {
+    let (device, spki) = enrolled_device();
+    let host = FakeHost::new(A, &spki);
+    host.no_session_route.set(true);
+    let sessions = Sessions::default();
+    let config = config(A, Some(device));
+    let _ = get_status(&sessions, &config, &host);
+    host.now.set(T0 + EXCHANGE_BACKOFF_MS - 1);
+    let _ = get_status(&sessions, &config, &host);
+    assert_eq!(host.exchange_count(), 1, "one challenge, then none during the back-off");
+    host.no_session_route.set(false);
+    host.now.set(T0 + EXCHANGE_BACKOFF_MS);
+    assert_eq!(get_status(&sessions, &config, &host), Ok(json!({"branch": "dev"})));
+    assert_eq!(host.headers(), vec![None, None, bearer("s1")]);
+}
+
+#[test]
 fn origins_and_refresh_points() {
     assert_eq!(origin_of("HTTPS://Host.Example:8443/x"), Some("https://host.example:8443".into()));
     assert_eq!(origin_of("http://127.0.0.1:3001"), Some("http://127.0.0.1:3001".into()));
