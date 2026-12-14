@@ -17,6 +17,9 @@ pub(crate) struct Fleet {
     /// The offline computers whose section is open. An offline computer's
     /// section folds unless it is here.
     pub(crate) opened: std::collections::BTreeSet<String>,
+    /// While Settings edits a computer it switched to: the computer shown before,
+    /// shown again when Settings closes, and the one Settings switched to.
+    pub(crate) settings_return: Option<(String, String)>,
     /// The saved chat the read-only dialog shows, copied when it opened, so the
     /// cache evicting it meanwhile does not take the dialog away.
     pub(crate) reading: Option<SavedChatRead>,
@@ -235,6 +238,51 @@ impl State {
         }
     }
 
+    /// Edits the computer `host_id` in Settings. Settings covers the window, so the
+    /// computer is shown behind it, with Settings open on the same page. Closing
+    /// Settings shows again the computer that was shown before (`settings_returned`).
+    pub(crate) fn settings_edit_computer(&mut self, host_id: &str) {
+        if host_id == self.host_switcher.active_host_id || !self.fleet.parked.contains_key(host_id) {
+            return;
+        }
+        let open = self.overlays.is_open(crate::settings_view::APP);
+        let page = self.settings_ui.page.filter(|_| open);
+        let back = match self.fleet.settings_return.take() {
+            Some((back, _)) => back,
+            None => self.host_switcher.active_host_id.clone(),
+        };
+        log::info!("[fleet] settings edit {host_id}");
+        if open {
+            self.close_settings();
+        }
+        self.switch_host(host_id);
+        if self.host_switcher.active_host_id != host_id {
+            log::warn!("[fleet] settings could not show {host_id}");
+            return;
+        }
+        if back != host_id {
+            self.fleet.settings_return = Some((back, host_id.to_owned()));
+        }
+        self.open_settings_here(page);
+    }
+
+    /// Once Settings has closed, shows again the computer shown before it switched.
+    /// Not if something else has shown another computer since.
+    fn settings_returned(&mut self) -> bool {
+        let Some((back, edited)) = self.fleet.settings_return.as_ref() else { return false };
+        if self.overlays.is_open(crate::settings_view::APP) {
+            return false;
+        }
+        let (back, edited) = (back.clone(), edited.clone());
+        self.fleet.settings_return = None;
+        if self.host_switcher.active_host_id != edited {
+            return false;
+        }
+        log::info!("[fleet] settings closed: show {back} again");
+        self.switch_host(&back);
+        true
+    }
+
     /// Shows the computer `host_id` and opens its chat `chat_id`: a press on another
     /// computer's chat in the command palette.
     /// Preferences covers the whole window, so it closes on the computer left, where it
@@ -268,10 +316,11 @@ impl State {
     /// Keeps every parked computer's links drained and reconnecting. Returns
     /// whether any of them changed and when one next needs a frame.
     pub(crate) fn tick_parked(&mut self, now: f64) -> (bool, Option<f64>) {
+        let returned = self.settings_returned();
         if self.fleet.parked.is_empty() {
-            return (false, None);
+            return (returned, None);
         }
-        let mut changed = self.drop_parked_self();
+        let mut changed = returned | self.drop_parked_self();
         changed |= self.route_parked_repo_tokens();
         let mut parked = std::mem::take(&mut self.fleet.parked);
         let mut next: Option<f64> = None;
