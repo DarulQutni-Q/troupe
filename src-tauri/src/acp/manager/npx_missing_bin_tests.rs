@@ -308,6 +308,61 @@ fn reads_a_cache_setting_from_an_npmrc() {
     assert!(!npmrc_sets_cache(&tmp.path().join("missing")));
 }
 
+/// Review case: npx runs in the host's working directory, and npm reads the
+/// `.npmrc` at the local prefix found from there. When that project npmrc
+/// sets `cache`, no entry is inferred, whichever cache holds a damaged one.
+#[cfg(unix)]
+#[test]
+fn a_project_npmrc_cache_setting_declines_the_default() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("home");
+    let project = tmp.path().join("project");
+    let nested = project.join("src").join("deep");
+    fs::create_dir_all(&nested).expect("project");
+    fs::write(project.join("package.json"), "{}").expect("package.json");
+    let default_entry = codex_entry(&home.join(".npm"), false);
+    let configured_entry = codex_entry(&tmp.path().join("configured"), false);
+
+    let mut config = codex_config(&home.join(".npm"));
+    config.env.remove("npm_config_cache");
+    config
+        .env
+        .insert("HOME".to_string(), home.to_string_lossy().into_owned());
+    for (key, file) in [
+        ("npm_config_userconfig", tmp.path().join("user-npmrc")),
+        ("npm_config_globalconfig", tmp.path().join("global-npmrc")),
+    ] {
+        config
+            .env
+            .insert(key.to_string(), file.to_string_lossy().into_owned());
+    }
+    let roots = vec![
+        fs::canonicalize(home.join(".npm").join("_npx")).expect("default root"),
+        fs::canonicalize(tmp.path().join("configured").join("_npx")).expect("configured root"),
+    ];
+    let process_cache_set = ["npm_config_cache", "NPM_CONFIG_CACHE"]
+        .iter()
+        .any(|var| std::env::var_os(var).is_some());
+    if process_cache_set {
+        return;
+    }
+
+    assert_eq!(local_prefix(&nested), project);
+    // No project npmrc: npm uses the default cache.
+    assert_eq!(
+        effective_npx_root(&config, &roots, Some(&nested)),
+        Some(roots[0].clone())
+    );
+    // The project npmrc sets `cache`: the cache is not inferred at all.
+    fs::write(
+        project.join(".npmrc"),
+        format!("cache={}\n", tmp.path().join("configured").display()),
+    )
+    .expect("npmrc");
+    assert_eq!(effective_npx_root(&config, &roots, Some(&nested)), None);
+    assert!(default_entry.exists() && configured_entry.exists());
+}
+
 #[test]
 fn reads_package_names_and_declared_bins() {
     assert_eq!(

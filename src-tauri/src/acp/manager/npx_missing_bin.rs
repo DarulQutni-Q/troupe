@@ -226,7 +226,10 @@ pub(super) fn candidates(
     let Some(hash) = npx_entry_hash(&packages) else {
         return Vec::new();
     };
-    let Some(root) = effective_npx_root(config, npx_roots) else {
+    // The agent process inherits the host's working directory (it is spawned
+    // without `current_dir`), so that is where npm looks for a project npmrc.
+    let cwd = std::env::current_dir().ok();
+    let Some(root) = effective_npx_root(config, npx_roots, cwd.as_deref()) else {
         return Vec::new();
     };
     vec![NpxCandidate {
@@ -241,9 +244,13 @@ pub(super) fn candidates(
 /// agent's `npm_config_cache`, else Troupe's own, else the OS default
 /// (`$HOME/.npm`, or `%LocalAppData%\npm-cache` on Windows). An environment
 /// value outranks any `.npmrc`, as in npm. The default is used only when no
-/// user or global `.npmrc` this can see sets `cache`; a `--cache` argument,
-/// such an `.npmrc`, or a root outside `npx_roots` declines.
-fn effective_npx_root(config: &AgentConfig, npx_roots: &[PathBuf]) -> Option<PathBuf> {
+/// project, user or global `.npmrc` sets `cache`; a `--cache` argument, such
+/// an `.npmrc`, or a root outside `npx_roots` declines.
+pub(super) fn effective_npx_root(
+    config: &AgentConfig,
+    npx_roots: &[PathBuf],
+    cwd: Option<&Path>,
+) -> Option<PathBuf> {
     if config
         .args
         .iter()
@@ -265,7 +272,7 @@ fn effective_npx_root(config: &AgentConfig, npx_roots: &[PathBuf]) -> Option<Pat
             .map(PathBuf::from)
     };
     let from_default = || {
-        if npmrc_files(config)
+        if npmrc_files(config, cwd)
             .iter()
             .any(|file| npmrc_sets_cache(file))
         {
@@ -279,10 +286,11 @@ fn effective_npx_root(config: &AgentConfig, npx_roots: &[PathBuf]) -> Option<Pat
     npx_roots.contains(&root).then_some(root)
 }
 
-/// The user and global `npmrc` files npm reads for this launch: the ones
-/// `npm_config_userconfig` / `npm_config_globalconfig` name, else the user's
-/// `~/.npmrc` and the usual global locations.
-fn npmrc_files(config: &AgentConfig) -> Vec<PathBuf> {
+/// The `npmrc` files npm reads for this launch: the project one at the local
+/// prefix found from `cwd`, the ones `npm_config_userconfig` /
+/// `npm_config_globalconfig` name, else the user's `~/.npmrc` and the usual
+/// global locations.
+fn npmrc_files(config: &AgentConfig, cwd: Option<&Path>) -> Vec<PathBuf> {
     let env_value = |name: &str| {
         config
             .env
@@ -301,7 +309,10 @@ fn npmrc_files(config: &AgentConfig) -> Vec<PathBuf> {
     } else {
         "HOME"
     };
-    let mut files = Vec::new();
+    let mut files: Vec<PathBuf> = cwd
+        .map(|cwd| local_prefix(cwd).join(".npmrc"))
+        .into_iter()
+        .collect();
     match env_value("npm_config_userconfig") {
         Some(file) => files.push(file),
         None => files.extend(env_value(home_var).map(|home| home.join(".npmrc"))),
@@ -322,6 +333,15 @@ fn npmrc_files(config: &AgentConfig) -> Vec<PathBuf> {
         ),
     }
     files
+}
+
+/// npm's local prefix: the nearest directory at or above `cwd` holding a
+/// `package.json` or `node_modules`, else `cwd` itself.
+pub(super) fn local_prefix(cwd: &Path) -> PathBuf {
+    cwd.ancestors()
+        .find(|dir| dir.join("package.json").exists() || dir.join("node_modules").exists())
+        .unwrap_or(cwd)
+        .to_path_buf()
 }
 
 /// True when an ini-style `npmrc` assigns `cache`.
