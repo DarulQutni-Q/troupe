@@ -114,6 +114,22 @@ fn a_direct_origin_without_a_session_shows_this_computer_not_the_lobby() {
 }
 
 #[test]
+fn a_direct_origin_whose_server_has_no_host_id_still_shows_this_computer() {
+    // A server that never set up remote access answers `/health` with `hostId: null`.
+    let mut s = booting(ORIGIN, ORIGIN);
+    s.first_run_replied(Ask::Health, Ok(json!({ "status": "ok", "setupRequired": false, "hostId": null })));
+    s.first_run_replied(
+        Ask::Projects { submitted: false },
+        Err(HttpError::Refused { status: 401, code: "UNAUTHORIZED".into(), message: "Unauthorized".into() }),
+    );
+    assert_eq!(s.first_run.auth, AuthGate::Unauthorized);
+    let rt = draw(s);
+    assert!(present(&rt, "token-direct"), "the page is still this computer's server");
+    assert!(!present(&rt, "token-connect-card"));
+    assert!(present(&rt, "access-token"));
+}
+
+#[test]
 fn a_direct_origin_signed_in_to_an_account_without_this_host_says_so_and_lists_no_fleet() {
     let mut s = booting(ORIGIN, ORIGIN);
     with_remote_fleet_target(&mut s);
