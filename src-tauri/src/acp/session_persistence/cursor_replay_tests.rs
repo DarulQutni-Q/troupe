@@ -1,0 +1,164 @@
+//! `replay_after` with a cursor reads the logs backward to the cursor: the
+//! same records as a full read, failing closed on a corrupt line it visits.
+
+use super::cursor_replay::{load_jsonl_after, replay_reads};
+use super::*;
+use serde_json::json;
+use std::io::Write;
+
+fn temp_dir(label: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!(
+        "termul-cursor-replay-{label}-{}-{}",
+        std::process::id(),
+        now_millis()
+    ));
+    fs::create_dir_all(&path).unwrap();
+    path
+}
+
+fn record(session_id: &str, seq: u64, type_: &str, payload: Value) -> PersistedEventRecord {
+    PersistedEventRecord {
+        schema_version: SESSION_SCHEMA_VERSION,
+        session_id: session_id.to_string(),
+        seq,
+        type_: type_.to_string(),
+        recorded_at: 1_000 + seq,
+        payload,
+    }
+}
+
+/// A session of `count` records alternating between the message and the
+/// tool log, the tool records large.
+async fn session(label: &str, count: u64) -> (PathBuf, Arc<SessionPersistence>, String) {
+    let root = temp_dir(label);
+    let cwd = root.join("cwd");
+    fs::create_dir_all(&cwd).unwrap();
+    let persistence = SessionPersistence::open(root.join("store")).await.unwrap();
+    let session_id = format!("cursor-replay-{label}-{}", now_millis());
+    persistence
+        .register_session(SessionRegistration {
+            session_id: session_id.clone(),
+            cwd,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    for seq in 1..=count {
+        let record = if seq % 3 == 0 {
+            record(
+                &session_id,
+                seq,
+                "tool_call",
+                json!({"toolCallId": format!("t{seq}"), "title": "x".repeat(2_000)}),
+            )
+        } else {
+            record(
+                &session_id,
+                seq,
+                "message_chunk",
+                json!({"role": "agent", "content": {"type": "text", "text": format!("m{seq}")}}),
+            )
+        };
+        persistence.enqueue_event(record).unwrap();
+    }
+    persistence.flush_session(&session_id).await.unwrap();
+    (root, persistence, session_id)
+}
+
+fn log_path(persistence: &SessionPersistence, session_id: &str, file: &str) -> PathBuf {
+    let metadata = persistence.metadata(session_id).unwrap();
+    persistence
+        .session_dir(&metadata.storage_key)
+        .unwrap()
+        .join(file)
+}
+
+#[tokio::test]
+async fn cursor_read_returns_exactly_the_records_after_the_cursor() {
+    let (root, persistence, sid) = session("exact", 300).await;
+    let full = persistence.replay_after(&sid, 0).unwrap();
+    assert_eq!(full.len(), 300);
+
+    for cursor in [1u64, 2, 3, 150, 297, 299, 300] {
+        let tail = persistence.replay_after(&sid, cursor).unwrap();
+        let expected: Vec<u64> = full
+            .iter()
+            .map(|record| record.seq)
+            .filter(|seq| *seq > cursor)
+            .collect();
+        assert_eq!(
+            tail.iter().map(|record| record.seq).collect::<Vec<_>>(),
+            expected,
+            "cursor {cursor}"
+        );
+        // Same records, not just the same seqs.
+        let start = usize::try_from(cursor).unwrap();
+        assert_eq!(tail.as_slice(), &full[start..]);
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn cursor_read_cost_follows_the_replay_not_the_log() {
+    let (root, persistence, sid) = session("cost", 600).await;
+    let total: u64 = [MESSAGES_FILE, TOOL_CALLS_FILE]
+        .iter()
+        .map(|file| fs::metadata(log_path(&persistence, &sid, file)).unwrap().len())
+        .sum();
+    let before = replay_reads(&sid);
+
+    let tail = persistence.replay_after(&sid, 590).unwrap();
+
+    assert_eq!(tail.len(), 10);
+    let read = replay_reads(&sid).bytes - before.bytes;
+    assert!(read < total / 4, "a 10-record catch-up read {read} of {total} bytes");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn cursor_beyond_the_log_is_a_stale_cursor() {
+    let (root, persistence, sid) = session("stale", 5).await;
+    assert!(matches!(
+        persistence.replay_after(&sid, 6),
+        Err(SessionPersistenceError::StaleCursor { cursor: 6, last_seq: 5 })
+    ));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_corrupt_line_inside_the_replayed_tail_fails_closed() {
+    let dir = temp_dir("corrupt-tail");
+    let path = dir.join("log.jsonl");
+    let mut file = fs::File::create(&path).unwrap();
+    for seq in 1..=3u64 {
+        let line = serde_json::to_string(&record("s", seq, "message_chunk", json!({}))).unwrap();
+        writeln!(file, "{line}").unwrap();
+    }
+    writeln!(file, "{{not json").unwrap();
+    let line = serde_json::to_string(&record("s", 5, "message_chunk", json!({}))).unwrap();
+    writeln!(file, "{line}").unwrap();
+    drop(file);
+
+    assert!(matches!(
+        load_jsonl_after(&path, "s", 2),
+        Err(SessionPersistenceError::CorruptSession)
+    ));
+    // A foreign session's record is corrupt too, like `load_jsonl`.
+    assert!(matches!(
+        load_jsonl_after(&path, "other", 4),
+        Err(SessionPersistenceError::CorruptSession)
+    ));
+    // Above the bad line, the tail is readable.
+    let tail = load_jsonl_after(&path, "s", 4).unwrap();
+    assert_eq!(tail.iter().map(|record| record.seq).collect::<Vec<_>>(), [5]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_missing_log_is_an_error_like_the_full_read() {
+    let dir = temp_dir("missing");
+    let path = dir.join("absent.jsonl");
+    assert!(load_jsonl_after(&path, "s", 1).is_err());
+    assert!(load_jsonl(&path, "s", false).is_err());
+    fs::remove_dir_all(dir).unwrap();
+}
