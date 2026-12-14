@@ -8,11 +8,12 @@ use std::collections::BTreeMap;
 use client::link::Status;
 #[cfg(not(target_arch = "wasm32"))]
 use model::remote::last_successful_route_url;
-use model::remote::{SavedHost, saved_host_last_seen_at};
+use model::remote::SavedHost;
 use model::remote_cache::{
     LOCAL_HOST_ID, LOCAL_HOST_LABEL, OfflineCachedChat, format_relative_time_ms,
     parse_connect_host_url,
 };
+use model::remote_access;
 use model::setup::AuthGate;
 use rune::TextEdit;
 
@@ -41,22 +42,51 @@ pub enum HostReachability {
 }
 
 impl HostReachability {
+    /// The status word from the one vocabulary (#2840 spec section 5.2, React `statusMeta`).
+    /// The route is never part of it; a saved host nothing has checked yet shows only when it was
+    /// last seen.
     #[must_use]
     pub fn status_label(self, last_seen_at: Option<u64>, now_ms: u64) -> String {
-        let seen = last_seen_at.map(|ts| format_relative_time_ms(ts, now_ms));
+        let seen = last_seen_at.map(|ts| format_relative_time_ms(ts, now_ms)).filter(|rel| !rel.is_empty());
+        let last_seen = |rel: &str| remote_access::fill("devices.lastSeen", &[("rel", rel)]);
         match self {
-            Self::Online => "Online".to_owned(),
-            Self::Reconnecting => "Reconnecting…".to_owned(),
-            Self::Offline => match seen {
-                Some(rel) if !rel.is_empty() => format!("Offline · Last seen {rel}"),
-                _ => "Offline".to_owned(),
-            },
-            Self::Unknown => match seen {
-                Some(rel) if !rel.is_empty() => format!("Last seen {rel}"),
-                _ => "Saved".to_owned(),
-            },
+            Self::Online => remote_access::Status::Online.word().to_owned(),
+            Self::Reconnecting => remote_access::Status::Connecting.word().to_owned(),
+            Self::Offline => {
+                let word = remote_access::Status::Offline.word();
+                seen.map_or_else(|| word.to_owned(), |rel| format!("{word} · {}", last_seen(&rel)))
+            }
+            Self::Unknown => seen.map_or_else(|| "Saved".to_owned(), |rel| last_seen(&rel)),
         }
     }
+
+    /// The lamp beside the word (`docs/design/status.md`).
+    #[must_use]
+    pub fn lamp(self) -> remote_access::Lamp {
+        match self {
+            Self::Online => remote_access::Status::Online.lamp(),
+            Self::Reconnecting => remote_access::Status::Connecting.lamp(),
+            Self::Offline | Self::Unknown => remote_access::Lamp::Muted,
+        }
+    }
+
+    /// Online and connecting computers sort before offline ones (spec section 6).
+    #[must_use]
+    pub const fn rank(self) -> u8 {
+        match self {
+            Self::Online | Self::Reconnecting => 0,
+            Self::Offline | Self::Unknown => 1,
+        }
+    }
+}
+
+/// The tag after a picker row's name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostTag {
+    /// The desktop's own row, once it has its one name.
+    ThisComputer,
+    /// The host serving this web page.
+    ThisWindow,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +97,9 @@ pub struct DisplayHost {
     pub archived: bool,
     pub last_seen_at: Option<u64>,
     pub status: HostReachability,
+    pub tag: Option<HostTag>,
+    /// End-to-end encrypted only: a lock after the name (spec section 6).
+    pub e2ee_only: bool,
 }
 
 pub struct HostSwitcherUi {
@@ -91,6 +124,8 @@ pub struct HostSwitcherUi {
     pub offline_reconnecting: bool,
     pub host_statuses: BTreeMap<String, HostReachability>,
     pub now_override: Option<u64>,
+    /// When the open picker re-reads the Troupe Connect fleet next (app clock).
+    pub fleet_refresh_at: Option<f64>,
     #[cfg(target_arch = "wasm32")]
     pub(crate) removal_inbox:
         std::rc::Rc<std::cell::RefCell<std::collections::VecDeque<Result<String, String>>>>,
@@ -131,6 +166,7 @@ impl Default for HostSwitcherUi {
             offline_reconnecting: false,
             host_statuses: BTreeMap::new(),
             now_override: None,
+            fleet_refresh_at: None,
             #[cfg(target_arch = "wasm32")]
             removal_inbox: std::rc::Rc::new(std::cell::RefCell::new(
                 std::collections::VecDeque::new(),
@@ -151,7 +187,7 @@ impl Default for HostSwitcherUi {
     }
 }
 
-fn current_origin_label(server: &str) -> String {
+pub(crate) fn current_origin_label(server: &str) -> String {
     if let Ok(parsed) = url::Url::parse(server)
         && let Some(host) = parsed.host_str()
     {
@@ -181,19 +217,23 @@ impl State {
             if self.host_switcher.blocked_route_reason.is_some() {
                 return HostReachability::Offline;
             }
-            if self.status == Status::Live {
+            if self.session.status == Status::Live {
                 return HostReachability::Online;
             }
             if self.first_run.auth == AuthGate::NetworkError && !self.host_switcher.offline_reconnecting {
                 return HostReachability::Offline;
             }
-            return match self.status {
+            return match self.session.status {
                 Status::Live => HostReachability::Online,
                 Status::Connecting | Status::Reconnecting { .. } => HostReachability::Reconnecting,
                 Status::Halted { .. } | Status::Stopped | Status::HostOffline => {
                     HostReachability::Offline
                 }
             };
+        }
+        // Troupe Connect knows whether the account's computers are online.
+        if let Some(fleet) = self.troupe_connect.model.fleet_hosts.iter().find(|h| h.host_id == host_id) {
+            return if fleet.online { HostReachability::Online } else { HostReachability::Offline };
         }
         HostReachability::Unknown
     }
@@ -212,62 +252,6 @@ impl State {
             return None;
         }
         self.troupe_connect.model.host_status.as_ref().map(|h| h.host_id.clone())
-    }
-
-    /// Visible and archived host rows matching React's `HostSwitcher`:
-    /// desktop lists `"This computer"` first above saved remote hosts. A saved copy of this
-    /// computer's own Connect record is left out: it would list this PC twice and route it to
-    /// itself through the relay (#2840).
-    #[must_use]
-    pub fn host_switcher_display_hosts(&self) -> (Vec<DisplayHost>, Vec<DisplayHost>) {
-        let mut visible = Vec::new();
-        let mut archived = Vec::new();
-        let desktop = self.host_switcher.is_desktop;
-        let active_id = self.host_switcher.active_host_id.as_str();
-
-        if desktop {
-            visible.push(DisplayHost {
-                id: LOCAL_HOST_ID.to_owned(),
-                display_name: LOCAL_HOST_LABEL.to_owned(),
-                is_local: true,
-                archived: false,
-                last_seen_at: None,
-                status: self.resolve_host_reachability(LOCAL_HOST_ID, true),
-            });
-        }
-
-        let this_host_id = self.this_desktop_host_id();
-        for host in self.remote_hosts.hosts() {
-            if this_host_id.as_deref() == Some(host.id.as_str()) {
-                continue;
-            }
-            let item = DisplayHost {
-                id: host.id.clone(),
-                display_name: host.display_name.clone(),
-                is_local: false,
-                archived: host.archived,
-                last_seen_at: saved_host_last_seen_at(&host),
-                status: self.resolve_host_reachability(&host.id, false),
-            };
-            if host.archived {
-                archived.push(item);
-            } else {
-                visible.push(item);
-            }
-        }
-
-        if !desktop && visible.is_empty() && active_id == LOCAL_HOST_ID {
-            visible.push(DisplayHost {
-                id: LOCAL_HOST_ID.to_owned(),
-                display_name: current_origin_label(&self.server),
-                is_local: true,
-                archived: false,
-                last_seen_at: None,
-                status: self.resolve_host_reachability(LOCAL_HOST_ID, false),
-            });
-        }
-
-        (visible, archived)
     }
 
     #[must_use]
@@ -290,7 +274,7 @@ impl State {
                 if self.host_switcher.is_desktop {
                     LOCAL_HOST_LABEL.to_owned()
                 } else {
-                    current_origin_label(&self.server)
+                    current_origin_label(&self.session.server)
                 }
             })
     }
@@ -300,7 +284,7 @@ impl State {
     #[must_use]
     pub(crate) fn active_host_offline_readable(&self) -> bool {
         let active_id = self.host_switcher.active_host_id.as_str();
-        if active_id == LOCAL_HOST_ID || self.status == Status::Live {
+        if active_id == LOCAL_HOST_ID || self.session.status == Status::Live {
             return false;
         }
         let reachability = self.resolve_host_reachability(active_id, false);
@@ -308,15 +292,15 @@ impl State {
             || reachability == HostReachability::Offline
             || (reachability == HostReachability::Reconnecting
                 && (self.host_switcher.offline_reconnecting
-                    || (!self.projects.store.is_loaded
-                        && matches!(self.status, Status::Reconnecting { .. }))))
+                    || (!self.session.projects.store.is_loaded
+                        && matches!(self.session.status, Status::Reconnecting { .. }))))
             || self.first_run.auth == AuthGate::NetworkError
     }
 
     /// True when the full-page offline fallback screen should replace the workspace.
     #[must_use]
     pub fn is_offline_host_screen(&self) -> bool {
-        !self.projects.store.is_loaded && self.active_host_offline_readable()
+        !self.session.projects.store.is_loaded && self.active_host_offline_readable()
     }
 
     #[must_use]
@@ -324,7 +308,7 @@ impl State {
         if self.host_switcher.blocked_route_reason.is_some() {
             return false;
         }
-        matches!(self.status, Status::Connecting | Status::Reconnecting { .. })
+        matches!(self.session.status, Status::Connecting | Status::Reconnecting { .. })
             || self.resolve_host_reachability(&self.host_switcher.active_host_id, false)
                 == HostReachability::Reconnecting
     }
@@ -347,9 +331,11 @@ impl State {
         }
         self.host_switcher.anchor = anchor.to_owned();
         self.overlays.open(KEY);
+        self.host_switcher_opened();
     }
 
     pub(crate) fn host_switcher_closed(&mut self) {
+        self.host_switcher.fleet_refresh_at = None;
         self.host_switcher.renaming_id = None;
         self.host_switcher.rename_error = None;
         self.host_switcher.action_error = None;
@@ -404,28 +390,28 @@ impl State {
             self.host_switcher.is_local_supervised = target == LOCAL_HOST_ID;
             self.host_switcher.selected_offline_chat = None;
             if target == LOCAL_HOST_ID {
-                self.remote_host = None;
-                self.server = crate::LAUNCH
+                self.session.remote_host = None;
+                self.session.server = crate::LAUNCH
                     .get()
                     .and_then(|l| l.config.as_ref().map(|c| c.base_url.clone()))
                     .unwrap_or_default();
             } else if let Some(saved) = self.remote_hosts.get(&target, now) {
-                self.server = self.preferred_route_url(&saved).unwrap_or_default();
-                self.remote_host = Some(saved);
+                self.session.server = self.preferred_route_url(&saved).unwrap_or_default();
+                self.session.remote_host = Some(saved);
             } else {
-                self.remote_host = None;
+                self.session.remote_host = None;
             }
         }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn preferred_route_url(&self, host: &SavedHost) -> Option<String> {
-        last_successful_route_url(host, self.remote_epoch.current())
+        last_successful_route_url(host, self.session.remote_epoch.current())
             .or_else(|| host.routes.first().map(|route| route.url.clone()))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn config_for_host(&self, host_id: &str) -> Option<client::Config> {
+    pub(crate) fn config_for_host(&self, host_id: &str) -> Option<client::Config> {
         if host_id == LOCAL_HOST_ID {
             return crate::LAUNCH.get().and_then(|launch| launch.config.clone());
         }
@@ -440,9 +426,12 @@ impl State {
         Some(client::Config {
             base_url,
             token: None,
-            device_id: self.device_id.clone(),
+            device_id: self.session.device_id.clone(),
             client_instance_id: format!("rune-{}", crate::ids::uuid()),
             seed: crate::seed(),
+            // This config signs device challenges for this saved host only (`client::host_pin`):
+            // a route's server cannot relay another host's challenge.
+            expected_host_id: Some(saved.id.clone()),
             host_local: None,
             device,
         })
@@ -701,14 +690,15 @@ impl State {
         }
     }
 
-    fn finish_host_removal(&mut self, host_id: &str) {
+    pub(crate) fn finish_host_removal(&mut self, host_id: &str) {
+        self.drop_parked(host_id);
         self.host_switcher.removing = false;
         self.host_switcher.remove_error = None;
         self.host_switcher.pending_remove = None;
         self.close(REMOVE_CONFIRM);
 
-        if self.remote_host.as_ref().is_some_and(|h| h.id == host_id) {
-            self.remote_host = None;
+        if self.session.remote_host.as_ref().is_some_and(|h| h.id == host_id) {
+            self.session.remote_host = None;
         }
         self.host_switcher.host_statuses.remove(host_id);
         self.host_switcher.selected_offline_chat = None;
@@ -730,6 +720,8 @@ impl State {
                     .unwrap_or_else(|| LOCAL_HOST_ID.to_owned())
             };
             self.switch_host(&next_id);
+            // Switching away parked the removed host; it must not keep its links.
+            self.drop_parked(host_id);
         }
     }
 
@@ -787,10 +779,8 @@ impl State {
             let pairing = url
                 .fragment()
                 .and_then(|frag| client::device::pairing_from_fragment(frag).ok().flatten());
-            let target_host_id = pairing
-                .as_ref()
-                .map(|p| p.host_id.clone())
-                .unwrap_or_else(|| LOCAL_HOST_ID.to_owned());
+            let paired_host_id = pairing.as_ref().map(|p| p.host_id.clone());
+            let target_host_id = paired_host_id.clone().unwrap_or_else(|| LOCAL_HOST_ID.to_owned());
             url.set_fragment(None);
             let base_url = url.as_str().trim_end_matches('/').to_owned();
             if let Some(wake) = self.waker.clone() {
@@ -799,12 +789,15 @@ impl State {
                 let config = client::Config {
                     base_url,
                     token: None,
-                    device_id: self.device_id.clone(),
+                    device_id: self.session.device_id.clone(),
                     client_instance_id: format!("rune-{}", crate::ids::uuid()),
                     seed: crate::seed(),
+                    expected_host_id: paired_host_id,
                     host_local: None,
                     device,
                 };
+                // A new link for this host replaces any parked one.
+                self.drop_parked(&target_host_id);
                 crate::reload_for_host(self, wake, target_host_id, false, Some(config));
             }
         }
@@ -851,16 +844,22 @@ impl State {
         #[cfg(test)]
         self.host_switcher.reconnect_requests.push(host_id.to_owned());
         self.host_switcher.offline_reconnecting = true;
-        // Derive active host state from `self.status` instead of pinning an override
+        // Derive active host state from `self.session.status` instead of pinning an override
         // so terminal failures re-enable retry and a live link returns to Online.
         self.host_switcher.host_statuses.remove(host_id);
-        self.status = Status::Reconnecting { tries: 1, delay_s: 0.0 };
+        self.session.status = Status::Reconnecting { tries: 1, delay_s: 0.0 };
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(wake) = self.waker.clone()
             && let Some(config) = self.config_for_host(host_id)
         {
-            let race = self.route_race_config(&config);
-            self.terms.host = Some(crate::term_host::TermHost::connect(config.clone(), wake.clone()));
+            // By the host asked for: saved hosts can share a route URL, so a lookup by URL
+            // could race another host's routes.
+            let race = self.route_race_config_for(Some(host_id), &config);
+            #[cfg(test)]
+            {
+                self.session.race_host = race.as_ref().map(|r| r.host_id.clone());
+            }
+            self.session.terms.host = Some(crate::term_host::TermHost::connect(config.clone(), wake.clone()));
             self.connect(crate::Host::connect_with_race(config, wake, race));
         }
         #[cfg(target_arch = "wasm32")]

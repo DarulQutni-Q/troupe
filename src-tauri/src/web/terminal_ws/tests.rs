@@ -427,6 +427,47 @@ async fn signed_and_legacy_terminal_auth_honor_host_local_only_on_a_direct_peer(
 }
 
 #[tokio::test]
+async fn a_revoked_compat_row_does_not_lock_out_the_direct_desktop_terminal() {
+    let open = crate::web::host_policy::RemotePolicy::Unrestricted;
+    let credential = "host-credential";
+    let cases = [
+        ("desktop", [127, 0, 0, 1], Some(credential), true),
+        ("loopback without the credential", [127, 0, 0, 1], None, false),
+        ("remote with the credential", [192, 168, 1, 50], Some(credential), false),
+    ];
+    for (label, peer, token, admitted) in cases {
+        let state = gate_test_state(Some("s3cret"));
+        state.web_auth.as_ref().unwrap().set_host_local_credential(
+            crate::web::auth::WebAuthToken::new(credential).unwrap(),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let challenge = crate::web::auth::challenge::Challenge::new(dir.path().to_path_buf(), "terminal/ws")
+            .unwrap()
+            .with_policy_for_test(open);
+        let auth = challenge.remote_auth();
+        auth.enroll_compat_device("device-a", crate::web::auth::registry::Access::FullControl, 1, open)
+            .unwrap();
+        auth.revoke("device-a").unwrap();
+        let mut payload = auth_payload(Some("s3cret"));
+        if let Some(token) = token {
+            payload["hostLocalToken"] = json!(token);
+        }
+        let (tx, _rx) = mpsc::channel(8);
+        let mut ctx = gate_test_ctx(false);
+        ctx.challenge = Some(challenge);
+        ctx.capability_policy = capability_policy(peer, true, false);
+        ctx.capability_policy.token_gated = true;
+        let outcome = handle(gate_request("auth", "authenticate", payload), &state, &tx, &mut ctx).await;
+        if admitted {
+            assert!(outcome.is_ok(), "{label}: the desktop app was locked out: {outcome:?}");
+            assert!(matches!(ctx.principal, Some(DevicePrincipal::HostLocal { .. })), "{label}");
+        } else {
+            assert_eq!(outcome, Err(("UNAUTHORIZED", "Unauthorized".to_string())), "{label}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn host_local_terminal_auth_status_is_not_a_device() {
     let state = gate_test_state(Some("s3cret"));
     state.web_auth.as_ref().unwrap().set_host_local_credential(
@@ -1749,6 +1790,37 @@ async fn authenticate_carrier(peer: &mut Peer) {
     }));
     let reply = terminal_reply(peer, "auth").await;
     assert_eq!(reply["success"], true, "{reply}");
+}
+
+/// An idle terminal socket still emits the WebSocket keepalive a proxy needs
+/// to keep the connection open: one Ping every 20 seconds with the shared
+/// `keepalive` payload. Browsers answer protocol pings automatically, so no
+/// client request or terminal output has to keep the wire busy.
+#[tokio::test(start_paused = true)]
+async fn idle_terminal_socket_receives_keepalive_ping() {
+    use crate::web::keepalive::{PING_INTERVAL, PING_PAYLOAD};
+
+    let state = gate_test_state(None);
+    let (mut peer, task) = serve_carrier(&state);
+
+    let payload = tokio::time::timeout(PING_INTERVAL + Duration::from_secs(1), async {
+        loop {
+            match peer.next_frame().await {
+                Some(Message::Ping(payload)) => break payload,
+                Some(_) => {}
+                None => panic!("terminal socket closed before its keepalive ping"),
+            }
+        }
+    })
+    .await
+    .expect("an idle terminal socket did not emit its scheduled keepalive ping");
+    assert_eq!(&payload[..], PING_PAYLOAD);
+
+    drop(peer);
+    tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("terminal socket task did not end after the peer disconnected")
+        .expect("terminal socket task did not panic");
 }
 
 /// Stopping the host closes an open terminal socket with `Close(1001)`, ends

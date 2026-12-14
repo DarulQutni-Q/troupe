@@ -53,6 +53,11 @@ pub enum ConnectFetch {
     NoticeHostWrites,
     /// `POST /server/remote-writes`: "Let my devices make changes" (Remote access > Devices).
     SetHostWrites,
+    /// `GET /server/config` for "Require approval for new devices", sent at that setting's
+    /// change `generation`.
+    DeviceApproval { generation: u64 },
+    /// `POST /server/device-approval`: "Require approval for new devices".
+    SetDeviceApproval,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,6 +123,9 @@ pub struct TroupeConnectUi {
     pub local_host_repos: Vec<GithubAccessibleRepo>,
     pub oauth_poll: Option<OAuthPollState>,
     pub pending_open_url: Option<String>,
+    /// Web poll sign-in whose GitHub tab the browser blocked (the ticket arrived outside the
+    /// click): the start URL "Continue to GitHub" opens on a tap (React `signInContinueUrl`).
+    pub oauth_continue_url: Option<String>,
     pub pending_repo_prep: Option<PendingRepoPrep>,
     pub waiting_workspace_launch: Option<WaitingWorkspaceLaunch>,
     pub launch_source_project_id: Option<String>,
@@ -186,6 +194,7 @@ impl Default for TroupeConnectUi {
             local_host_repos: Vec::new(),
             oauth_poll: None,
             pending_open_url: None,
+            oauth_continue_url: None,
             pending_repo_prep: None,
             waiting_workspace_launch: None,
             launch_source_project_id: None,
@@ -275,7 +284,7 @@ impl State {
     /// A read of the host's remote-writes setting goes out (only one that reaches a host is
     /// answered, so only those count).
     pub(crate) fn host_writes_read_sent(&mut self) {
-        if self.host.is_some() {
+        if self.session.host.is_some() {
             self.troupe_connect.host_writes_reads += 1;
         }
     }
@@ -299,7 +308,7 @@ impl State {
         if tag == ConnectFetch::NoticeHostWrites {
             self.host_writes_read_sent();
         }
-        if let Some(host) = &mut self.host {
+        if let Some(host) = &mut self.session.host {
             host.request(request, Fetch::TroupeConnect(tag));
         }
     }
@@ -500,6 +509,7 @@ impl State {
             | ConnectFetch::SaveHostSettings => {
                 self.troupe_connect.model.loading = false;
                 self.troupe_connect.model.linking_host = false;
+                let saved = result.is_ok();
                 match result {
                     Ok(value) => {
                         if let Ok(status) = serde_json::from_value::<ConnectLinkStatus>(value) {
@@ -548,6 +558,10 @@ impl State {
                             .record_failure(code.as_deref(), &msg, None);
                     }
                 }
+                if tag == ConnectFetch::SaveHostSettings {
+                    // A rename from "Set up remote access" moves on once the host took it.
+                    self.remote_access_setup_renamed(saved);
+                }
             }
             ConnectFetch::HostGithubRepos => {
                 self.troupe_connect.model.loading = false;
@@ -580,6 +594,9 @@ impl State {
                 }
                 self.troupe_connect.notice_host_writes = writes;
             }
+            ConnectFetch::DeviceApproval { .. } | ConnectFetch::SetDeviceApproval => {
+                self.device_approval_fetched(tag, result);
+            }
             ConnectFetch::SetHostWrites => {
                 self.troupe_connect.full_control_saving = false;
                 match result {
@@ -593,6 +610,7 @@ impl State {
                             self.about.allow_writes = writes;
                             self.device_trust_host_writes_updated(writes);
                         }
+                        self.remote_access_setup_writes_saved(true);
                     }
                     Err(error) => {
                         log::warn!("[troupe-connect] changing Let my devices make changes failed");
@@ -600,11 +618,12 @@ impl State {
                             HttpError::Refused { message, .. } => message,
                             other => other.to_string(),
                         });
+                        self.remote_access_setup_writes_saved(false);
                     }
                 }
             }
             ConnectFetch::EnsureRepoLaunch { seq } => {
-                if seq != self.composer.launch_seq || self.composer.launching.is_none() {
+                if seq != self.session.composer.launch_seq || self.session.composer.launching.is_none() {
                     return;
                 }
                 let Some(prep) = self
@@ -635,7 +654,7 @@ impl State {
                             .as_deref()
                             == Some(reply.project_id.as_str());
                         self.troupe_connect.intent_launch_repo_pending = false;
-                        if let Some(launch) = self.composer.launching.as_mut() {
+                        if let Some(launch) = self.session.composer.launching.as_mut() {
                             launch.project_id = reply.project_id.clone();
                             launch.cwd = reply.project_path.clone();
                             launch.spawn["projectId"] = json!(reply.project_id);
@@ -644,7 +663,7 @@ impl State {
                             }
                         }
                         if self
-                            .projects
+                            .session.projects
                             .store
                             .projects
                             .iter()
@@ -652,7 +671,7 @@ impl State {
                         {
                             self.select_project(&reply.project_id);
                         } else {
-                            self.sync.select_when_listed = Some(reply.project_id.clone());
+                            self.session.sync.select_when_listed = Some(reply.project_id.clone());
                         }
                         self.troupe_connect.waiting_workspace_launch =
                             Some(WaitingWorkspaceLaunch {

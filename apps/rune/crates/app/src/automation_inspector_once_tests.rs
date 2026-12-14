@@ -28,7 +28,7 @@ fn inspecting(card: &str) -> Runtime<State> {
 
 fn trigger_of(rt: &Runtime<State>) -> Trigger {
     rt.state
-        .automations
+        .session.automations
         .editor
         .as_ref()
         .expect("editor")
@@ -40,7 +40,7 @@ fn trigger_of(rt: &Runtime<State>) -> Trigger {
 
 fn spec_of(rt: &Runtime<State>, id: &str) -> NodeSpec {
     rt.state
-        .automations
+        .session.automations
         .editor
         .as_ref()
         .and_then(|editor| editor.draft.doc.graph.node(id))
@@ -101,7 +101,7 @@ fn the_trigger_offers_once_and_previews_the_next_runs() {
         s.now = 10.0;
         assert!(s.schedule_preview_tick(s.now).is_some());
         assert!(
-            s.automations
+            s.session.automations
                 .unsent
                 .iter()
                 .all(|(_, request)| request.path != "/api/automations/preview-schedule"),
@@ -109,12 +109,12 @@ fn the_trigger_offers_once_and_previews_the_next_runs() {
         );
         s.schedule_preview_tick(s.now + 0.3);
         let index = s
-            .automations
+            .session.automations
             .unsent
             .iter()
             .position(|(_, request)| request.path == "/api/automations/preview-schedule")
             .expect("preview request");
-        let (tag, request) = s.automations.unsent.remove(index);
+        let (tag, request) = s.session.automations.unsent.remove(index);
         let body = request.body.expect("body");
         assert_eq!(body["schedule"]["kind"], "cron");
         assert_eq!(body["schedule"]["expr"], "0 5 * * 1-5");
@@ -132,7 +132,7 @@ fn the_trigger_offers_once_and_previews_the_next_runs() {
     assert!(!has(&rt, "Checking…"));
 
     rt.update_if(|s, _| {
-        let editor = s.automations.editor.as_mut().unwrap();
+        let editor = s.session.automations.editor.as_mut().unwrap();
         editor.fields.b = TextEdit::new("Nope");
         true
     });
@@ -142,12 +142,12 @@ fn the_trigger_offers_once_and_previews_the_next_runs() {
         s.schedule_preview_tick(s.now);
         s.schedule_preview_tick(s.now + 0.3);
         let index = s
-            .automations
+            .session.automations
             .unsent
             .iter()
             .position(|(_, request)| request.path == "/api/automations/preview-schedule")
             .expect("second preview");
-        let (tag, request) = s.automations.unsent.remove(index);
+        let (tag, request) = s.session.automations.unsent.remove(index);
         assert_eq!(request.body.expect("body")["schedule"]["timezone"], "Nope");
         s.automation_replied(
             tag,
@@ -213,7 +213,7 @@ fn an_agent_step_edits_timeout_and_max_attempts() {
     assert!(present(&rt, "automation-agent-attempts"));
     assert_eq!(
         rt.state
-            .automations
+            .session.automations
             .editor
             .as_ref()
             .unwrap()
@@ -224,7 +224,7 @@ fn an_agent_step_edits_timeout_and_max_attempts() {
     );
     assert_eq!(
         rt.state
-            .automations
+            .session.automations
             .editor
             .as_ref()
             .unwrap()
@@ -235,8 +235,8 @@ fn an_agent_step_edits_timeout_and_max_attempts() {
     );
 
     rt.update_if(|s, _| {
-        s.automations.editor.as_mut().unwrap().step.timeout = TextEdit::new("21601");
-        s.automations.editor.as_mut().unwrap().step.attempts = TextEdit::new("4");
+        s.session.automations.editor.as_mut().unwrap().step.timeout = TextEdit::new("21601");
+        s.session.automations.editor.as_mut().unwrap().step.attempts = TextEdit::new("4");
         true
     });
     rt.frame(0.05);
@@ -256,7 +256,7 @@ fn an_agent_step_edits_timeout_and_max_attempts() {
     }
 
     rt.update_if(|s, _| {
-        let step = &mut s.automations.editor.as_mut().unwrap().step;
+        let step = &mut s.session.automations.editor.as_mut().unwrap().step;
         step.timeout = TextEdit::new("30");
         step.attempts = TextEdit::new("3");
         true
@@ -301,7 +301,7 @@ fn an_mcp_step_edits_adds_and_removes_arguments() {
     assert!(present(&rt, "automation-mcp-timeout"));
     assert_eq!(
         rt.state
-            .automations
+            .session.automations
             .editor
             .as_ref()
             .unwrap()
@@ -322,7 +322,7 @@ fn an_mcp_step_edits_adds_and_removes_arguments() {
     assert!(has(&rt, "Needs a name"));
 
     rt.update_if(|s, _| {
-        let args = &mut s.automations.editor.as_mut().unwrap().step.args;
+        let args = &mut s.session.automations.editor.as_mut().unwrap().step.args;
         args[1].0 = TextEdit::new("q");
         true
     });
@@ -330,7 +330,7 @@ fn an_mcp_step_edits_adds_and_removes_arguments() {
     assert!(has(&rt, "q is already used"));
 
     rt.update_if(|s, _| {
-        let args = &mut s.automations.editor.as_mut().unwrap().step.args;
+        let args = &mut s.session.automations.editor.as_mut().unwrap().step.args;
         args[1].0 = TextEdit::new("limit");
         args[1].1 = TextEdit::new("10");
         true
@@ -381,7 +381,7 @@ fn an_mcp_step_edits_adds_and_removes_arguments() {
 fn an_open_template_hole_lists_trigger_and_a_schema_field_is_labeled() {
     let mut rt = inspecting("extract");
     rt.update_if(|s, _| {
-        let prompt = &mut s.automations.editor.as_mut().unwrap().fields.b;
+        let prompt = &mut s.session.automations.editor.as_mut().unwrap().fields.b;
         prompt.text = "Do {{".into();
         prompt.focus = prompt.text.len();
         prompt.anchor = prompt.focus;
@@ -391,7 +391,7 @@ fn an_open_template_hole_lists_trigger_and_a_schema_field_is_labeled() {
     assert!(has(&rt, "trigger.kind  manual, scheduled or catch_up"));
 
     rt.update_if(|s, _| {
-        s.chat.acp.mcp_tools.insert(
+        s.session.chat.acp.mcp_tools.insert(
             "srv-github".into(),
             json!([{
                 "name": "search",
@@ -481,7 +481,7 @@ fn a_tool_list_that_arrives_later_shows_schema_fields() {
     assert!(present(&rt, "automation-mcp-arg-add"));
     assert!(!present(&rt, "automation-mcp-schema-title"));
     rt.update_if(|s, _| {
-        s.chat.acp.mcp_tools.insert(
+        s.session.chat.acp.mcp_tools.insert(
             "srv".into(),
             json!([{
                 "name": "label",
@@ -519,7 +519,7 @@ fn changing_the_tool_shows_the_new_schema_fields() {
             };
         });
         s.automation_inspect(Some("alert".into()));
-        s.chat.acp.mcp_tools.insert(
+        s.session.chat.acp.mcp_tools.insert(
             "srv".into(),
             json!([{
                 "name": "label",
@@ -529,7 +529,7 @@ fn changing_the_tool_shows_the_new_schema_fields() {
                 }
             }]),
         );
-        s.automations.editor.as_mut().unwrap().fields.b = TextEdit::new("label");
+        s.session.automations.editor.as_mut().unwrap().fields.b = TextEdit::new("label");
         s.automation_commit_fields();
         true
     });
@@ -561,7 +561,7 @@ fn a_schema_kind_change_survives_the_next_commit_and_undo() {
     }
     assert!(rt
         .state
-        .automations
+        .session.automations
         .editor
         .as_ref()
         .unwrap()
@@ -587,7 +587,7 @@ fn a_schema_kind_change_survives_the_next_commit_and_undo() {
     }
     assert!(rt
         .state
-        .automations
+        .session.automations
         .editor
         .as_ref()
         .unwrap()

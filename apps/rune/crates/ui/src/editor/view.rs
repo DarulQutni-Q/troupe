@@ -72,12 +72,19 @@ pub struct PreviewHost<'a, S> {
     pub html: &'a dyn Fn(&S, &str) -> El,
     /// The document view's Mermaid pan and zoom views, as chat replies have them.
     pub diagrams: Option<crate::markdown::DiagramHooks<S>>,
+    /// A press on a link in the document view. React sends every link but a `#fragment`
+    /// through the app's external-link confirm (`MarkdownEditor.tsx`'s `openLinkWithConfirm`);
+    /// None leaves links inert.
+    pub on_link: Option<crate::markdown::OnLink<S>>,
+    /// Show in File Manager on the unsupported-file view: Some only on the desktop while the
+    /// host is this machine (`isTauriContext()`; the app hands it the explorer's `reveal`).
+    pub reveal: Option<fn(&mut S, &str)>,
 }
 
 /// One editor tab for `path`, or None while the app holds no such file; an HTML file's
 /// preview pane draws empty.
 pub fn view<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static Tokens, path: &str) -> Option<El> {
-    view_with(s, get, lens, t, path, &PreviewHost { phone: false, html: &|_, _| el(), diagrams: None })
+    view_with(s, get, lens, t, path, &PreviewHost { phone: false, html: &|_, _| el(), diagrams: None, on_link: None, reveal: None })
 }
 
 /// [`view`], with the app's HTML preview pane.
@@ -105,7 +112,7 @@ pub fn view_with<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static Toke
         model::editor::Load::Loading => {
             return Some(body.child(col().grow(1.0).w_full().center().child(text("Loading...").font(sans(14.0, 400.0, 20.0)).color(c.muted_foreground))));
         }
-        model::editor::Load::Unavailable(why) => return Some(body.child(unavailable::<S>(t, path, why))),
+        model::editor::Load::Unavailable(why) => return Some(body.child(super::unavailable::unavailable::<S>(t, path, why, host.reveal))),
         model::editor::Load::Ready => {}
     }
     let html = pane.html.then(|| pane.html_mode.on_phone(host.phone));
@@ -142,7 +149,7 @@ pub fn view_with<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static Toke
     } else if preview {
         super::markdown::preview(s, get, lens, t, path, host)
     } else {
-        code_viewport(get, lens, t, path, lines, gutter, fold_gen)
+        code_viewport(get, lens, t, path, lines, gutter, fold_gen, &pane.toc.progress)
     };
     let mut surface = col()
         .key(surface_key(path))
@@ -220,7 +227,8 @@ fn html_pane<S: 'static>(s: &S, t: &'static Tokens, path: &str, host: &PreviewHo
 }
 
 /// The code view's scroll viewport: the text in 32-line virtual rows beside the gutter.
-fn code_viewport<S: 'static>(get: Get<S>, lens: Lens<S>, t: &'static Tokens, path: &str, lines: usize, gutter: f32, fold_gen: u64) -> El {
+#[allow(clippy::too_many_arguments)]
+fn code_viewport<S: 'static>(get: Get<S>, lens: Lens<S>, t: &'static Tokens, path: &str, lines: usize, gutter: f32, fold_gen: u64, progress: &super::outline_progress::Progress) -> El {
     let chunks = lines.div_ceil(CHUNK);
     let rows_path = path.to_owned();
     let text_rows = col()
@@ -242,6 +250,7 @@ fn code_viewport<S: 'static>(get: Get<S>, lens: Lens<S>, t: &'static Tokens, pat
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
+        .on_scroll_offset(progress.hook(t.colors.muted_foreground))
         .child(text_rows)
 }
 
@@ -651,39 +660,6 @@ fn row_starts(editors: &Editors, path: &str, line: usize) -> Vec<usize> {
     let start = rope.line_to_char(line);
     let content = rope.slice(start..start + line_len(rope, line));
     if pane.columns == 0 { vec![0] } else { wrap::rows(content.chars(), pane.columns) }
-}
-
-/// `UnsupportedFileView`: the file's name, why it shows no text, and Copy Path.
-pub(crate) fn unavailable<S: 'static>(t: &'static Tokens, path: &str, why: &model::editor::Unavailable) -> El {
-    let c = &t.colors;
-    let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
-    let mut lines = col()
-        .items_center()
-        .gap(4.0)
-        .child(text(name).font(sans(14.0, 500.0, 20.0)).color(c.foreground))
-        .child(text(why.headline()).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground));
-    if let Some(detail) = why.detail() {
-        lines = lines.child(text(detail).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground));
-    }
-    let copied = path.to_owned();
-    col()
-        .key(format!("editor-unavailable-{path}"))
-        .grow(1.0)
-        .w_full()
-        .center()
-        .gap(12.0)
-        .px(24.0).py(24.0)
-        .child(rune::icon(theme::icons::named("FileQuestion").unwrap_or(&theme::icons::FILE_DIFF), 32.0).color(c.muted_foreground))
-        .child(lines)
-        .child(
-            crate::Button::new("Copy Path")
-                .variant(crate::ButtonVariant::Ghost)
-                .size(crate::ButtonSize::Sm)
-                .icon(&theme::icons::COPY)
-                .build(t)
-                .key("editor-copy-path")
-                .on_press(move |_s: &mut S, tx: &mut rune::Tx| tx.copy(copied.clone())),
-        )
 }
 
 /// `EditorDraftConflictBanner`.

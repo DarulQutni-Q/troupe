@@ -118,8 +118,6 @@ pub struct AttachUi {
     pub pick_refocus: Option<Host>,
     /// Desktop drops read off the UI thread land here. The next poll stages them.
     reads: Arc<Mutex<Vec<DroppedRead>>>,
-    /// Tests stage as the web does: no temp files.
-    pub no_temp_files: bool,
 }
 
 /// Captures the composer and its mount epoch when a web `paste` event fires, before async file reads run.
@@ -133,18 +131,20 @@ const TEMP_PREFIX: &str = "faizui-";
 
 impl State {
     /// What the composer's agent takes. The launcher's agent starts on Send, so its images and
-    /// embeds are checked then; the desktop writes temp files its local server's agent reads.
+    /// embeds are checked then; the desktop writes temp files its local server's agent reads,
+    /// but only while the server is on this machine (`host_is_local`). Against a remote host
+    /// it stages as the web does: inline bytes, no path or temp file the server cannot read.
     pub(crate) fn attach_caps(&self, host: &Host) -> Caps {
         Caps {
             image: self.image_capable(host).unwrap_or(true),
             embed: self.embed_capable(host).unwrap_or(true),
-            temp_files: cfg!(not(target_arch = "wasm32")) && !self.composer.attach.no_temp_files,
+            temp_files: self.host_is_local(),
         }
     }
 
     fn attachment_id(&mut self) -> String {
-        self.composer.attach.seq += 1;
-        format!("att-{}", self.composer.attach.seq)
+        self.session.composer.attach.seq += 1;
+        format!("att-{}", self.session.composer.attach.seq)
     }
 
     /// `Some` when `bytes` became the chip's picture. The string is empty: the UI draws the
@@ -162,15 +162,15 @@ impl State {
         if bytes.is_empty() || bytes.len() > attach::MAX_IMAGE_BYTES {
             return;
         }
-        if let Some(cache) = &self.viewers.images {
+        if let Some(cache) = &self.session.viewers.images {
             let image = cache.load(bytes.to_vec());
-            self.composer.attach.thumbs.insert(id.to_owned(), image);
+            self.session.composer.attach.thumbs.insert(id.to_owned(), image);
         }
     }
 
     /// The chips' pictures for a draft, in order.
     pub(crate) fn attachment_thumbs(&self, attachments: &[Attachment]) -> Vec<Option<rune::Image>> {
-        attachments.iter().map(|a| self.composer.attach.thumbs.get(a.id()).cloned()).collect()
+        attachments.iter().map(|a| self.session.composer.attach.thumbs.get(a.id()).cloned()).collect()
     }
 
     fn push_attachments(&mut self, host: &Host, staged: Vec<Attachment>) {
@@ -178,12 +178,15 @@ impl State {
             return;
         }
         log::info!("[composer] staged {} attachment(s) in {}", staged.len(), host.key());
-        self.composer.attach.last_host = Some(host.clone());
+        self.session.composer.attach.last_host = Some(host.clone());
         self.draft_mut(host).attachments.extend(staged);
     }
 
     fn toast_refusals(&mut self, refusals: &[&'static str]) {
+        let local = self.host_is_local();
         for title in attach::refusal_toasts(refusals) {
+            // A remote host cannot link by path, so its refusal drops that advice.
+            let title = if title == attach::NO_EMBED && !local { attach::NO_EMBED_REMOTE } else { title };
             self.toast_error(title, "");
         }
     }
@@ -245,7 +248,7 @@ impl State {
     fn live_host(&self, host: &Host) -> Host {
         let mut host = host.clone();
         while let Host::Chat(session) = &host
-            && let Some(next) = self.composer.replaced.get(session)
+            && let Some(next) = self.session.composer.replaced.get(session)
         {
             host = Host::Chat(next.clone());
         }
@@ -309,9 +312,15 @@ impl State {
     }
 
     /// `pickFiles` on the desktop: picked paths link by path; an image is read inline when the
-    /// agent takes images, else linked with a thumbnail.
+    /// agent takes images, else linked with a thumbnail. A remote host cannot read this
+    /// machine's paths, so its picks are read as bytes and staged like a drop.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn attach_paths(&mut self, host: &Host, paths: &[PathBuf]) {
+        if !self.host_is_local() {
+            log::info!("[composer] attach: the host is not this machine; the picked files go as bytes");
+            self.attach_dropped(host, paths);
+            return;
+        }
         let host = &self.live_host(host);
         if self.refused_while_restarting(host) {
             return;
@@ -365,10 +374,10 @@ impl State {
     /// the web. `refocus` hands the prompt back to the field when the picker closes, as React's
     /// add menu does on close (the phone sheet keeps focus on its `+` instead).
     pub(crate) fn composer_pick_files(&mut self, host: &Host, kind: PickKind, tx: &mut Tx, refocus: bool) {
-        if self.composer_locked(host) || self.host.is_none() {
+        if self.composer_locked(host) || self.session.host.is_none() {
             return;
         }
-        self.composer.attach.last_host = Some(host.clone());
+        self.session.composer.attach.last_host = Some(host.clone());
         log::info!("[composer] attach: opening the file picker ({kind:?})");
         // The menu has closed: give the prompt back. On the desktop the native dialog takes
         // focus meanwhile, so the answer below asks again once it has closed.
@@ -379,7 +388,7 @@ impl State {
         {
             let Some(wake) = self.waker.clone() else { return };
             let answer = self.pick_answer(host, refocus);
-            let ok = crate::composer_attach_web::pick(answer, kind, self.composer.attach.inbox.clone(), wake);
+            let ok = crate::composer_attach_web::pick(answer, kind, self.session.composer.attach.inbox.clone(), wake);
             if !ok {
                 self.toast_error(attach::PICKER_FAILED, "");
             }
@@ -435,7 +444,7 @@ impl State {
     /// Whether `host`'s composer was drawn in the last frame.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     fn composer_shown(&self, host: &Host) -> bool {
-        self.composer.attach.shown.borrow().iter().any(|shown| shown == host)
+        self.session.composer.attach.shown.borrow().iter().any(|shown| shown == host)
     }
 
     /// What a web picker opened for `host` answers with: the files it read fill it, and a
@@ -447,15 +456,15 @@ impl State {
     }
 
     pub(crate) fn host_mount_epoch(&self, host: &Host) -> u64 {
-        self.composer.attach.mount_epochs.get(host).copied().unwrap_or(0)
+        self.session.composer.attach.mount_epochs.get(host).copied().unwrap_or(0)
     }
 
     /// Invalidates any in-flight async file reads targeting `host` when its chat panel unmounts,
     /// while leaving mounted background chats untouched.
     pub(crate) fn invalidate_pending_attach_reads(&mut self, host: &Host) {
         let next = self.host_mount_epoch(host) + 1;
-        self.composer.attach.mount_epochs.insert(host.clone(), next);
-        if self.composer.attach.focused.as_ref() == Some(host) {
+        self.session.composer.attach.mount_epochs.insert(host.clone(), next);
+        if self.session.composer.attach.focused.as_ref() == Some(host) {
             self.set_focused_composer(None);
         }
     }
@@ -468,7 +477,7 @@ impl State {
         let hover = false;
         let deferred = self.drain_deferred_drops();
         #[allow(unused_mut)]
-        let mut arrivals = std::mem::take(&mut *self.composer.attach.inbox.borrow_mut());
+        let mut arrivals = std::mem::take(&mut *self.session.composer.attach.inbox.borrow_mut());
         #[cfg(target_arch = "wasm32")]
         arrivals.extend(crate::composer_attach_web::take_drops());
         #[cfg(target_arch = "wasm32")]
@@ -499,7 +508,7 @@ impl State {
             if arrival.refocus {
                 // A web picker answered on another turn: the prompt takes focus on the next
                 // poll, once the browser has closed the picker.
-                self.composer.attach.pick_refocus = Some(host.clone());
+                self.session.composer.attach.pick_refocus = Some(host.clone());
             }
             self.attach_files(&host, arrival.files);
         }
@@ -508,7 +517,7 @@ impl State {
 
     /// A web picker answered: the composer whose prompt takes focus back.
     pub(crate) fn take_pick_refocus(&mut self) -> Option<Host> {
-        self.composer.attach.pick_refocus.take()
+        self.session.composer.attach.pick_refocus.take()
     }
 
     /// Files pasted on the web go to the composer whose field had focus when the paste fired
@@ -521,7 +530,7 @@ impl State {
             let resolved = match arrival.host.take() {
                 Some(host) => Some((host, arrival.epoch)),
                 None => self
-                    .composer
+                    .session.composer
                     .attach
                     .focused
                     .clone()
@@ -555,8 +564,8 @@ impl State {
     /// else the active chat's, else the launcher's, else the first drawn. None when no
     /// composer is drawn: a hidden chat's draft never takes a drop.
     fn drop_host(&self) -> Option<Host> {
-        let shown = self.composer.attach.shown.borrow();
-        if let Some(host) = &self.composer.attach.last_host
+        let shown = self.session.composer.attach.shown.borrow();
+        if let Some(host) = &self.session.composer.attach.last_host
             && shown.contains(host)
         {
             return Some(host.clone());
@@ -571,18 +580,18 @@ impl State {
 
     pub(crate) fn set_focused_composer(&mut self, hit: Option<Host>) {
         let stamped = hit.as_ref().map(|h| (h.clone(), self.host_mount_epoch(h)));
-        self.composer.attach.focused = hit.clone();
-        *self.composer.attach.paste_target.borrow_mut() = stamped.clone();
+        self.session.composer.attach.focused = hit.clone();
+        *self.session.composer.attach.paste_target.borrow_mut() = stamped.clone();
         #[cfg(target_arch = "wasm32")]
         crate::composer_attach_web::set_focused(stamped);
         if let Some(host) = hit {
-            self.composer.attach.last_host = Some(host);
+            self.session.composer.attach.last_host = Some(host);
         }
     }
 
     /// The composer whose field has focus becomes the one last used (`tx.focused()`).
     pub(crate) fn note_composer_focus(&mut self, focused: Option<&str>) {
-        let hit = focused.and_then(|focused| self.composer.attach.shown.borrow().iter().find(|h| focused == format!("{}-field", h.key())).cloned());
+        let hit = focused.and_then(|focused| self.session.composer.attach.shown.borrow().iter().find(|h| focused == format!("{}-field", h.key())).cloned());
         self.set_focused_composer(hit);
     }
 
@@ -590,11 +599,11 @@ impl State {
     /// once its attachment is gone.
     pub(crate) fn attach_tick(&mut self) {
         let locked: Vec<Host> =
-            self.composer.drafts.iter().filter(|(h, d)| d.drop_active && self.composer_locked(h)).map(|(h, _)| h.clone()).collect();
+            self.session.composer.drafts.iter().filter(|(h, d)| d.drop_active && self.composer_locked(h)).map(|(h, _)| h.clone()).collect();
         for host in locked {
             self.draft_mut(&host).drop_active = false;
         }
-        if let Some((host, n)) = self.composer.attach.viewer.clone()
+        if let Some((host, n)) = self.session.composer.attach.viewer.clone()
             && !self.draft(&host).and_then(|d| d.attachments.get(n)).is_some_and(Attachment::has_preview)
         {
             log::info!("[composer] the viewed attachment is gone; the viewer closes");
@@ -608,12 +617,12 @@ impl State {
         if paths.is_empty() {
             return;
         }
-        self.composer.attach.session_temps.entry(session.to_owned()).or_default().extend(paths);
+        self.session.composer.attach.session_temps.entry(session.to_owned()).or_default().extend(paths);
     }
 
     /// `deleteSessionTempFiles`: the session closed, so the files its prompts linked go.
     pub(crate) fn delete_session_temps(&mut self, session: &str) {
-        let Some(paths) = self.composer.attach.session_temps.remove(session) else { return };
+        let Some(paths) = self.session.composer.attach.session_temps.remove(session) else { return };
         log::info!("[composer] deleting {} sent temp file(s) of a closed session", paths.len());
         for path in &paths {
             delete_temp(path);
@@ -625,8 +634,8 @@ impl State {
         if from == to {
             return;
         }
-        if let Some(paths) = self.composer.attach.session_temps.remove(from) {
-            self.composer.attach.session_temps.entry(to.to_owned()).or_default().extend(paths);
+        if let Some(paths) = self.session.composer.attach.session_temps.remove(from) {
+            self.session.composer.attach.session_temps.entry(to.to_owned()).or_default().extend(paths);
         }
     }
 
@@ -664,11 +673,11 @@ impl State {
 
     /// Drops the pictures of attachments no draft holds any more.
     pub(crate) fn prune_thumbs(&mut self) {
-        let attach = &mut self.composer.attach;
+        let attach = &mut self.session.composer.attach;
         if attach.thumbs.is_empty() {
             return;
         }
-        let drafts = &self.composer.drafts;
+        let drafts = &self.session.composer.drafts;
         attach.thumbs.retain(|id, _| drafts.values().any(|d| d.attachments.iter().any(|a| a.id() == id)));
     }
 
@@ -686,7 +695,7 @@ impl State {
             }
             AttachAct::View(n) => {
                 if self.draft(host).and_then(|d| d.attachments.get(n)).is_some_and(Attachment::has_preview) {
-                    self.composer.attach.viewer = Some((host.clone(), n));
+                    self.session.composer.attach.viewer = Some((host.clone(), n));
                     self.overlays.open(VIEWER);
                 }
             }
@@ -715,13 +724,13 @@ impl State {
         if let Some(path) = removed.owned_temp() {
             delete_temp(path);
         }
-        self.composer.attach.thumbs.remove(removed.id());
+        self.session.composer.attach.thumbs.remove(removed.id());
     }
 
     /// Cleans up app-owned temp files and cached thumbnails for every attachment on `host`
     /// before discarding the draft on seeded chat unmount.
     pub(crate) fn cleanup_draft_attachments(&mut self, host: &Host) {
-        let Some(draft) = self.composer.drafts.get_mut(host) else {
+        let Some(draft) = self.session.composer.drafts.get_mut(host) else {
             return;
         };
         let removed: Vec<_> = draft.attachments.drain(..).collect();
@@ -730,12 +739,12 @@ impl State {
             if let Some(path) = attachment.owned_temp() {
                 delete_temp(path);
             }
-            self.composer.attach.thumbs.remove(attachment.id());
+            self.session.composer.attach.thumbs.remove(attachment.id());
         }
     }
 
     pub(crate) fn close_viewer(&mut self) {
-        self.composer.attach.viewer = None;
+        self.session.composer.attach.viewer = None;
         self.close(VIEWER);
     }
 }
@@ -796,12 +805,12 @@ pub fn layer(s: &State, t: &'static Tokens, window: (f32, f32), layer: &mut Vec<
     if !s.overlays.is_open(VIEWER) {
         return;
     }
-    let Some((host, n)) = s.composer.attach.viewer.clone() else { return };
+    let Some((host, n)) = s.session.composer.attach.viewer.clone() else { return };
     let Some(draft) = s.draft(&host) else { return };
     let Some(a) = draft.attachments.get(n) else { return };
     let item = ViewerItem {
         name: attach::aria_label(a.name()),
-        image: s.composer.attach.thumbs.get(a.id()).cloned(),
+        image: s.session.composer.attach.thumbs.get(a.id()).cloned(),
         size: match a {
             Attachment::Image { base64, .. } => Some(attach::base64_bytes(base64)),
             _ => None,

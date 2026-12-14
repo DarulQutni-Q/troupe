@@ -30,6 +30,9 @@ mod agent_switch_tests;
 mod answers;
 #[cfg(test)]
 mod answers_tests;
+mod automation_agents;
+#[cfg(test)]
+mod automation_agents_tests;
 mod automation_canvas;
 mod automation_editor;
 mod automation_editor_view;
@@ -42,6 +45,9 @@ mod automation_run_view;
 mod automation_schedule;
 mod automation_secrets;
 mod automation_step_fields;
+mod automation_suggestions;
+#[cfg(test)]
+mod automation_suggestions_tests;
 mod automation_templates;
 mod automations;
 #[cfg(test)]
@@ -67,6 +73,9 @@ mod pending_prompts;
 mod pending_prompts_tests;
 #[cfg(test)]
 mod chat_effects_tests;
+mod chat_changes_seen;
+#[cfg(test)]
+mod chat_changes_seen_tests;
 mod chat_images;
 mod chat_lifecycle;
 #[cfg(test)]
@@ -137,6 +146,7 @@ mod composer_selector_rejected;
 #[cfg(test)]
 mod composer_selector_rejected_tests;
 mod composer_selector_setup;
+mod login_terminal;
 #[cfg(test)]
 mod composer_selector_tests;
 mod composer_selector_view;
@@ -173,17 +183,32 @@ mod editor_host;
 #[cfg(test)]
 mod editor_host_tests;
 mod editor_images;
+mod editor_tab_limit;
+#[cfg(test)]
+mod editor_tab_limit_tests;
+#[cfg(test)]
+mod unsupported_reveal_tests;
 #[cfg(test)]
 mod elicitation_tests;
 mod explorer_host;
 #[cfg(test)]
 mod explorer_host_tests;
 #[cfg(test)]
+mod workspace_browser_url_tests;
+#[cfg(test)]
 mod workspace_restore_tests;
 mod file_link;
 #[cfg(test)]
 mod file_link_tests;
+mod fleet;
+#[cfg(test)]
+mod fleet_tests;
+mod host_session;
+mod host_local;
+#[cfg(test)]
+mod host_local_tests;
 mod host_switcher;
+mod host_switcher_picker;
 #[cfg(test)]
 mod host_switcher_tests;
 mod host_switcher_view;
@@ -195,8 +220,11 @@ mod first_run;
 mod first_run_tests;
 mod first_run_view;
 mod first_run_fleet;
+mod first_run_direct;
 #[cfg(test)]
 mod first_run_fleet_tests;
+#[cfg(test)]
+mod first_run_direct_tests;
 mod fs_watch;
 #[cfg(test)]
 mod fs_watch_tests;
@@ -205,8 +233,15 @@ mod git_change_list;
 #[cfg(test)]
 mod git_change_list_tests;
 mod git_diff;
+mod git_diff_pane;
+mod git_gate;
+mod git_tracked;
 #[cfg(test)]
 mod git_diff_tests;
+#[cfg(test)]
+mod git_gate_tests;
+#[cfg(test)]
+mod git_tracked_tests;
 mod git_generate;
 mod git_history;
 mod git_history_keys;
@@ -239,6 +274,7 @@ mod host;
 mod host_motion;
 mod host_fetch;
 mod host_plaintext;
+mod host_session_backstop;
 mod host_socket_http;
 mod html_preview_host;
 #[cfg(test)]
@@ -248,8 +284,15 @@ mod import_chats;
 mod import_chats_view;
 mod keys;
 mod keys_route;
+mod markdown_links;
+#[cfg(test)]
+mod markdown_links_tests;
 mod link_previews;
 mod launch;
+mod launch_failed;
+#[cfg(test)]
+mod launch_failed_tests;
+mod launch_holds;
 #[cfg(test)]
 mod launch_claim_tests;
 #[cfg(test)]
@@ -307,6 +350,8 @@ mod phone_terminal_sheet;
 mod phone_terminals;
 #[cfg(test)]
 mod plan_motion_tests;
+#[cfg(test)]
+mod poll_idle_tests;
 mod project_secrets;
 mod project_accounts;
 #[cfg(test)]
@@ -324,17 +369,22 @@ mod rail_delete;
 mod rail_drag;
 mod rail_forms;
 mod rail_live;
+mod rail_hosts_view;
+#[cfg(test)]
+mod rail_hosts_view_tests;
 mod rail_live_view;
 mod rail_menus;
 mod rail_peek;
 mod rail_peek_view;
 mod rail_project_drag;
 mod rail_read;
+mod rail_stamp;
 mod rail_view;
 mod thread_window;
 mod relay_pairing;
 mod remote_hosts;
 mod remote_policy;
+mod saved_chat_view;
 #[cfg(test)]
 mod selected_agent_tests;
 mod session_effects;
@@ -363,6 +413,9 @@ mod settings_troupe_connect_control_tests;
 mod settings_troupe_connect_launch;
 #[cfg(test)]
 mod settings_troupe_connect_launch_tests;
+mod settings_troupe_connect_oauth_route;
+#[cfg(test)]
+mod settings_troupe_connect_oauth_route_tests;
 mod settings_troupe_connect_restore;
 #[cfg(test)]
 mod settings_troupe_connect_restore_tests;
@@ -371,11 +424,21 @@ mod settings_troupe_connect_session_tests;
 #[cfg(test)]
 mod settings_troupe_connect_tests;
 mod settings_troupe_connect_view;
+mod settings_lan;
+#[cfg(test)]
+mod settings_lan_tests;
 mod settings_mcp;
 mod settings_mcp_dialog;
 mod settings_mcp_json;
 mod settings_pages;
+mod remote_access_setup;
+#[cfg(test)]
+mod remote_access_setup_tests;
+mod remote_access_setup_view;
 mod settings_remote_access;
+mod settings_remote_access_approval;
+#[cfg(test)]
+mod settings_remote_access_approval_tests;
 mod settings_remote_access_connection_view;
 mod settings_remote_access_devices_view;
 #[cfg(test)]
@@ -406,6 +469,8 @@ mod ssh;
 mod ssh_files_view;
 mod ssh_form;
 mod ssh_hosts_view;
+mod ssh_keys;
+mod ssh_keys_view;
 mod ssh_view;
 #[cfg(test)]
 mod subagent_panel_tests;
@@ -413,7 +478,14 @@ mod subagent_panel_view;
 mod subagent_tick;
 #[cfg(test)]
 mod subagent_tick_tests;
+mod policy_off;
+mod policy_off_view;
+#[cfg(test)]
+mod first_run_sign_in_tests;
 mod sync;
+mod sync_unread;
+#[cfg(test)]
+mod sync_unread_tests;
 mod term_close;
 mod term_host;
 mod term_input;
@@ -425,6 +497,14 @@ mod connection;
 mod link_open;
 mod tool_strip;
 mod strip_qr;
+mod remote_access_popover;
+#[cfg(test)]
+mod toast_pile_tests;
+mod remote_access_popover_view;
+mod project_switch;
+mod project_switch_view;
+mod shell_ticks;
+mod crash_screen;
 #[cfg(test)]
 mod connection_tests;
 #[cfg(test)]
@@ -433,12 +513,15 @@ mod link_open_tests;
 mod tool_strip_tests;
 #[cfg(test)]
 mod strip_qr_tests;
+#[cfg(test)]
+mod remote_access_popover_tests;
 mod terminal;
 mod terminal_view;
 mod theme_picker;
 #[cfg(test)]
 mod turn_motion_tests;
 mod updater;
+mod updater_toast;
 mod updater_view;
 mod view;
 mod viewer_host;
@@ -454,6 +537,7 @@ mod worktrees_view;
 
 use client::Config;
 use client::link::Status;
+use host_session::HostSession;
 use model::chats::Chats;
 use model::{projects, shell_layout, shortcuts};
 use rune::{AppSpec, FontSmoothing, KeyEvent, Tx, Waker};
@@ -468,6 +552,7 @@ pub use model::notify as notifications;
 pub use notify::{Notifier, set_notifier};
 pub use push::{DeepLink, ValidatedPush, build_deep_link, parse_deep_link, parse_push_payload};
 pub use settings_about::{LogActions, set_build_version, set_log_actions, set_switch_back};
+pub use crash_screen::set_recovered_hook as set_panic_recovered_hook;
 pub use updater::{ShellHooks, UpdaterHooks, set_updater, updater_available};
 pub use view::view;
 
@@ -530,18 +615,16 @@ pub const DRAWER: &str = "rail-drawer";
 pub use remote_hosts::install_dir as install_remote_hosts_dir;
 
 pub struct State {
-    pub(crate) host: Option<Host>,
-    pub(crate) device_id: String,
-    pub(crate) server: String,
-    pub status: Status,
-    /// The tool strip's connection lamp: both sockets, and the offline probe.
-    pub(crate) connection: connection::Book,
+    pub(crate) session: HostSession,
     /// The "Open in Troupe browser" menu: the URL and where it was asked for.
     pub link_menu: Option<(String, rune::PointerPress)>,
     /// The tool strip terminal button's shell menu.
     pub strip_menu: Option<rune::PointerPress>,
     pub(crate) strip_qr: strip_qr::StripQr,
-    pub projects: projects::Model,
+    /// The desktop strip's Remote access popover.
+    pub(crate) remote_popover: remote_access_popover::RemoteAccessPopover,
+    /// The "Switching project…" pill's clock.
+    pub(crate) project_switch: project_switch::SwitchUi,
     pub layout: shell_layout::State,
     pub overlays: Overlays,
     pub route: Route,
@@ -552,9 +635,6 @@ pub struct State {
     pub preview: Option<&'static str>,
     /// The rail or side panel width while its edge is dragged; committed on release.
     pub drag_width: Option<(Edge, f64)>,
-    pub chats: Chats,
-    /// The last chat-list read failed, and no list is loaded. A thread window offers Try again.
-    pub(crate) chats_list_error: bool,
     /// Toast id and session after the browser blocked a pop-up. The action opens a tab.
     pub(crate) popout_blocked: std::collections::BTreeMap<u64, String>,
     pub shortcuts: shortcuts::State,
@@ -569,39 +649,14 @@ pub struct State {
     pub phone: phone::PhoneUi,
     /// `settings/app` `uiZoomLevel`.
     pub zoom: ui::Zoom,
-    /// The visible project's panes and tabs.
-    pub workspace: Workspace,
-    /// The chats the workspace shows: their transcripts and the transcript's own UI state.
-    pub chat: chat::ChatUi,
-    /// The composers' drafts and what their menus list.
-    pub composer: composer::ComposerUi,
     /// Agent logos, their overlay catalog and async raster cache.
     pub agent_icons: ui::agent_icon::AgentIcons,
     /// The quick chat view and a New chat waiting for its project to show.
     pub new_chat: new_chat::NewChatUi,
-    /// The terminals: their link, sessions and cells.
-    pub terms: terminal::TerminalUi,
-    /// The open text files and their editor tabs.
-    pub editors: ui::editor::Editors,
-    pub viewers: ui::viewers::Viewers,
-    pub(crate) editor_host: editor_host::EditorHost,
-    pub explorer: ui::explorer::Explorer,
-    pub(crate) explorer_host: explorer_host::ExplorerHost,
-    pub(crate) fs_watch: fs_watch::FsWatch,
-    /// The git cache and the Changes panel's own state.
-    pub git: git::GitUi,
-    /// The git history reads and the History tab's own state.
-    pub history: git_history::HistoryUi,
-    /// The GitHub cache and the area's own state.
-    pub github: github::GithubUi,
     /// The shared `settings/app` record.
     pub settings: model::settings::State,
     /// The Settings window: which one is open, its page and its own fields.
     pub settings_ui: settings_view::SettingsUi,
-    /// The project settings window's draft and its own fields.
-    pub project_ui: project_settings::ProjectSettingsUi,
-    /// Keychain calls for project environment secrets.
-    pub(crate) secrets: project_secrets::Gate,
     /// The MCP servers page, its dialogs and the host side of the registry.
     pub mcp_ui: settings_mcp::McpUi,
     /// Resolved MCP server icons (`POST /mcp-servers/icons`).
@@ -618,6 +673,8 @@ pub struct State {
     pub troupe_connect: settings_troupe_connect::TroupeConnectUi,
     /// Settings → Remote access: the Add a device sheet, the Change pulse and the refresh clock.
     pub remote_access: settings_remote_access::RemoteAccessUi,
+    /// "Set up remote access", the guided flow (#2840 spec section 3).
+    pub remote_access_setup: remote_access_setup::SetupUi,
     /// Settings → Troupe MCP: the host's status, its refresh and the copy labels.
     pub troupe_mcp: settings_troupe_mcp::TroupeMcpUi,
     /// The browser-auth paste-back and device-code prompts.
@@ -627,42 +684,20 @@ pub struct State {
     pub host_switcher: host_switcher::HostSwitcherUi,
     pub device_security: client::device::DeviceSecurityState,
     pub device_trust: device_trust::DeviceTrustUi,
-    pub(crate) remote_host: Option<model::remote::SavedHost>,
-    pub(crate) remote_epoch: model::remote::ConnectivityEpoch,
-    pub(crate) sync: sync::Sync,
     /// The Report a Bug dialog.
     pub bug: bug_report::BugReportUi,
     /// Settings → About: the web client's server settings and the log copy.
     pub about: settings_server::AboutUi,
     /// The web client's setup wizard, token screen and first-run onboarding.
     pub first_run: first_run::FirstRun,
-    /// The snapshots page, its dialogs and `model::snapshots`.
-    pub snapshots: snapshots::SnapshotsUi,
     /// SSH in the desktop app: `model::ssh`, its forms, explorers and confirms.
     pub ssh: ssh::SshUi,
-    /// The Automations tab's reads, selection and canvases.
-    pub automations: automations::AutomationsUi,
-    /// The design canvases (FigCraft): per-project sessions, persistence and gateway.
-    pub canvases: ui::canvas::Canvases,
-    pub(crate) canvas_host: canvas_host::CanvasHost,
     /// The server-hosted browser panes: sessions, screencast pixels and agent control state.
     pub browser: browser_host::BrowserUi,
-    /// Pictures for the Markdown editor preview's images.
-    pub(crate) editor_images: Option<std::rc::Rc<editor_images::EditorImages>>,
-    /// The HTML files' preview sessions.
-    pub(crate) html_previews: html_preview_host::HtmlPreviews,
-    /// The New Worktree dialog and the worktree progress ops.
-    pub worktrees: worktrees::WorktreesUi,
-    /// Busy refusals waiting for the user (`ProjectBusyDialog`).
-    pub busy: project_busy::BusyUi,
     /// System notifications: what was seen, the timers and the clicks.
     pub notify: notify::NotifyUi,
     /// Web Push subscription state, notification privacy preference, and launch deep link.
     pub push: push::PushUi,
-    /// The chat's agent-control strips and automation suggestion cards.
-    pub(crate) strips: chat_strips::StripsUi,
-    /// The web client's `#/c/<id>` chat route.
-    pub(crate) chat_route: chat_route::ChatRouteUi,
     /// The Import chats dialog.
     pub import_ui: import_chats::ImportChatsUi,
     /// The desktop What's New check and modal.
@@ -671,6 +706,8 @@ pub struct State {
     pub updater: model::updater::Updater,
     /// The window's waker, kept for `reload`.
     pub(crate) waker: Option<Waker>,
+    /// The other computers this window has shown, parked with their links.
+    pub(crate) fleet: fleet::Fleet,
 }
 
 /// A resizable edge of the shell.
@@ -702,32 +739,66 @@ impl Default for State {
             }
         }
         let mut state = State {
+            session: HostSession {
+                host: None,
+                device_id: launch
+                    .config
+                    .as_ref()
+                    .map(|c| c.device_id.clone())
+                    .unwrap_or_default(),
+                server: launch
+                    .config
+                    .as_ref()
+                    .map(|c| c.base_url.clone())
+                    .unwrap_or_default(),
+                status: Status::Stopped,
+                connection: connection::Book::default(),
+                remote_host: None,
+                remote_epoch: model::remote::ConnectivityEpoch::new(
+                    launch.config.as_ref().map_or(1, |config| config.seed),
+                ),
+                sync: sync::Sync::default(),
+                projects: projects::Model::default(),
+                chats: Chats::default(),
+                chats_list_error: false,
+                workspace: Workspace::new(Box::new(Uuids::new(seed()))),
+                terms: terminal::TerminalUi::default(),
+                chat: chat::ChatUi::default(),
+                composer: composer::ComposerUi::default(),
+                strips: chat_strips::StripsUi::default(),
+                chat_route: chat_route::ChatRouteUi::default(),
+                editors: ui::editor::Editors::default(),
+                viewers: ui::viewers::Viewers::default(),
+                editor_host: editor_host::EditorHost::default(),
+                explorer: ui::explorer::Explorer::default(),
+                explorer_host: explorer_host::ExplorerHost::default(),
+                fs_watch: fs_watch::FsWatch::default(),
+                editor_images: None,
+                html_previews: html_preview_host::HtmlPreviews::default(),
+                canvases: ui::canvas::Canvases::default(),
+                canvas_host: canvas_host::CanvasHost::default(),
+                git: git::GitUi::default(),
+                history: git_history::HistoryUi::default(),
+                github: github::GithubUi::default(),
+                automations: automations::AutomationsUi::default(),
+                worktrees: worktrees::WorktreesUi::default(),
+                busy: project_busy::BusyUi::default(),
+                secrets: project_secrets::Gate::default(),
+                project_ui: project_settings::ProjectSettingsUi::default(),
+                snapshots: snapshots::SnapshotsUi::default(),
+                #[cfg(test)]
+                race_host: None,
+            },
             remote_hosts,
             offline_chats: remote_hosts::load_offline_chats(),
             host_switcher,
             device_security: launch.device_security,
             device_trust: device_trust::DeviceTrustUi::default(),
-            remote_host: None,
-            remote_epoch: model::remote::ConnectivityEpoch::new(
-                launch.config.as_ref().map_or(1, |config| config.seed),
-            ),
-            host: None,
-            device_id: launch
-                .config
-                .as_ref()
-                .map(|c| c.device_id.clone())
-                .unwrap_or_default(),
-            server: launch
-                .config
-                .as_ref()
-                .map(|c| c.base_url.clone())
-                .unwrap_or_default(),
-            status: Status::Stopped,
-            connection: connection::Book::default(),
             link_menu: None,
             strip_menu: None,
             strip_qr: strip_qr::StripQr::default(),
-            projects: projects::Model::default(),
+            remote_popover: remote_access_popover::RemoteAccessPopover::default(),
+            project_switch: project_switch::SwitchUi::default(),
             layout: shell_layout::State::default(),
             overlays: Overlays::default(),
             route: launch.route,
@@ -735,8 +806,6 @@ impl Default for State {
             dark: true,
             preview: None,
             drag_width: None,
-            chats: Chats::default(),
-            chats_list_error: false,
             popout_blocked: std::collections::BTreeMap::new(),
             shortcuts: shortcuts::State::new(keys::platform()),
             toasts: Toasts::default(),
@@ -748,25 +817,10 @@ impl Default for State {
             keys: keys::KeysUi::default(),
             phone: phone::PhoneUi::default(),
             zoom: ui::Zoom::DEFAULT,
-            workspace: Workspace::new(Box::new(Uuids::new(seed()))),
-            chat: chat::ChatUi::default(),
-            composer: composer::ComposerUi::default(),
             agent_icons: ui::agent_icon::AgentIcons::default(),
             new_chat: new_chat::NewChatUi::default(),
-            terms: terminal::TerminalUi::default(),
-            editors: ui::editor::Editors::default(),
-            viewers: ui::viewers::Viewers::default(),
-            editor_host: editor_host::EditorHost::default(),
-            explorer: ui::explorer::Explorer::default(),
-            explorer_host: explorer_host::ExplorerHost::default(),
-            fs_watch: fs_watch::FsWatch::default(),
-            git: git::GitUi::default(),
-            history: git_history::HistoryUi::default(),
-            github: github::GithubUi::default(),
             settings: model::settings::State::default(),
             settings_ui: settings_view::SettingsUi::default(),
-            project_ui: project_settings::ProjectSettingsUi::default(),
-            secrets: project_secrets::Gate::default(),
             mcp_ui: settings_mcp::McpUi::default(),
             mcp_icons: mcp_icons::Icons::default(),
             subagents_ui: settings_subagents::SubagentsUi::default(),
@@ -777,34 +831,25 @@ impl Default for State {
             comu_perms: settings_comu::PermissionsUi::default(),
             troupe_connect: settings_troupe_connect::TroupeConnectUi::default(),
             remote_access: settings_remote_access::RemoteAccessUi::default(),
+            remote_access_setup: remote_access_setup::SetupUi::default(),
             troupe_mcp: settings_troupe_mcp::TroupeMcpUi::default(),
             agent_auth: agent_auth::AgentAuthUi::default(),
-            sync: sync::Sync::default(),
             bug: bug_report::BugReportUi::default(),
             about: settings_server::AboutUi::default(),
             first_run: first_run::FirstRun::default(),
-            snapshots: snapshots::SnapshotsUi::default(),
             ssh: ssh::SshUi::default(),
-            automations: automations::AutomationsUi::default(),
-            canvases: ui::canvas::Canvases::default(),
-            canvas_host: canvas_host::CanvasHost::default(),
             browser: browser_host::BrowserUi::default(),
-            editor_images: None,
-            html_previews: html_preview_host::HtmlPreviews::default(),
-            worktrees: worktrees::WorktreesUi::default(),
-            busy: project_busy::BusyUi::default(),
             notify: notify::NotifyUi::default(),
             push: push::PushUi::default(),
-            strips: chat_strips::StripsUi::default(),
-            chat_route: chat_route::ChatRouteUi::default(),
             import_ui: import_chats::ImportChatsUi::default(),
             whats_new: whats_new::WhatsNewUi::default(),
             updater: model::updater::Updater::default(),
             waker: None,
+            fleet: fleet::Fleet::default(),
         };
         // The Rune client draws the server's browser pane on desktop and on the
         // web, so an agent tab opens here the way the desktop store opens it.
-        state.chat.acp.book.desktop = true;
+        state.session.chat.acp.book.desktop = true;
         state
     }
 }
@@ -812,7 +857,7 @@ impl Default for State {
 impl State {
     /// The project the workspace shows.
     pub fn active_project(&self) -> Option<&projects::Project> {
-        let store = &self.projects.store;
+        let store = &self.session.projects.store;
         store
             .projects
             .iter()
@@ -832,22 +877,22 @@ impl State {
         // A newer pick replaces the switch a deferred open waited on (`projectSwitch.request`
         // keeps only the latest `afterCommit`): its terminal or chat never opens later.
         if self
-            .worktrees
+            .session.worktrees
             .switcher
             .terminal_when_shown
             .as_ref()
             .is_some_and(|(project, _)| project != id)
         {
             log::info!("[rail] deferred terminal dropped: another project was picked");
-            self.worktrees.switcher.terminal_when_shown = None;
+            self.session.worktrees.switcher.terminal_when_shown = None;
         }
         if self
-            .chat
+            .session.chat
             .open_when_shown
             .as_ref()
             .is_some_and(|(project, _)| project != id)
         {
-            self.chat.open_when_shown = None;
+            self.session.chat.open_when_shown = None;
         }
         // Leaving the active project spends a notification's pending terminal click.
         if self.active_project().map(|p| p.id.as_str()) != Some(id) {
@@ -914,8 +959,10 @@ pub fn reload(state: &mut State) {
     setup(state, wake);
 }
 
-/// Drops every connection and all view state without killing host PTYs, then connects to the
-/// target host config (Rune's native equivalent of React's reload-on-switch `switchHost`).
+/// Shows the target host (Rune's native equivalent of React's reload-on-switch `switchHost`).
+/// A host this window showed before is still parked with its links, so it comes back as it
+/// was. Otherwise a fresh state connects with `config`. Either way the host shown until now
+/// is parked, not dropped, and host PTYs are never killed.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn reload_for_host(
     state: &mut State,
@@ -924,62 +971,95 @@ pub(crate) fn reload_for_host(
     is_local_supervised: bool,
     config: Option<Config>,
 ) {
-    log::info!("[app] reload for host {active_host_id}");
-    let desktop = state.host_switcher.is_desktop;
-    *state = State::default();
-    state.host_switcher.is_desktop = desktop;
-    state.host_switcher.active_host_id = active_host_id;
-    state.host_switcher.is_local_supervised = is_local_supervised;
-    state.host_switcher.device_auth = config.as_ref().and_then(|c| c.device.clone());
-    if let Some(config) = &config {
-        state.server = config.base_url.clone();
-        state.device_id = config.device_id.clone();
+    if state.focus_parked(&active_host_id) {
+        log::info!("[app] show parked host {active_host_id}");
+        return;
     }
+    log::info!("[app] connect host {active_host_id}");
+    let mut fresh = State::default();
+    fresh.host_switcher.is_desktop = state.host_switcher.is_desktop;
+    fresh.host_switcher.active_host_id = active_host_id;
+    fresh.host_switcher.is_local_supervised = is_local_supervised;
+    fresh.host_switcher.device_auth = config.as_ref().and_then(|c| c.device.clone());
+    if let Some(config) = &config {
+        fresh.session.server = config.base_url.clone();
+        fresh.session.device_id = config.device_id.clone();
+    }
+    state.focus(fresh);
     setup_with_config(state, wake, config);
 }
 
 fn setup(state: &mut State, wake: Waker) {
     let config = LAUNCH.get().and_then(|l| l.config.clone());
     setup_with_config(state, wake, config);
+    // Every saved computer connects in the background, so the Projects list can show its
+    // projects without switching to it.
+    #[cfg(not(target_arch = "wasm32"))]
+    state.connect_saved_hosts();
 }
 
 fn setup_with_config(state: &mut State, wake: Waker, config: Option<Config>) {
     state.waker = Some(wake.clone());
     let launch_hash = LAUNCH.get().map_or("", |l| l.hash.as_str());
     let cleaned_hash = state.troupe_connect_boot(launch_hash);
+    // First run's `#setup=remote-access` landing opens "Set up remote access" once live.
+    let cleaned_hash = state.remote_access_setup_boot(&cleaned_hash);
     if let Some(launch) = LAUNCH.get() {
         state.chat_route_start(&cleaned_hash);
         state.push_start(&launch.search);
     }
     state.whats_new_start();
     ui::overlay::history::install(wake.clone());
-    state.chat.images = Some(chat_images::ChatImages::new(wake.clone()));
-    state.chat.clips = std::rc::Rc::new(chat_clips::ChatClips::new(wake.clone()));
-    state.agent_icons = ui::agent_icon::AgentIcons::new(wake.clone());
-    state.viewers.images = Some(rune::ImageCache::new(wake.clone()));
-    let editor_images = editor_images::EditorImages::new(wake.clone());
-    let lookup = editor_images.clone();
-    state.editors.images = Some(std::rc::Rc::new(move |file: &str, src: &str| {
-        lookup.get(file, src)
-    }));
-    let svg = editor_images.clone();
-    state.editors.svg = Some(std::rc::Rc::new(move |text: &str| svg.raster_svg(text)));
-    state.editor_images = Some(editor_images);
-    state.viewers.waker = Some(wake.clone());
+    ui::markdown::wake_on_web_diagrams(wake.clone());
     #[cfg(target_arch = "wasm32")]
     composer_attach_web::install_drop(wake.clone());
     if let Some(config) = config {
         // The web client asks `/health` first: a server in setup mode or one that refuses its
         // token shows a first-run screen before the link starts.
         if cfg!(target_arch = "wasm32") {
+            setup_host_caches(state, &wake);
             state.first_run_start(config, wake);
             return;
         }
-        state.remember_launch_config(&config);
-        state.terms.host = Some(term_host::TermHost::connect(config.clone(), wake.clone()));
-        let race = state.route_race_config(&config);
-        state.connect(Host::connect_with_race(config, wake, race));
+        setup_host(state, wake, config, None);
+    } else {
+        setup_host_caches(state, &wake);
     }
+}
+
+/// The per-host half of `setup_with_config`: the image and clip caches that wake the
+/// window, then the terminal and `/ws` links. A parked host is set up with this alone,
+/// since the launch hash, push, What's New and back-press hooks belong to the window.
+///
+/// `host_id` names the saved host the route race is built from. Without it the race finds
+/// the host by `config`'s URL, which is ambiguous when two saved hosts share a relay origin.
+pub(crate) fn setup_host(state: &mut State, wake: Waker, config: Config, host_id: Option<&str>) {
+    setup_host_caches(state, &wake);
+    state.remember_launch_config(&config);
+    state.session.terms.host = Some(term_host::TermHost::connect(config.clone(), wake.clone()));
+    let race = state.route_race_config_for(host_id, &config);
+    #[cfg(test)]
+    {
+        state.session.race_host = race.as_ref().map(|r| r.host_id.clone());
+    }
+    state.connect(Host::connect_with_race(config, wake, race));
+}
+
+fn setup_host_caches(state: &mut State, wake: &Waker) {
+    state.waker = Some(wake.clone());
+    state.session.chat.images = Some(chat_images::ChatImages::new(wake.clone()));
+    state.session.chat.clips = std::rc::Rc::new(chat_clips::ChatClips::new(wake.clone()));
+    state.agent_icons = ui::agent_icon::AgentIcons::new(wake.clone());
+    state.session.viewers.images = Some(rune::ImageCache::new(wake.clone()));
+    let editor_images = editor_images::EditorImages::new(wake.clone());
+    let lookup = editor_images.clone();
+    state.session.editors.images = Some(std::rc::Rc::new(move |file: &str, src: &str| {
+        lookup.get(file, src)
+    }));
+    let svg = editor_images.clone();
+    state.session.editors.svg = Some(std::rc::Rc::new(move |text: &str| svg.raster_svg(text)));
+    state.session.editor_images = Some(editor_images);
+    state.session.viewers.waker = Some(wake.clone());
 }
 
 fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
@@ -992,6 +1072,8 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= state.close_top();
     }
     changed |= state.pump(now);
+    let (parked_changed, next_parked) = state.tick_parked(now);
+    changed |= parked_changed;
     changed |= state.host_switcher_tick();
     changed |= state.worktree_autoname();
     let next_worktrees = state.worktree_reconcile_tick(now);
@@ -1002,6 +1084,8 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= connection_changed;
     let (qr_changed, next_qr) = state.strip_qr_tick();
     changed |= qr_changed;
+    let (shell_changed, next_shell) = state.shell_ticks(now, tx);
+    changed |= shell_changed;
     state.refocus_after_close(tx);
     state.focus_new_terminal(tx);
     changed |= state.blink_flipped();
@@ -1037,7 +1121,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     if !ui::overlay::text_menu::is_open() {
         changed |= state.chat_rename_blur_tick(focused.as_deref());
         changed |= state.explorer_name_blur(focused.as_deref());
-        changed |= state.editors.frontmatter_blur(focused.as_deref());
+        changed |= state.session.editors.frontmatter_blur(focused.as_deref());
     }
     changed |= state.composer_fold_tick(focused.as_deref(), tx);
     changed |= state.selector_flyout_focus_tick(focused.as_deref());
@@ -1068,9 +1152,9 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     // After `pump`, so a ticket that came in this poll starts its wait now.
     let (consent_armed, next_consent) = state.consent_arm_tick(now);
     changed |= consent_armed;
-    state.editors.now = editor_host::epoch_ms();
-    changed |= state.editors.expire_saved_flash();
-    if let Some(wait) = state.editors.saved_flash_wait() {
+    state.session.editors.now = editor_host::epoch_ms();
+    changed |= state.session.editors.expire_saved_flash();
+    if let Some(wait) = state.session.editors.saved_flash_wait() {
         tx.wake_at(now + wait);
     }
     state.sync_drafts(now);
@@ -1128,7 +1212,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= state.pump_browsers(tx);
     state.pump_editor_images();
     state.pump_chat_images();
-    changed |= state.chat.clips.playback_tick();
+    changed |= state.session.chat.clips.playback_tick();
     let next_html_preview = state.pump_html_previews(now);
     let next_terminal_layout = state.terminal_layout_tick();
     let (live_changed, next_live) = state.rail_live_tick(now);
@@ -1193,17 +1277,22 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         next_notify,
         next_lifecycle,
         next_connection,
+        next_parked,
         next_qr,
+        next_shell,
     ];
     for due in waits.into_iter().flatten() {
         tx.wake_at(due);
     }
     // The text field menu holds the keyboard while it is open; the rename it opened over stays.
     if !ui::overlay::text_menu::is_open() {
-        changed |= state.workspace.sync_rename_focus(focused.as_deref());
+        changed |= state.session.workspace.sync_rename_focus(focused.as_deref());
     }
-    state.workspace.reveal_active_tabs(tx);
+    state.session.workspace.reveal_active_tabs(tx);
     state.persist_workspace();
+    if let Some(due) = state.pages_wake() {
+        tx.wake_at(due);
+    }
     // Last: the route the app moved to this poll, after the store effects wrote theirs.
     state.chat_route_sync();
     changed
@@ -1245,6 +1334,10 @@ pub fn spec(launch: Launch) -> AppSpec<State> {
 pub fn app_with(spec: AppSpec<State>) -> rune::App<State> {
     // Chromium's text on Linux: the autohinted outline on whole-pixel pens.
     rune::App::new(spec)
+        // A panic while building a frame or running a handler shows the crash screen, not a
+        // closed window (React's `ErrorBoundary`).
+        .recover_panics_with(crash_screen::view)
+        .on_panic(crash_screen::caught)
         .font_smoothing(FontSmoothing::HintedGpu)
         .on_ime(editor_host::on_ime)
         .on_focus(notify::on_focus)

@@ -18,7 +18,9 @@ use crate::composer::Host;
 
 impl State {
     /// A desktop drop: files on this machine, by `addFiles`' rule, an image the agent can't
-    /// take linked where it lies. A file past [`BACKGROUND_READ`] is read off the UI thread.
+    /// take linked where it lies, but only when the server is on this machine too: a remote
+    /// host gets no path (inline bytes, or a refusal, as on the web). A file past
+    /// [`BACKGROUND_READ`] is read off the UI thread.
     pub(crate) fn attach_dropped(&mut self, host: &Host, paths: &[PathBuf]) {
         let host = self.live_host(host);
         if self.refused_while_restarting(&host) || self.composer_locked(&host) {
@@ -36,7 +38,7 @@ impl State {
                 refusals.push(attach::UNSUPPORTED);
                 continue;
             }
-            let shown = path.to_string_lossy().into_owned();
+            let shown = self.host_is_local().then(|| path.to_string_lossy().into_owned());
             let name = path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -45,7 +47,7 @@ impl State {
                 name,
                 mime: None,
                 size: meta.len() as usize,
-                path: Some(shown),
+                path: shown,
             };
             let plan = attach::plan_file(&incoming, caps);
             // `stage` reads only when the plan needs bytes. A refusal, or a link past the
@@ -97,7 +99,7 @@ impl State {
                 "[composer] reading {} dropped file(s) off the UI thread",
                 later.len()
             );
-            let queue = Arc::clone(&self.composer.attach.reads);
+            let queue = Arc::clone(&self.session.composer.attach.reads);
             std::thread::spawn(move || {
                 let mut ready = Vec::with_capacity(later.len());
                 for (path, incoming, limit) in later {
@@ -124,19 +126,19 @@ impl State {
     /// The composer accepts a file drop (`canDropPaste`): it is on screen and not locked.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) fn composer_drop_enabled(&self, host: &Host) -> bool {
-        if self.host.is_none() {
+        if self.session.host.is_none() {
             return false;
         }
         match host {
-            Host::Launcher(id) => self.composer.launching.is_none() && self.launcher_ready(id),
+            Host::Launcher(id) => self.session.composer.launching.is_none() && self.launcher_ready(id),
             Host::Chat(id) => {
                 if self.restart_pending(id) {
                     return false;
                 }
-                let closed = self.chat.acp.sessions.get(id).is_some_and(|session| {
+                let closed = self.session.chat.acp.sessions.get(id).is_some_and(|session| {
                     session.status == model::acp::types::SessionStatus::Closed
                 });
-                self.chat.loaded.contains(id) && !(closed && !self.resumable_stop(id))
+                self.session.chat.loaded.contains(id) && !(closed && !self.resumable_stop(id))
             }
         }
     }
@@ -144,7 +146,7 @@ impl State {
     /// Records the composers drawn last frame so a web file drag can hit-test them.
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn publish_composer_drop_zones(&self, cx: &rune::Cx<State>) {
-        let shown = self.composer.attach.shown.borrow().clone();
+        let shown = self.session.composer.attach.shown.borrow().clone();
         let mut zones = Vec::new();
         for host in shown {
             if !self.composer_drop_enabled(&host) {
@@ -170,7 +172,7 @@ impl State {
             return false;
         };
         let active: Vec<Host> = self
-            .composer
+            .session.composer
             .drafts
             .iter()
             .filter(|(_, draft)| draft.drop_active)
@@ -195,7 +197,7 @@ impl State {
 
     /// Stages desktop drops whose bytes were read on a background thread.
     pub(super) fn drain_deferred_drops(&mut self) -> bool {
-        let ready = match self.composer.attach.reads.lock() {
+        let ready = match self.session.composer.attach.reads.lock() {
             Ok(mut queue) => std::mem::take(&mut *queue),
             Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
         };

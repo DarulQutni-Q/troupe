@@ -68,10 +68,10 @@ pub(crate) fn connect_bearer_for_relay(
 impl State {
     /// The window's HTTP goes through a Connect relay route of its saved host.
     pub(crate) fn on_connect_relay(&self) -> bool {
-        let Some(saved) = &self.remote_host else {
+        let Some(saved) = &self.session.remote_host else {
             return false;
         };
-        let server = self.server.trim_end_matches('/');
+        let server = self.session.server.trim_end_matches('/');
         saved.routes.iter().any(|r| {
             r.kind == troupe_protocol::ws::RouteKind::Relay
                 && model::remote::route_endpoint_base(r, &saved.id)
@@ -84,13 +84,31 @@ impl State {
         if !self.on_connect_relay() {
             return None;
         }
-        connect_bearer_for_relay(&self.server, self.troupe_connect.model.session.as_ref())
+        connect_bearer_for_relay(&self.session.server, self.troupe_connect.model.session.as_ref())
     }
 
-    /// The session changed (sign-in, sign-out, expiry): the live route's header follows.
+    /// The Connect session the page's relay sockets offer the edge, which picks the relay
+    /// channels it applies to (`client::relay_bearer`).
+    pub(crate) fn relay_socket_bearer(&self) -> Option<client::relay_bearer::RelayBearer> {
+        let session = self.troupe_connect.model.session.as_ref().filter(|s| !s.session_token.is_empty())?;
+        Some(client::relay_bearer::RelayBearer {
+            token: session.session_token.clone(),
+            connect_url: session.connect_url.clone(),
+        })
+    }
+
+    /// Hands the browser's sockets the Connect session. Native sockets carry no bearer.
+    pub(crate) fn publish_relay_bearer(&self) {
+        #[cfg(target_arch = "wasm32")]
+        client::web::set_relay_bearer(self.relay_socket_bearer());
+    }
+
+    /// The session changed (sign-in, sign-out, expiry): the live route's header follows, and
+    /// so does the bearer the page's relay sockets offer.
     pub(crate) fn troupe_connect_sync_relay_auth(&mut self) {
+        self.publish_relay_bearer();
         let auth = self.relay_connect_auth();
-        if let Some(host) = &mut self.host
+        if let Some(host) = &mut self.session.host
             && host.relay_auth().is_some() != auth.is_some()
         {
             log::info!(
@@ -98,7 +116,7 @@ impl State {
                 if auth.is_some() { "attached" } else { "removed" }
             );
         }
-        if let Some(host) = &mut self.host {
+        if let Some(host) = &mut self.session.host {
             host.set_relay_auth(auth);
         }
     }

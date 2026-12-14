@@ -78,7 +78,7 @@ pub(super) fn preview<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static
     for (n, piece) in pieces(&blocks, caret_line, editing).into_iter().enumerate() {
         page = page.child(match piece {
             Piece::Source(lines) => source(editors, lens, t, path, lines, n),
-            Piece::Rendered(i) => rendered(editors, t, lens, path, rope, &blocks[i], i, diagram_at[i], editors.images.as_ref(), host.diagrams.as_ref(), narrow),
+            Piece::Rendered(i) => rendered(editors, t, lens, path, rope, &blocks[i], i, diagram_at[i], host, narrow),
         });
     }
     let end = path.to_owned();
@@ -96,6 +96,7 @@ pub(super) fn preview<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
+        .on_scroll_offset(pane.toc.progress.hook(c.muted_foreground))
         .child(row().w_full().justify_center().child(page))
         .child(tail);
     col().w_full().grow(1.0).min_h(0.0).fill(c.background).child(viewport)
@@ -115,15 +116,15 @@ fn source<S: 'static>(editors: &Editors, lens: Lens<S>, t: &'static Tokens, path
 
 /// A block drawn as the reader sees it; a press puts the caret at its start.
 #[allow(clippy::too_many_arguments)]
-fn rendered<S: 'static>(editors: &Editors, t: &'static Tokens, lens: Lens<S>, path: &str, rope: &troupe_editor::Rope, block: &Block, i: usize, diagram: Option<usize>, images: Option<&super::Images>, diagrams: Option<&crate::markdown::DiagramHooks<S>>, narrow: bool) -> El {
+fn rendered<S: 'static>(editors: &Editors, t: &'static Tokens, lens: Lens<S>, path: &str, rope: &troupe_editor::Rope, block: &Block, i: usize, diagram: Option<usize>, host: &PreviewHost<'_, S>, narrow: bool) -> El {
     let src = md::source(rope, block);
     let start = rope.line_to_char(block.lines.start);
     let frontmatter = block.kind == Kind::Frontmatter;
     let body = if frontmatter {
         super::frontmatter::panel(editors, t, lens, path, &src)
     } else {
-        let mut markdown = crate::markdown::markdown::<S>(t, src, false, &hooks(path, images));
-        if let (Some(diagrams), Some(ordinal)) = (diagrams, diagram) {
+        let mut markdown = crate::markdown::markdown::<S>(t, src, false, &hooks(path, editors.images.as_ref(), host.on_link.as_ref()));
+        if let (Some(diagrams), Some(ordinal)) = (host.diagrams.as_ref(), diagram) {
             let key = format!("editor-diagram-{path}-{ordinal}");
             markdown = crate::markdown::diagram_controls(t, markdown, &key, diagrams);
         }
@@ -166,11 +167,17 @@ fn document_style(t: &'static Tokens, narrow: bool) -> MarkdownStyle {
         .strong_weight(700.0)
 }
 
-/// The preview's Markdown hooks: images resolve against `path` through the app's store. A
-/// Mermaid fence gets the document view's pan and zoom from [`crate::markdown::diagram_controls`],
-/// so `Hooks::diagrams` stays unset (that is chat's stage).
-fn hooks<S>(path: &str, images: Option<&super::Images>) -> crate::markdown::Hooks<S> {
+/// The preview's Markdown hooks: images resolve against `path` through the app's store, and a
+/// link press goes to the app's `on_link` (`createExternalLinkClickExtension`: the click is
+/// claimed so the link never opens itself). A Mermaid fence gets the document view's pan and
+/// zoom from [`crate::markdown::diagram_controls`], so `Hooks::diagrams` stays unset (that is
+/// chat's stage).
+pub(super) fn hooks<S>(path: &str, images: Option<&super::Images>, on_link: Option<&crate::markdown::OnLink<S>>) -> crate::markdown::Hooks<S> {
     let mut hooks = crate::markdown::Hooks::default();
+    if let Some(on_link) = on_link {
+        hooks.on_link = on_link.clone();
+        hooks.href_as_written = true;
+    }
     if let Some(images) = images.cloned() {
         let file = path.to_owned();
         hooks.images = std::rc::Rc::new(move |src: &str| images(&file, src));
@@ -192,12 +199,7 @@ pub(super) struct Shell {
 /// Preview / Source switch, the outline toggle, and the phone shell's Save button.
 pub(super) fn toolbar<S: 'static>(t: &'static Tokens, lens: Lens<S>, path: &str, preview: bool, shell: Shell, toc_open: bool, stats: Option<String>) -> El {
     let picked = path.to_owned();
-    let switch = crate::Segmented::new("View mode", &["Preview", "Source"], usize::from(!preview)).build(
-        t,
-        &format!("editor-view-mode-{path}"),
-        false,
-        move |s: &mut S, i| lens(s).set_preview(&picked, i == 0),
-    );
+    let switch = icon_switch(t, path, &[PREVIEW, SOURCE], usize::from(!preview), move |s: &mut S, i| lens(s).set_preview(&picked, i == 0));
     bar(t, lens, path, switch, shell, Some(toc_open), stats)
 }
 
@@ -205,11 +207,15 @@ pub(super) fn toolbar<S: 'static>(t: &'static Tokens, lens: Lens<S>, path: &str,
 /// a split file shows its preview (`EditorToolbar`'s mobile shell).
 pub(super) fn html_toolbar<S: 'static>(t: &'static Tokens, lens: Lens<S>, path: &str, mode: HtmlMode, shell: Shell) -> El {
     let modes: Vec<HtmlMode> = HtmlMode::ALL.into_iter().filter(|m| !shell.phone || *m != HtmlMode::Split).collect();
-    let labels: Vec<&str> = modes.iter().map(|m| m.label()).collect();
+    let segments: Vec<Segment> = modes.iter().map(|m| match m {
+        HtmlMode::Preview => PREVIEW,
+        HtmlMode::Split => SPLIT,
+        HtmlMode::Source => SOURCE,
+    }).collect();
     let shown = mode.on_phone(shell.phone);
     let active = modes.iter().position(|m| *m == shown).unwrap_or(0);
     let picked = path.to_owned();
-    let switch = crate::Segmented::new("View mode", &labels, active).build(t, &format!("editor-view-mode-{path}"), false, move |s: &mut S, i| {
+    let switch = icon_switch(t, path, &segments, active, move |s: &mut S, i| {
         if let Some(mode) = modes.get(i) {
             lens(s).set_html_mode(&picked, *mode);
         }
@@ -220,7 +226,7 @@ pub(super) fn html_toolbar<S: 'static>(t: &'static Tokens, lens: Lens<S>, path: 
 /// The toolbar of a source file: Source is its only view mode, so the switch
 /// is inert; the phone shell's Save button is the same (`EditorToolbar`).
 pub(super) fn source_toolbar<S: 'static>(t: &'static Tokens, lens: Lens<S>, path: &str, shell: Shell) -> El {
-    let switch = crate::Segmented::new("View mode", &["Source"], 0).build(t, &format!("editor-view-mode-{path}"), false, |_: &mut S, _| {});
+    let switch = icon_switch(t, path, &[SOURCE], 0, |_: &mut S, _| {});
     bar(t, lens, path, switch, shell, None, None)
 }
 
@@ -518,23 +524,34 @@ fn checkerboard(t: &'static Tokens, width: f32, height: f32) -> El {
 /// Preview / Source for an SVG, without the Markdown outline (`VIEW_MODES` `preview`, `code`).
 pub(super) fn svg_toolbar<S: 'static>(t: &'static Tokens, lens: Lens<S>, path: &str, preview: bool, shell: Shell) -> El {
     let picked = path.to_owned();
-    let switch = icon_switch(t, path, preview, move |s: &mut S, i| lens(s).set_preview(&picked, i == 0));
+    let switch = icon_switch(t, path, &[PREVIEW, SOURCE], usize::from(!preview), move |s: &mut S, i| lens(s).set_preview(&picked, i == 0));
     bar(t, lens, path, switch, shell, None, None)
 }
 
-/// Preview and Source with the Eye and Code2 icons, plus the words (`EditorToolbar`).
-fn icon_switch<S: 'static>(t: &'static Tokens, path: &str, preview: bool, on_pick: impl Fn(&mut S, usize) + Clone + 'static) -> El {
+/// One view mode of `EditorToolbar`'s `VIEW_MODE_SEGMENTS`: its word, its tooltip and its icon.
+#[derive(Clone, Copy)]
+struct Segment {
+    label: &'static str,
+    title: &'static str,
+    icon: &'static rune::Icon,
+}
+
+const PREVIEW: Segment = Segment { label: "Preview", title: "Switch to preview mode", icon: &theme::icons::EYE };
+const SPLIT: Segment = Segment { label: "Split", title: "Show source and preview side by side", icon: &theme::icons::COLUMNS2 };
+const SOURCE: Segment = Segment { label: "Source", title: "Switch to source mode", icon: &theme::icons::CODE2 };
+
+/// The view-mode track: each mode's icon, word and tooltip (`EditorToolbar`).
+fn icon_switch<S: 'static>(t: &'static Tokens, path: &str, items: &[Segment], active: usize, on_pick: impl Fn(&mut S, usize) + Clone + 'static) -> El {
     let c = &t.colors;
-    let items: [(&str, &rune::Icon); 2] = [("Preview", &theme::icons::EYE), ("Source", &theme::icons::CODE2)];
-    let active = usize::from(!preview);
     let mut track = row().role("tablist").label("View mode").gap(2.0).padding(3.0).radius(8.0).fill(c.card).border(1.0, c.border);
-    for (i, (name, glyph)) in items.iter().enumerate() {
+    for (i, Segment { label: name, title, icon: glyph }) in items.iter().enumerate() {
         let on = i == active;
         let ink = if on { c.foreground } else { c.muted_foreground };
         let mut seg = row()
             .key(crate::Segmented::segment_key(&format!("editor-view-mode-{path}"), i))
             .role("tab")
             .label((*name).to_owned())
+            .help(*title)
             .checked(on)
             .h(28.0)
             .px(8.0)

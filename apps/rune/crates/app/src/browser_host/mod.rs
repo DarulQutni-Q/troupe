@@ -9,8 +9,10 @@ mod controls;
 mod debug_console;
 mod offline;
 mod replies;
+mod restore;
 mod start_page;
 mod state;
+mod tab_mark;
 mod view;
 
 use client::ws::Command;
@@ -47,7 +49,7 @@ impl State {
             return;
         };
         self.leave_quick_view("new-browser-tab");
-        let tab_id = format!("browser-{}", self.workspace.ids().next_id());
+        let tab_id = format!("browser-{}", self.session.workspace.ids().next_id());
         let initial_url = url
             .as_deref()
             .and_then(normalize_browser_input_url)
@@ -61,7 +63,7 @@ impl State {
             .panes
             .insert(tab_id.clone(), PaneRuntime::new(project_id, &initial_url));
         self.browser.focused = Some(tab_id.clone());
-        self.workspace
+        self.session.workspace
             .step(WorkspaceEvent::AddBrowserTab(tab_id.clone(), pane));
         log::info!("[browser] opened pane tab");
         if !initial_url.is_empty() {
@@ -114,6 +116,7 @@ impl State {
             now_u64(),
         );
         self.browser.reported_visible.remove(id);
+        self.browser.restored.remove(id);
         if self.browser.focused.as_deref() == Some(id) {
             self.browser.focused = None;
         }
@@ -206,17 +209,19 @@ impl State {
             .active_project()
             .map(|p| p.id.clone())
             .unwrap_or_default();
+        // A restored tab starts at the page it was saved at, which opens once it is shown.
+        let page = self.browser.restored.get(tab_id).cloned().unwrap_or_default();
         if !self.browser.session.tabs.contains_key(tab_id) {
             step_session(
                 &mut self.browser.session,
-                SessionEvent::CreateTab(tab_id.to_owned(), String::new()),
+                SessionEvent::CreateTab(tab_id.to_owned(), page.clone()),
                 now_u64(),
             );
         }
         self.browser
             .panes
             .entry(tab_id.to_owned())
-            .or_insert_with(|| PaneRuntime::new(project_id, ""));
+            .or_insert_with(|| PaneRuntime::new(project_id, &page));
     }
 
     /// Navigates `tab_id` to `raw_url` (normalizing shorthand inputs like `:3000`).
@@ -626,7 +631,7 @@ impl State {
             .or_else(|| self.active_project().map(|project| project.id.clone()))
             .unwrap_or_default();
         if known == Some(true) {
-            self.workspace.step(WorkspaceEvent::OpenAgentBrowserTab(
+            self.session.workspace.step(WorkspaceEvent::OpenAgentBrowserTab(
                 tab_id.to_owned(),
                 (!project_id.is_empty()).then_some(project_id),
             ));
@@ -671,7 +676,7 @@ impl State {
                 host_tab_id: tab_id.to_owned(),
             }),
         );
-        self.workspace.step(WorkspaceEvent::OpenAgentBrowserTab(
+        self.session.workspace.step(WorkspaceEvent::OpenAgentBrowserTab(
             tab_id.to_owned(),
             (!project_id.is_empty()).then_some(project_id),
         ));
@@ -688,7 +693,7 @@ impl State {
             SessionEvent::RemoveTab(tab_id.to_owned()),
             now_u64(),
         );
-        self.workspace.step(WorkspaceEvent::RemoveTab(format!("browser-{tab_id}")));
+        self.session.workspace.step(WorkspaceEvent::RemoveTab(format!("browser-{tab_id}")));
     }
 
     /// Re-attaches every open browser pane after `/ws` reconnects.
@@ -795,5 +800,7 @@ mod annotate_keys_tests;
 mod controls_tests;
 #[cfg(test)]
 mod offline_tests;
+#[cfg(test)]
+mod tab_mark_tests;
 #[cfg(test)]
 mod tests;

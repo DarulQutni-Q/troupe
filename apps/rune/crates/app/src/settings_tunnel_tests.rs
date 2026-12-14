@@ -79,6 +79,7 @@ fn host_admin() -> State {
     s.first_run.config = Some(client::Config {
         base_url: "http://127.0.0.1:1".into(), token: None,
         device_id: "d".into(), client_instance_id: "i".into(), seed: 0,
+        expected_host_id: None,
         host_local: Some(client::HostLocalCredential::new(|| Some("host-proof".into()))),
         device: None,
     });
@@ -361,7 +362,7 @@ fn desktop_off_stops_a_running_address_over_the_host_local_socket() {
     let before = s.about.sent.len();
     s.save_tunnel();
     assert_eq!(s.about.sent.len(), before, "Off is not a /server/tunnel save");
-    let stop = s.sync.sent.iter().any(|c| {
+    let stop = s.session.sync.sent.iter().any(|c| {
         matches!(c, client::ws::Command::Call { kind: troupe_protocol::ws::WsRequestType::ListenersSetTunnel, payload, .. } if *payload == json!({"enabled": false}))
     });
     assert!(stop, "listeners_set_tunnel {{enabled: false}} sent");

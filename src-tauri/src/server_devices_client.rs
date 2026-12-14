@@ -7,7 +7,7 @@ use troupe_protocol::ws::DevicePublic;
 use crate::web::auth::WebAuthToken;
 use crate::web::auth::registry::Access;
 use super::discovery::control_ports;
-use super::{CommandOutcome, DevicesCommand};
+use super::{ApprovalSetting, CommandOutcome, DevicesCommand};
 const CHALLENGE_TIMEOUT: Duration = Duration::from_millis(1200);
 // Exceeds the server's 2 s revoke teardown acknowledgement window so live
 // revocations do not time out mid-teardown.
@@ -35,7 +35,8 @@ enum ControlAttempt {
 
 fn uncertain_outcome_message(command: &DevicesCommand) -> &'static str {
     match command {
-        DevicesCommand::List { .. } => UNCERTAIN_LIST_MESSAGE,
+        DevicesCommand::List { .. }
+        | DevicesCommand::Approval { setting: ApprovalSetting::Status } => UNCERTAIN_LIST_MESSAGE,
         _ => UNCERTAIN_MUTATION_MESSAGE,
     }
 }
@@ -128,6 +129,13 @@ async fn control_call(
     ControlAttempt::Reply(reply)
 }
 
+fn access_wire(access: &Access) -> &'static str {
+    match access {
+        Access::ViewOnly => "view-only",
+        Access::FullControl => "full-control",
+    }
+}
+
 fn control_error(reply: ControlReply) -> String {
     reply
         .error
@@ -166,11 +174,26 @@ pub(super) async fn running_command(
                 "/server/devices/approve",
                 Some(serde_json::json!({
                     "deviceId": device_id,
-                    "access": access.as_ref().map(|access| match access {
-                        Access::ViewOnly => "view-only",
-                        Access::FullControl => "full-control",
-                    }),
+                    "access": access.as_ref().map(access_wire),
                 })),
+            ),
+            DevicesCommand::ApproveCode { code, access } => (
+                reqwest::Method::POST,
+                "/server/devices/approve-code",
+                Some(serde_json::json!({
+                    "approvalCode": code,
+                    "access": access.as_ref().map(access_wire),
+                })),
+            ),
+            DevicesCommand::Approval { setting: ApprovalSetting::Status } => (
+                reqwest::Method::GET,
+                "/server/devices/approval",
+                None,
+            ),
+            DevicesCommand::Approval { setting: ApprovalSetting::Set(require) } => (
+                reqwest::Method::POST,
+                "/server/devices/approval",
+                Some(serde_json::json!({ "requireApproval": require })),
             ),
             DevicesCommand::Reject { device_id } => (
                 reqwest::Method::POST,
@@ -199,9 +222,16 @@ pub(super) async fn running_command(
                     DevicesCommand::List { .. } => serde_json::from_value::<Vec<DevicePublic>>(data)
                         .map(|devices| Some(CommandOutcome::Devices(devices)))
                         .map_err(|_| "the running server returned malformed devices".to_string()),
-                    DevicesCommand::Approve { .. } => serde_json::from_value::<DevicePublic>(data)
-                        .map(|device| Some(CommandOutcome::Approved(device)))
-                        .map_err(|_| UNCERTAIN_MUTATION_MESSAGE.to_string()),
+                    DevicesCommand::Approve { .. } | DevicesCommand::ApproveCode { .. } => {
+                        serde_json::from_value::<DevicePublic>(data)
+                            .map(|device| Some(CommandOutcome::Approved(device)))
+                            .map_err(|_| UNCERTAIN_MUTATION_MESSAGE.to_string())
+                    }
+                    DevicesCommand::Approval { .. } => data
+                        .get("requireApproval")
+                        .and_then(Value::as_bool)
+                        .map(|require| Some(CommandOutcome::Approval(require)))
+                        .ok_or_else(|| uncertain_outcome_message(command).to_string()),
                     DevicesCommand::Reject { device_id } => {
                         Ok(Some(CommandOutcome::Rejected(device_id.clone())))
                     }

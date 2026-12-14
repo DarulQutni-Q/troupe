@@ -127,7 +127,7 @@ fn an_empty_server_log_says_it_could_not_copy() {
 
 fn pairing_creates(rt: &Runtime<State>) -> Vec<serde_json::Value> {
     rt.state
-        .sync
+        .session.sync
         .sent
         .iter()
         .filter_map(|cmd| match cmd {
@@ -171,6 +171,7 @@ fn token_web_about_with_policy(writes: Writes, policy: Option<&str>) -> Runtime<
         device_id: "device".into(),
         client_instance_id: "client".into(),
         seed: 0,
+        expected_host_id: None,
         host_local: None,
         device: None,
     });

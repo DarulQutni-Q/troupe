@@ -222,6 +222,25 @@ fn toasts_show_four_and_leave_after_their_time() {
 }
 
 #[test]
+fn a_loading_toast_is_updated_in_place_and_keeps_its_place_and_clock() {
+    let mut toasts = Toasts::default();
+    let first = toasts.push(0.0, ToastKind::Loading, "Downloading update 0.7.1...", Some("0% complete"));
+    toasts.stick(first);
+    let other = toasts.push(0.0, ToastKind::Success, "Saved", None);
+    toasts.update(first, "Downloading update 0.7.1...", Some("42% complete"));
+    let shown = toasts.visible();
+    assert_eq!(shown.iter().map(|t| t.id).collect::<Vec<_>>(), [first, other], "it keeps its place");
+    assert_eq!(shown[0].description.as_deref(), Some("42% complete"));
+    assert_eq!(shown[0].kind, ToastKind::Loading);
+    assert!(shown[0].sticky && shown[0].until.is_none(), "it has no timer");
+    // An unknown id changes nothing.
+    toasts.update(99, "x", None);
+    assert_eq!(toasts.visible().len(), 2);
+    assert!(toasts.expire(toast::DURATION + 0.1), "the other toast leaves on its clock");
+    assert!(toasts.contains(first), "a loading toast stays until it is dismissed");
+}
+
+#[test]
 fn a_sheet_drag_closes_past_the_threshold_or_on_a_flick_and_settles_otherwise() {
     use rune::Phase::{Down, Move, Up};
     let h = 600.0;
@@ -462,4 +481,47 @@ fn a_fixed_width_menu_cuts_a_long_label_inside_its_edge() {
     assert!(label.text_cut, "the long label is cut with an ellipsis");
     assert!(label.rect[0] + label.rect[2] <= shortcut[0], "the label ends before its shortcut: {:?} {shortcut:?}", label.rect);
     assert!(shortcut[0] + shortcut[2] <= menu[0] + menu[2], "the shortcut ends inside the menu: {shortcut:?} in {menu:?}");
+}
+
+#[derive(Default)]
+struct Sub {
+    tools: bool,
+}
+
+fn sub_view(s: &Sub, _cx: &mut Cx<Sub>) -> El {
+    let t = theme::tokens("termul", true);
+    let mut layer = Vec::new();
+    let tools = Menu::new("tools")
+        .item(MenuItem::new("Computer Use").description("Operate desktop apps in the background"))
+        .open(s.tools);
+    let menu = Menu::new("add")
+        .item(MenuItem::new("Mention"))
+        .item(MenuItem::new("Troupe tools").submenu(tools).on_select(|s: &mut Sub| s.tools = true))
+        .open(true)
+        .build(t, &mut layer, el().key("opener").w(10.0).h(10.0));
+    root(col().padding(20.0).child(menu), layer)
+}
+
+#[test]
+fn right_opens_the_focused_rows_submenu_and_does_nothing_on_a_plain_row() {
+    let mut rt = Runtime::new(Sub::default(), sub_view, (800.0, 600.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let right = |rt: &mut Runtime<Sub>| {
+        rt.key(KeyEvent { key: Key::Right, mods: Mods::default() });
+        rt.frame(0.016);
+    };
+    rt.update_if(|_, tx| {
+        tx.focus("add-item0", true);
+        true
+    });
+    rt.frame(0.016);
+    assert_eq!(rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key).as_deref(), Some("add-item0"));
+    right(&mut rt);
+    assert!(!rt.state.tools, "Right on Mention opens nothing");
+    rt.key(KeyEvent { key: Key::End, mods: Mods::default() });
+    rt.frame(0.016);
+    right(&mut rt);
+    assert!(rt.state.tools, "Right on Troupe tools opens its submenu, as Radix's SubTrigger does");
+    let line = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("tools-item0")).expect("the submenu row");
+    assert_eq!(line.label.as_deref(), Some("Computer Use"));
 }

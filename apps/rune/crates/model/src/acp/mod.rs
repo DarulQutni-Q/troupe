@@ -59,6 +59,9 @@ pub mod js;
 #[cfg(test)]
 mod js_tests;
 mod launch;
+#[cfg(test)]
+mod launch_failed_tests;
+pub mod launch_failed;
 mod launcher_options;
 pub mod limit_follow;
 pub mod mcp;
@@ -67,6 +70,9 @@ mod mcp_oauth;
 #[cfg(test)]
 mod mcp_tests;
 mod older;
+pub mod older_chat;
+#[cfg(test)]
+mod older_chat_tests;
 mod older_band;
 #[cfg(test)]
 mod older_tests;
@@ -93,6 +99,9 @@ mod restore;
 #[cfg(test)]
 mod restore_tests;
 mod reuse_key;
+pub mod revised;
+#[cfg(test)]
+mod revised_tests;
 pub mod roster;
 pub mod session;
 #[cfg(test)]
@@ -117,6 +126,14 @@ mod transcript;
 pub mod turn;
 pub mod types;
 mod warm;
+#[cfg(test)]
+mod wire_display_tests;
+mod wire_display;
+#[cfg(test)]
+mod wire_echo_tests;
+#[cfg(test)]
+mod wire_labels_tests;
+mod wire_labels;
 pub mod window;
 #[cfg(test)]
 mod window_tests;
@@ -134,7 +151,7 @@ pub use effect::Effect;
 pub use ensure::{EnsureId, Holder};
 pub use event::Event;
 pub use oneshot::BugReportInput;
-pub use chain::{fold_rows, index_entry_from_summary};
+pub use chain::{ChainNode, fold_nodes, fold_rows, index_entry_from_summary};
 pub use handoff::{build_conversation_context, cap_context_fragment};
 pub use switch::agent_wide_values;
 pub use warm::{PrepareOptions, PrepareRequest, PrepareStatus};
@@ -161,14 +178,16 @@ use types::{ChatMessage, LogPoint, Object, PlanEntry, Session, Usage};
 #[serde(rename_all = "camelCase")]
 pub struct State {
     pub sessions: BTreeMap<String, Session>,
-    pub messages: BTreeMap<String, Vec<ChatMessage>>,
-    pub tool_calls: BTreeMap<String, Vec<Object>>,
+    /// Every mutable borrow moves its revision ([`revised::Revised`]): the transcript view keeps
+    /// its rows until one of these three moves.
+    pub messages: revised::Revised<BTreeMap<String, Vec<ChatMessage>>>,
+    pub tool_calls: revised::Revised<BTreeMap<String, Vec<Object>>>,
     pub plans: BTreeMap<String, Vec<PlanEntry>>,
     pub commands: BTreeMap<String, Vec<Value>>,
     pub commands_seq: BTreeMap<String, LogPoint>,
     pub session_usage: BTreeMap<String, Usage>,
     /// The persisted chat index; the model reads which sessions it holds.
-    pub session_index: Vec<Object>,
+    pub session_index: revised::Revised<Vec<Object>>,
     /// Waiting on the user, keyed by request id.
     pub pending_permissions: BTreeMap<String, PendingPermission>,
     /// Waiting on the user, keyed by question id.
@@ -201,7 +220,7 @@ pub struct State {
     /// Warm-slot key to the prepared session it holds.
     pub prepared_sessions: BTreeMap<String, String>,
     /// Per session, the durable in-chat agent switch markers.
-    pub agent_switches: BTreeMap<String, Vec<Value>>,
+    pub agent_switches: revised::Revised<BTreeMap<String, Vec<Value>>>,
     /// Registered agent processes: capabilities, auth methods, host auth.
     pub agents: BTreeMap<String, Value>,
     /// Per agent, the sign-in the user is asked for (a browser page or an
@@ -808,6 +827,13 @@ pub fn step(state: &mut State, event: Event, env: &mut Env<'_>) -> Vec<Effect> {
         Event::CreateLaunchPlaceholder(launch) => state.create_launch_placeholder(launch, env),
         Event::DiscardLaunchPlaceholder(session_id) => {
             state.discard_launch_placeholder(&session_id);
+        }
+        Event::FailChatLaunch(failed) => state.fail_chat_launch(failed, env, &mut fx),
+        Event::RetryFailedLaunch(session_id) => {
+            state.begin_launch_retry(&session_id);
+        }
+        Event::RestampFailedLaunch(session_id, message) => {
+            state.restamp_failed_launch(&session_id, &message);
         }
         Event::SeedLaunchUserMessage(session_id, blocks) => {
             state.seed_launch_user_message(&session_id, blocks, env);

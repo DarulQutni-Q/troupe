@@ -31,7 +31,7 @@ fn changes_label(count: usize, phone: bool) -> String {
 
 fn flow_lens(s: &mut State) -> &mut FlowState {
     &mut s
-        .automations
+        .session.automations
         .editor
         .as_mut()
         .expect("the editor is open")
@@ -154,11 +154,16 @@ pub fn editor(
         );
     }
 
+    // While an edge is drawn, a step that cannot take it dims (`canTake` in `AutomationFlow`).
+    let connecting = ed.flow.connecting().map(|(from, port)| (from.to_owned(), port.to_owned()));
+    let dimmed = |to: &str| {
+        connecting.as_ref().is_some_and(|(from, port)| crate::automation_editor::connect_banner::cannot_take(&draft.doc.graph, from, port, to))
+    };
     let marks = Marks {
         issues: &draft.issues,
         run: None,
         selection: ed.flow.selection.as_ref(),
-        dimmed: &|_| false,
+        dimmed: &dimmed,
         now_ms: crate::editor_host::epoch_ms(),
         offset_min: crate::automations_view::offset_min(),
         editing: true,
@@ -184,6 +189,15 @@ pub fn editor(
     let mut stage = el().w_full().grow(1.0).min_h(0.0).child(canvas).child(
         crate::automation_editor::toolbar::editor_toolbar(t, ed, phone),
     );
+    if let Some((from, port)) = &connecting {
+        let label = if from == TRIGGER {
+            "Trigger".to_owned()
+        } else {
+            draft.doc.graph.node(from).map_or_else(|| from.clone(), |n| n.label.clone())
+        };
+        // Rune draws an edge by dragging a port only: there is no tap-started connection.
+        stage = stage.child(crate::automation_editor::connect_banner::banner(t, &label, port, false, phone));
+    }
     if let Some(menu) = crate::automation_editor::add_menu(s, t, ed) {
         stage = stage.child(menu);
     }
@@ -318,7 +332,7 @@ fn conflict_banner(
                 .build(t)
                 .key("automation-conflict-dismiss")
                 .on_press(|s: &mut State| {
-                    if let Some(editor) = s.automations.editor.as_mut() {
+                    if let Some(editor) = s.session.automations.editor.as_mut() {
                         editor.draft = model::automations::draft::reduce(
                             &editor.draft,
                             model::automations::draft::Action::DismissConflict,
@@ -353,7 +367,7 @@ fn dock(t: &Tokens, ed: &EditorUi, phone: bool) -> El {
                     .build(t)
                     .key("automation-issues-toggle")
                     .on_press(|s: &mut State| {
-                        if let Some(editor) = s.automations.editor.as_mut() {
+                        if let Some(editor) = s.session.automations.editor.as_mut() {
                             editor.dock_open = !editor.dock_open;
                         }
                     }),
@@ -418,7 +432,7 @@ fn dock(t: &Tokens, ed: &EditorUi, phone: bool) -> El {
                         .size(ButtonSize::Xs)
                         .build(t)
                         .on_press(move |s: &mut State| {
-                            if let Some(editor) = s.automations.editor.as_mut() {
+                            if let Some(editor) = s.session.automations.editor.as_mut() {
                                 editor.flow.selection = Some(Selection::Card(target.clone()));
                             }
                             s.automation_inspect(Some(target.clone()));
@@ -436,7 +450,7 @@ pub fn dialogs(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
         return;
     }
     let count = s
-        .automations
+        .session.automations
         .editor
         .as_ref()
         .map_or(0, |e| e.draft.pending.len());

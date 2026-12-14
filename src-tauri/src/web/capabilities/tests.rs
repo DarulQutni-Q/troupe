@@ -486,7 +486,9 @@ fn forwarded_peer_write_and_enrollment_matrix() {
         let peer = effective_peer(local, &headers);
         let flags = flags(opt_in, denied);
         assert_eq!(write_decision_with_policy(peer, flags, RemotePolicy::Unrestricted, false).is_allowed(), allowed);
-        assert_eq!(token_access(peer, flags, RemotePolicy::Unrestricted), access);
+        assert_eq!(token_access(peer, flags, RemotePolicy::Unrestricted, header.is_some()), access);
+        // The raw transport peer of a proxied upgrade gets the same ceiling.
+        assert_eq!(token_access(local, flags, RemotePolicy::Unrestricted, header.is_some()), access);
     }
 }
 

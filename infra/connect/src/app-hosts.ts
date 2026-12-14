@@ -24,6 +24,8 @@ import {
   type AdvertisedRouteKind,
   type AdvertisedRouteRecord,
   DPOP_SKEW_MS,
+  HOST_LINK_CODE_BYTES,
+  HOST_LINK_CODE_TTL_MS,
   HOST_REQUEST_TTL_MS,
   type HostRecord,
   type HostRepoEntry,
@@ -111,7 +113,7 @@ export function parseValidatedRepos(
   return { ok: true, value: normalized }
 }
 
-function mapHostConflictError(request: Request, err: unknown): Response | null {
+export function mapHostConflictError(request: Request, err: unknown): Response | null {
   if (err instanceof HostOwnershipConflictError || err instanceof HostKeyConflictError) {
     return jsonResponse(request, 409, { error: err.message, code: err.code })
   }
@@ -591,8 +593,11 @@ export async function handleCreateHostRequest(
     displayName?: unknown
     publicSpki?: unknown
   }
+  // Omitting targetGithubLogin asks for an untargeted one-click link (15 min);
+  // naming one keeps the original 7-day, single-account request.
+  const rawTarget = body.targetGithubLogin
   if (
-    typeof body.targetGithubLogin !== 'string' ||
+    (rawTarget !== undefined && rawTarget !== null && typeof rawTarget !== 'string') ||
     typeof body.hostId !== 'string' ||
     typeof body.displayName !== 'string' ||
     typeof body.publicSpki !== 'string' ||
@@ -602,34 +607,47 @@ export async function handleCreateHostRequest(
   ) {
     return jsonResponse(request, 400, { error: 'Invalid host request', code: 'INVALID_REQUEST' })
   }
-  const targetGithubLogin = body.targetGithubLogin.replace(/^@/, '').trim()
-  if (!targetGithubLogin) {
+  const targetGithubLogin =
+    typeof rawTarget === 'string' ? rawTarget.replace(/^@/, '').trim() : null
+  if (targetGithubLogin === '') {
     return jsonResponse(request, 400, { error: 'Invalid host request', code: 'INVALID_REQUEST' })
   }
   const hostId = body.hostId
   const displayName = body.displayName
   const publicSpki = body.publicSpki
+  const linkCode = randomToken(HOST_LINK_CODE_BYTES)
+  const linkCodeHash = await sha256B64Url(linkCode)
 
   return rt.hostLocks.run(hostId, async () => {
     const reqRecord = rt.store.createHostLinkRequest({
       requestId: `hlr_${randomToken(16)}`,
       code: randomSixDigitCode(),
       targetGithubLogin,
+      linkCodeHash,
       hostId,
       displayName,
       publicSpki,
       status: 'pending',
       approvedGithubUserId: null,
       hostLinkToken: null,
-      expiresAtMs: nowMs + HOST_REQUEST_TTL_MS,
+      expiresAtMs:
+        nowMs + (targetGithubLogin === null ? HOST_LINK_CODE_TTL_MS : HOST_REQUEST_TTL_MS),
       createdAtMs: nowMs
     })
     return jsonResponse(request, 200, {
       requestId: reqRecord.requestId,
       code: reqRecord.code,
-      expiresAtMs: reqRecord.expiresAtMs
+      expiresAtMs: reqRecord.expiresAtMs,
+      linkCode,
+      linkUrl: hostLinkUrl(rt.config.appPublicUrl, linkCode)
     })
   })
+}
+
+export function hostLinkUrl(appPublicUrl: string, linkCode: string): string {
+  const url = new URL(`${appPublicUrl.replace(/\/+$/, '')}/link`)
+  url.searchParams.set('code', linkCode)
+  return url.toString()
 }
 
 export async function handleApproveHostRequest(
