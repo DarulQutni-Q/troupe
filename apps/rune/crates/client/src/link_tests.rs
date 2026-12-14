@@ -1,8 +1,6 @@
 use rune_core::machine::Attempt;
 
-use crate::link::{
-    HANDSHAKE_S, Link, LinkEffect, LinkEvent, LinkMachine, Liveness, Probe, Status,
-};
+use crate::link::{HANDSHAKE_S, Link, LinkEffect, LinkEvent, LinkMachine, Liveness, Probe, Status};
 
 fn reconnecting(fx: &[LinkEffect]) -> bool {
     fx.iter()
@@ -114,7 +112,13 @@ fn a_quiet_close_only_socket_stays_up() {
 }
 
 fn probe_quiet(link: &LinkMachine) -> bool {
-    matches!(link.state, Link::Live { probe: Probe::Quiet, .. })
+    matches!(
+        link.state,
+        Link::Live {
+            probe: Probe::Quiet,
+            ..
+        }
+    )
 }
 
 fn pinged(fx: &[LinkEffect]) -> bool {
@@ -131,7 +135,10 @@ fn a_main_thread_stall_is_not_counted_as_host_silence() {
 
     let fx: Vec<_> = link.step(LinkEvent::Tick, 61.0).into_iter().collect();
     assert!(!reconnecting(&fx), "{fx:?}");
-    assert!(probe_quiet(&link), "a stalled tick must not start a probe: {fx:?}");
+    assert!(
+        probe_quiet(&link),
+        "a stalled tick must not start a probe: {fx:?}"
+    );
     link.step(LinkEvent::Heard(socket), 61.1);
     let fx: Vec<_> = link.step(LinkEvent::Tick, 66.2).into_iter().collect();
 
