@@ -751,6 +751,7 @@ impl State {
                     self.canvas_reconnected();
                     self.browser_reconnected();
                     self.explorer_retry_root();
+                    self.unread_reconnected();
                 }
             }
             Output::WatchState {
@@ -980,6 +981,7 @@ impl State {
                         }
                         Shared::Shortcuts | Shared::AcpAgents => {}
                     }
+                    self.unread_rebase(shared);
                 }
             },
             Pending::WriteShared(shared) => match result {
@@ -1522,6 +1524,11 @@ impl State {
 
     pub(crate) fn shared_read(&self, shared: Shared) -> bool {
         self.session.sync.revisions.contains_key(&shared)
+    }
+
+    /// The key has a write on the wire.
+    pub(crate) fn shared_write_in_flight(&self, shared: Shared) -> bool {
+        self.session.sync.writing.contains(&shared)
     }
 
     /// A test state past its boot reads: `shared` counts as read at `revision`, the way the

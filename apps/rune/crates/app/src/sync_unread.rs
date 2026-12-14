@@ -2,13 +2,17 @@
 //!
 //! A write needs the revision this client read, so the host can tell it from a blind overwrite
 //! of what another device saved. When the boot read failed (or has not answered), the user's
-//! change cannot be sent yet. It is held here, the latest value per key, with the toast the
-//! React client shows for a refused write (`use-persistence-error-toasts.ts`, `STORE_BASE_REQUIRED`
-//! and `STORE_NOT_HYDRATED`), and the read is asked for again. When a read lands, the held value
-//! goes out over its fresh revision, merged by this rule: the host's record stands except for
-//! the fields the user changed, a field being changed when the held value differs from the
-//! defaults the client showed while the key was unread. A write is never sent without a base
-//! revision, so the guard that keeps one device from overwriting another stays whole.
+//! change cannot be sent yet. It is held here with the toast the React client shows for a
+//! refused write (`use-persistence-error-toasts.ts`, `STORE_BASE_REQUIRED` and
+//! `STORE_NOT_HYDRATED`), and the read is asked for again (also when the link comes back).
+//! Each write records the fields it changed against what the screen showed before it, so a
+//! reset or a pick of a default value counts as a change too. When a read lands, the host's
+//! record stands except for the fields the user changed, the screen loads that record (the
+//! loader may normalize it), and what the screen then holds goes out over the fresh revision.
+//! A write is never sent without a base revision, so the guard that keeps one device from
+//! overwriting another stays whole.
+
+use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
 use troupe_protocol::ws::WsRequestType;
@@ -16,12 +20,46 @@ use troupe_protocol::ws::WsRequestType;
 use crate::State;
 use crate::sync::{CLOSED, Pending, Shared};
 
-/// The newest value the user wrote to a key this client has not read, and what the client
-/// showed for that key before the write (the defaults).
+/// The user's writes to a key this client has not read.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Unread {
-    latest: Value,
+    /// The record the key shows while it is unread (the defaults), the start of a merge when
+    /// the host has no record.
     baseline: Value,
+    /// What the key's screen showed before the newest write.
+    shown: Value,
+    /// Each field the user set, with its newest value.
+    set: Map<String, Value>,
+    /// Each field the user removed.
+    removed: BTreeSet<String>,
+}
+
+impl Unread {
+    pub(crate) fn new(baseline: Value) -> Self {
+        Unread { shown: baseline.clone(), baseline, set: Map::new(), removed: BTreeSet::new() }
+    }
+
+    /// Records the fields `data` changes against what the screen showed, then takes it as shown.
+    pub(crate) fn record(&mut self, data: &Value) {
+        if let (Some(next), Some(shown)) = (data.as_object(), self.shown.as_object()) {
+            for (field, value) in next {
+                if shown.get(field) != Some(value) {
+                    self.set.insert(field.clone(), value.clone());
+                    self.removed.remove(field);
+                }
+            }
+            for field in shown.keys().filter(|f| !next.contains_key(*f)) {
+                self.set.remove(field);
+                self.removed.insert(field.clone());
+            }
+        }
+        self.shown = data.clone();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_field(&self, field: &str) -> Option<&Value> {
+        self.set.get(field)
+    }
 }
 
 /// The `settings/…` stored values' name in the toast (`KEY_LABELS` in
@@ -58,12 +96,7 @@ impl State {
         };
         let first = !self.session.sync.unread.contains_key(&shared);
         let key = shared.host_key();
-        match self.session.sync.unread.get_mut(&shared) {
-            Some(held) => held.latest = data,
-            None => {
-                self.session.sync.unread.insert(shared, Unread { latest: data, baseline });
-            }
-        }
+        self.session.sync.unread.entry(shared).or_insert_with(|| Unread::new(baseline)).record(&data);
         let coming = self.shared_read_in_flight(shared);
         log::warn!("[app] holding the write to {key}: it was never read (read in flight: {coming})");
         if !coming {
@@ -85,10 +118,41 @@ impl State {
         };
         let merged = merge_held(fresh.as_ref(), &held);
         log::info!("[app] applying the held write to {} over the stored value", shared.host_key());
-        let changed = fresh.as_ref() != Some(&merged);
         self.shared_loaded(shared, Some(merged.clone()));
-        if changed {
-            self.write_shared(shared, merged);
+        // The loader may normalize the record and write that itself; otherwise what the screen
+        // now holds goes out, so a raw merge never lands over a normalized one.
+        let screen = self.unread_screen(shared).unwrap_or(merged);
+        if fresh.as_ref() != Some(&screen) && !self.shared_write_in_flight(shared) {
+            self.write_shared(shared, screen);
+        }
+    }
+
+    /// What the key's screen holds now.
+    fn unread_screen(&self, shared: Shared) -> Option<Value> {
+        match shared {
+            Shared::AppSettings => Some(Value::Object(self.settings.settings.clone())),
+            Shared::Shortcuts => serde_json::to_value(&self.shortcuts.shortcuts).ok(),
+            Shared::PinnedCommands | Shared::AcpAgents | Shared::AcpAuthMethods => None,
+        }
+    }
+
+    /// After a failed read reset the key's screen (to the defaults), the held changes stay and
+    /// the next write's changes count against what the screen shows now.
+    pub(crate) fn unread_rebase(&mut self, shared: Shared) {
+        let Some(screen) = self.unread_screen(shared) else { return };
+        if let Some(held) = self.session.sync.unread.get_mut(&shared) {
+            held.shown = screen;
+        }
+    }
+
+    /// The link is live again: a held key whose read was dropped with the old link is read again.
+    pub(crate) fn unread_reconnected(&mut self) {
+        let held: Vec<Shared> = self.session.sync.unread.keys().copied().collect();
+        for shared in held {
+            if !self.shared_read_in_flight(shared) {
+                log::info!("[app] reading {} again for its held write", shared.host_key());
+                self.request_shared_read(shared);
+            }
         }
     }
 
@@ -106,28 +170,17 @@ impl State {
 }
 
 /// The stored record (`fresh`, or the unread baseline when the key is absent) with every field
-/// the user changed replaced by the held value, and every field the user removed dropped.
-fn merge_held(fresh: Option<&Value>, held: &Unread) -> Value {
-    let (Some(latest), Some(baseline)) = (held.latest.as_object(), held.baseline.as_object()) else {
-        return held.latest.clone();
-    };
+/// the user set replaced by its held value, and every field the user removed dropped.
+pub(crate) fn merge_held(fresh: Option<&Value>, held: &Unread) -> Value {
     let mut out: Map<String, Value> = match fresh.or(Some(&held.baseline)) {
         Some(Value::Object(map)) => map.clone(),
-        _ => baseline.clone(),
+        _ => return held.shown.clone(),
     };
-    for (field, value) in latest {
-        if baseline.get(field) != Some(value) {
-            out.insert(field.clone(), value.clone());
-        }
+    for (field, value) in &held.set {
+        out.insert(field.clone(), value.clone());
     }
-    for field in baseline.keys() {
-        if !latest.contains_key(field) {
-            out.remove(field);
-        }
+    for field in &held.removed {
+        out.remove(field);
     }
     Value::Object(out)
 }
-
-#[cfg(test)]
-#[path = "sync_unread_tests.rs"]
-mod tests;

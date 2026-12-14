@@ -2,7 +2,7 @@ use client::ws::{Command, Output};
 use serde_json::{Value, json};
 use troupe_protocol::ws::{WsError, WsRequestType};
 
-use super::{Unread, merge_held};
+use crate::sync_unread::{Unread, merge_held};
 use crate::State;
 use crate::sync::Shared;
 use crate::tests::connected;
@@ -72,7 +72,7 @@ fn a_write_to_an_unread_key_is_held_with_a_toast_and_a_new_read() {
     assert!(writes(&s, SETTINGS).is_empty(), "never written without a base revision");
     assert_eq!(toasts(&s), ["Could not save the settings"]);
     assert_eq!(reads(&s, SETTINGS).len(), 2, "the read is asked for again");
-    assert_eq!(s.session.sync.unread[&Shared::AppSettings].latest["terminalFontSize"], json!(17));
+    assert_eq!(s.session.sync.unread[&Shared::AppSettings].set_field("terminalFontSize"), Some(&json!(17)));
 }
 
 #[test]
@@ -174,7 +174,9 @@ fn the_pinned_commands_and_agent_configs_keep_their_own_unread_handling() {
 }
 
 fn held(latest: Value, baseline: Value) -> Unread {
-    Unread { latest, baseline }
+    let mut held = Unread::new(baseline);
+    held.record(&latest);
+    held
 }
 
 #[test]
@@ -192,4 +194,56 @@ fn the_merge_drops_a_field_the_user_removed_and_starts_from_the_baseline_when_th
     let fresh = json!({ "a": 1, "b": 2, "c": 3 });
     assert_eq!(merge_held(Some(&fresh), &held(latest.clone(), baseline.clone())), json!({ "a": 5, "c": 3 }));
     assert_eq!(merge_held(None, &held(latest, baseline)), json!({ "a": 5 }));
+}
+
+#[test]
+fn a_failed_read_that_resets_the_screen_keeps_an_earlier_held_edit() {
+    let mut s = unread_settings();
+    s.set_setting("terminalFontSize", json!(17));
+    let call = reads(&s, SETTINGS)[1];
+    fail(&mut s, call, "internal");
+    // The failed read leaves the screen on the defaults; the next edit's record carries them.
+    s.set_setting("editorAutoSave", json!(true));
+    let call = *reads(&s, SETTINGS).last().expect("read again");
+    answer(&mut s, call, 9, hosts_record());
+    let (_, data) = writes(&s, SETTINGS).last().cloned().expect("written");
+    assert_eq!(data["terminalFontSize"], json!(17), "the earlier edit survives the reset screen");
+    assert_eq!(data["editorAutoSave"], json!(true));
+}
+
+#[test]
+fn a_change_back_to_a_default_value_still_counts() {
+    let mut s = unread_settings();
+    let default = model::settings::defaults()["terminalFontSize"].clone();
+    s.set_setting("terminalFontSize", json!(20));
+    s.set_setting("terminalFontSize", default.clone());
+    let call = reads(&s, SETTINGS)[1];
+    let mut host = model::settings::defaults();
+    host.insert("terminalFontSize".into(), json!(22));
+    answer(&mut s, call, 7, Value::Object(host));
+    let (_, data) = writes(&s, SETTINGS).last().cloned().expect("the pick of the default goes out");
+    assert_eq!(data["terminalFontSize"], default, "not the host's 22");
+}
+
+#[test]
+fn the_held_write_is_what_the_screen_holds_after_the_loader_ran() {
+    let mut s = unread_settings();
+    s.set_setting("terminalFontSize", json!(17));
+    let call = reads(&s, SETTINGS)[1];
+    answer(&mut s, call, 7, hosts_record());
+    let (_, data) = writes(&s, SETTINGS).last().cloned().expect("written");
+    assert_eq!(data, Value::Object(s.settings.settings.clone()), "the normalized record, not the raw merge");
+}
+
+#[test]
+fn a_held_key_is_read_again_when_the_link_comes_back() {
+    let mut s = unread_settings();
+    s.set_setting("terminalFontSize", json!(17));
+    let call = reads(&s, SETTINGS)[1];
+    fail(&mut s, call, crate::sync::CLOSED);
+    let before = reads(&s, SETTINGS).len();
+    s.unread_reconnected();
+    assert_eq!(reads(&s, SETTINGS).len(), before + 1, "the dropped read is asked again");
+    s.unread_reconnected();
+    assert_eq!(reads(&s, SETTINGS).len(), before + 1, "not while that read is on the wire");
 }
