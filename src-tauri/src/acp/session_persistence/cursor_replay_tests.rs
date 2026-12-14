@@ -28,7 +28,8 @@ fn record(session_id: &str, seq: u64, type_: &str, payload: Value) -> PersistedE
 }
 
 /// A session of `count` records alternating between the message and the
-/// tool log, the tool records large.
+/// tool log, every record a few hundred bytes or more so the log dwarfs the
+/// backward reader's first 16 KiB block per file.
 async fn session(label: &str, count: u64) -> (PathBuf, Arc<SessionPersistence>, String) {
     let root = temp_dir(label);
     let cwd = root.join("cwd");
@@ -56,7 +57,7 @@ async fn session(label: &str, count: u64) -> (PathBuf, Arc<SessionPersistence>, 
                 &session_id,
                 seq,
                 "message_chunk",
-                json!({"role": "agent", "content": {"type": "text", "text": format!("m{seq}")}}),
+                json!({"role": "agent", "content": {"type": "text", "text": format!("m{seq} {}", "y".repeat(500))}}),
             )
         };
         persistence.enqueue_event(record).unwrap();
