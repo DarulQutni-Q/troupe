@@ -1,0 +1,522 @@
+use model::remote_cache::LOCAL_HOST_ID;
+use troupe_protocol::ws::{AuthHost, Route, RouteKind, RouteSource};
+
+use crate::State;
+use crate::tests::loaded;
+
+const NOW: u64 = 1_700_000_000_000;
+
+fn shown(host_id: &str) -> State {
+    let mut s = loaded();
+    s.host_switcher.active_host_id = host_id.to_owned();
+    s
+}
+
+fn fresh(host_id: &str) -> State {
+    let mut s = State::default();
+    s.host_switcher.active_host_id = host_id.to_owned();
+    s
+}
+
+fn save_host(s: &mut State, id: &str) {
+    save_host_at(s, id, &format!("https://{id}.example"));
+}
+
+fn save_host_at(s: &mut State, id: &str, url: &str) {
+    let host = AuthHost {
+        id: id.into(),
+        display_name: id.into(),
+        public_spki: format!("spki-{id}"),
+        generation: 1,
+    };
+    let route = Route {
+        url: url.into(),
+        kind: RouteKind::Tunnel,
+        source: RouteSource::Advertised,
+    };
+    s.remote_hosts.upsert_host(&host, &[route], NOW).unwrap();
+}
+
+/// A route on the discard port: the link threads start, are refused at once and
+/// end when the test drops the state.
+const REFUSED: &str = "http://127.0.0.1:9";
+
+fn project_ids(s: &State) -> Vec<String> {
+    s.session.projects.store.projects.iter().map(|p| p.id.clone()).collect()
+}
+
+#[test]
+fn showing_another_host_parks_the_one_shown_with_its_projects() {
+    let mut s = shown(LOCAL_HOST_ID);
+    let local_projects = project_ids(&s);
+    assert!(!local_projects.is_empty());
+
+    s.focus(fresh("host-b"));
+
+    assert_eq!(s.host_switcher.active_host_id, "host-b");
+    assert!(project_ids(&s).is_empty());
+    let parked = &s.fleet.parked[LOCAL_HOST_ID];
+    assert_eq!(project_ids(parked), local_projects);
+    assert_eq!(parked.session.chats.list().len(), 1);
+}
+
+#[test]
+fn showing_a_parked_host_again_brings_it_back_and_parks_the_other() {
+    let mut s = shown(LOCAL_HOST_ID);
+    let local_projects = project_ids(&s);
+    s.focus(fresh("host-b"));
+
+    assert!(s.focus_parked(LOCAL_HOST_ID));
+
+    assert_eq!(s.host_switcher.active_host_id, LOCAL_HOST_ID);
+    assert_eq!(project_ids(&s), local_projects);
+    assert_eq!(s.fleet.parked.keys().collect::<Vec<_>>(), vec!["host-b"]);
+    assert!(!s.focus_parked("host-c"), "nothing parked under host-c");
+}
+
+#[test]
+fn the_saved_hosts_follow_the_window_not_the_parked_host() {
+    let mut s = shown(LOCAL_HOST_ID);
+    save_host(&mut s, "host-b");
+    let mut incoming = fresh("host-b");
+    incoming.remote_hosts = Default::default();
+
+    s.focus(incoming);
+    save_host(&mut s, "host-c");
+    assert!(s.focus_parked(LOCAL_HOST_ID));
+
+    let ids: Vec<String> = s.remote_hosts.hosts().into_iter().map(|h| h.id).collect();
+    assert_eq!(ids, vec!["host-b", "host-c"]);
+    assert!(s.fleet.parked["host-b"].remote_hosts.hosts().is_empty());
+}
+
+#[test]
+fn a_new_link_to_the_host_shown_replaces_it_instead_of_parking_a_second() {
+    let mut s = shown("host-b");
+
+    s.focus(fresh("host-b"));
+
+    assert!(s.fleet.parked.is_empty());
+    assert!(project_ids(&s).is_empty());
+}
+
+#[test]
+fn parked_hosts_tick_without_taking_the_window_fields() {
+    let mut s = shown(LOCAL_HOST_ID);
+    save_host(&mut s, "host-b");
+    s.focus(fresh("host-b"));
+    let before: Vec<String> = s.remote_hosts.hosts().into_iter().map(|h| h.id).collect();
+
+    s.tick_parked(1.0);
+
+    let after: Vec<String> = s.remote_hosts.hosts().into_iter().map(|h| h.id).collect();
+    assert_eq!(after, before);
+    assert!(s.fleet.parked.contains_key(LOCAL_HOST_ID));
+    assert_eq!(s.fleet.parked[LOCAL_HOST_ID].now, 1.0);
+}
+
+#[test]
+fn dropping_a_parked_host_forgets_only_that_host() {
+    let mut s = shown("host-b");
+    s.focus(fresh("host-c"));
+    s.focus(fresh(LOCAL_HOST_ID));
+    assert_eq!(s.fleet.parked.keys().collect::<Vec<_>>(), vec!["host-b", "host-c"]);
+
+    s.drop_parked("host-b");
+
+    assert_eq!(s.fleet.parked.keys().collect::<Vec<_>>(), vec!["host-c"]);
+}
+
+#[test]
+fn switching_to_a_parked_host_shows_it_without_a_new_link() {
+    let mut s = shown(LOCAL_HOST_ID);
+    s.waker = Some(std::sync::Arc::new(|| {}));
+    let local_projects = project_ids(&s);
+    let mut b = fresh("host-b");
+    b.session.server = "https://host-b.example".into();
+    s.fleet.parked.insert("host-b".into(), Box::new(b));
+
+    s.switch_host("host-b");
+
+    assert_eq!(s.host_switcher.active_host_id, "host-b");
+    assert_eq!(s.session.server, "https://host-b.example");
+    assert!(s.session.host.is_none(), "a parked host keeps its own link; none is opened");
+    assert_eq!(project_ids(&s.fleet.parked[LOCAL_HOST_ID]), local_projects);
+}
+
+#[test]
+fn the_connect_account_follows_the_window_and_remote_access_status_stays_with_its_host() {
+    let mut s = shown(LOCAL_HOST_ID);
+    s.troupe_connect.model.connect_url = "https://connect.example".into();
+    s.troupe_connect.oauth_continue_url = Some("https://connect.example/continue".into());
+    s.troupe_connect.notice_host_writes = Some(true);
+    s.troupe_connect.model.linking_host = true;
+    let mut b = fresh("host-b");
+    b.troupe_connect.notice_host_writes = Some(false);
+
+    s.focus(b);
+
+    // The account, with a sign-in still in flight, follows the window.
+    assert_eq!(s.troupe_connect.model.connect_url, "https://connect.example");
+    assert_eq!(s.troupe_connect.oauth_continue_url.as_deref(), Some("https://connect.example/continue"));
+    // Each computer keeps its own Remote access state.
+    assert_eq!(s.troupe_connect.notice_host_writes, Some(false));
+    assert!(!s.troupe_connect.model.linking_host);
+    s.tick_parked(1.0);
+    assert_eq!(s.troupe_connect.notice_host_writes, Some(false));
+    let local = &s.fleet.parked[LOCAL_HOST_ID].troupe_connect;
+    assert_eq!(local.notice_host_writes, Some(true));
+    assert!(local.model.linking_host);
+    assert_eq!(local.oauth_continue_url, None, "the parked computer holds no account copy");
+}
+
+#[test]
+fn a_parked_host_runs_the_turn_ends_its_pump_deferred() {
+    let mut s = shown(LOCAL_HOST_ID);
+    let mut b = fresh("host-b");
+    b.session.chat.deferred.push(model::acp::Event::TurnEnd(model::acp::turn::TurnEnd {
+        session_id: "chat-1".into(),
+        stop_reason: None,
+        turn_id: None,
+    }));
+    s.fleet.parked.insert("host-b".into(), Box::new(b));
+
+    s.tick_parked(1.0);
+
+    assert!(s.fleet.parked["host-b"].session.chat.deferred.is_empty());
+}
+
+#[test]
+fn removing_the_shown_host_drops_it_instead_of_parking_it() {
+    let mut s = shown("host-b");
+    s.waker = Some(std::sync::Arc::new(|| {}));
+    s.host_switcher.is_desktop = true;
+    s.fleet.parked.insert(LOCAL_HOST_ID.into(), Box::new(fresh(LOCAL_HOST_ID)));
+
+    s.finish_host_removal("host-b");
+
+    assert_eq!(s.host_switcher.active_host_id, LOCAL_HOST_ID);
+    assert!(s.fleet.parked.is_empty(), "{:?}", s.fleet.parked.keys().collect::<Vec<_>>());
+}
+
+#[test]
+fn a_sign_out_while_another_host_is_shown_leaves_no_account_cache_to_come_back() {
+    let mut s = shown(LOCAL_HOST_ID);
+    let host: model::connect::FleetHostRecord = serde_json::from_value(serde_json::json!({
+        "hostId": "host-b", "displayName": "Studio Mac", "publicSpki": "k"
+    }))
+    .unwrap();
+    s.troupe_connect.model.fleet_hosts = vec![host];
+    s.focus(fresh("host-b"));
+    assert_eq!(s.troupe_connect.model.fleet_hosts.len(), 1, "the account's fleet follows the window");
+
+    // A sign-out on host-b clears the account's caches.
+    s.troupe_connect.model.session = None;
+    s.troupe_connect.model.fleet_hosts.clear();
+    assert!(s.focus_parked(LOCAL_HOST_ID));
+
+    assert!(s.troupe_connect.model.fleet_hosts.is_empty());
+    assert!(s.fleet.parked["host-b"].troupe_connect.model.fleet_hosts.is_empty());
+}
+
+#[test]
+fn a_parked_relay_host_drops_its_connect_header_after_a_sign_out_elsewhere() {
+    let mut s = shown("host-remote-3");
+    crate::settings_troupe_connect_tests::on_relay_of(&mut s, false);
+    s.connect(crate::host::Host::quiet());
+    assert!(s.session.host.as_ref().unwrap().relay_auth().is_some());
+    s.focus(fresh(LOCAL_HOST_ID));
+
+    // A sign-out while This computer is shown.
+    s.troupe_connect.model.session = None;
+    s.tick_parked(1.0);
+    let parked = &s.fleet.parked["host-remote-3"];
+    assert_eq!(parked.session.host.as_ref().unwrap().relay_auth(), None, "a parked tick refreshes it");
+
+    assert!(s.focus_parked("host-remote-3"));
+    assert_eq!(s.session.host.as_ref().unwrap().relay_auth(), None);
+}
+
+/// This computer, ready to launch, with a Send to `acme/new-service` waiting for
+/// its repository token.
+fn launching_repo_prep() -> (State, u64) {
+    let mut s = crate::launch_claim_tests::ready();
+    s.host_switcher.active_host_id = LOCAL_HOST_ID.to_owned();
+    s.troupe_connect.model.session = Some(crate::settings_troupe_connect_tests::sample_session());
+    s.troupe_connect.model.composer_target_repo =
+        Some(crate::settings_troupe_connect_tests::sample_repo("acme/new-service"));
+    let launcher = crate::composer::Host::Launcher("p-a".into());
+    s.draft_mut(&launcher).edit.insert("scaffold the API endpoint");
+    s.composer_send(&launcher);
+    assert!(s.session.composer.launching.is_some() && s.troupe_connect.pending_repo_prep.is_some());
+    let seq = s.session.composer.launch_seq;
+    (s, seq)
+}
+
+#[test]
+fn a_repository_launch_stays_with_the_computer_that_started_it() {
+    let (mut s, seq) = launching_repo_prep();
+
+    s.focus(fresh("host-b"));
+
+    assert!(s.troupe_connect.pending_repo_prep.is_none(), "host-b has no launch");
+    let local = &s.fleet.parked[LOCAL_HOST_ID].troupe_connect;
+    assert_eq!(local.pending_repo_prep.as_ref().map(|p| p.seq), Some(seq));
+}
+
+#[test]
+fn a_repository_token_reaches_the_parked_computer_whose_launch_asked_for_it() {
+    use crate::settings_troupe_connect::ConnectFetch;
+    use crate::settings_troupe_connect_api::{ConnectControlAsk, push_inbox};
+    let (mut s, seq) = launching_repo_prep();
+    s.focus(fresh("host-b"));
+    let sent_before = s.troupe_connect.sent.len();
+
+    push_inbox(
+        &s.troupe_connect.inbox,
+        None,
+        (
+            ConnectControlAsk::MintRepoToken {
+                seq,
+                repo_full_name: "acme/new-service".into(),
+                base_branch: Some("main".into()),
+            },
+            Ok(serde_json::json!({ "token": "ghs_ephemeral_clone_1" })),
+        ),
+    );
+    s.tick_parked(1.0);
+
+    // Only the launching computer's handler sends ensure-repo: host-b has no launch.
+    let (tag, _) = s.troupe_connect.sent[sent_before..].last().expect("ensure-repo request");
+    assert_eq!(*tag, ConnectFetch::EnsureRepoLaunch { seq });
+    assert!(crate::settings_troupe_connect_api::drain_inbox(&s.troupe_connect.inbox).is_empty());
+}
+
+#[test]
+fn saved_hosts_connect_parked_without_being_shown() {
+    let mut s = shown(LOCAL_HOST_ID);
+    s.waker = Some(std::sync::Arc::new(|| {}));
+    s.host_switcher.now_override = Some(NOW);
+    save_host_at(&mut s, "host-b", REFUSED);
+    save_host_at(&mut s, "host-c", REFUSED);
+    let local_projects = project_ids(&s);
+
+    s.connect_saved_hosts();
+
+    assert_eq!(s.host_switcher.active_host_id, LOCAL_HOST_ID);
+    assert_eq!(project_ids(&s), local_projects);
+    assert_eq!(s.fleet.parked.keys().collect::<Vec<_>>(), vec!["host-b", "host-c"]);
+    let b = &s.fleet.parked["host-b"];
+    assert_eq!(b.host_switcher.active_host_id, "host-b");
+    assert_eq!(b.session.server, REFUSED);
+    assert!(b.session.host.is_some() && b.session.terms.host.is_some(), "both links start");
+    assert_eq!(s.remote_hosts.hosts().len(), 2, "the window keeps the saved hosts");
+    assert!(b.remote_hosts.hosts().is_empty(), "the parked state lent them back");
+}
+
+#[test]
+fn connecting_saved_hosts_skips_archived_shown_and_parked_ones() {
+    let mut s = shown("host-b");
+    s.waker = Some(std::sync::Arc::new(|| {}));
+    s.host_switcher.now_override = Some(NOW);
+    save_host_at(&mut s, "host-b", REFUSED);
+    save_host_at(&mut s, "host-c", REFUSED);
+    save_host_at(&mut s, "host-d", REFUSED);
+    s.remote_hosts.set_archived("host-d", true, NOW);
+    let mut c = fresh("host-c");
+    c.session.server = "kept".into();
+    s.fleet.parked.insert("host-c".into(), Box::new(c));
+
+    s.connect_saved_hosts();
+
+    assert_eq!(s.fleet.parked.keys().collect::<Vec<_>>(), vec!["host-c"]);
+    assert_eq!(s.fleet.parked["host-c"].session.server, "kept");
+}
+
+#[test]
+fn a_parked_host_holds_no_copy_of_the_windows_caches() {
+    let mut s = shown(LOCAL_HOST_ID);
+    s.waker = Some(std::sync::Arc::new(|| {}));
+    s.host_switcher.now_override = Some(NOW);
+    save_host_at(&mut s, "host-b", REFUSED);
+    let mut incoming = fresh("host-c");
+    save_host_at(&mut incoming, "host-stale", REFUSED);
+
+    s.connect_saved_hosts();
+    s.focus(incoming);
+
+    for (id, parked) in &s.fleet.parked {
+        assert!(parked.remote_hosts.hosts().is_empty(), "{id} keeps saved hosts");
+        assert!(parked.offline_chats == Default::default(), "{id} keeps an offline cache");
+    }
+    let saved: Vec<String> = s.remote_hosts.hosts().into_iter().map(|h| h.id).collect();
+    assert_eq!(saved, vec!["host-b"], "the window keeps its own copy");
+}
+
+/// This computer shown, with `host-a` and `host-b` saved at the same addresses, both
+/// with a credential.
+fn two_hosts_sharing_routes() -> State {
+    use client::device::DeviceCredentialStore;
+    let mut s = shown(LOCAL_HOST_ID);
+    s.waker = Some(std::sync::Arc::new(|| {}));
+    s.host_switcher.now_override = Some(NOW);
+    let store = std::sync::Arc::new(client::device::MemoryDeviceStore::new());
+    s.host_switcher.device_auth = Some(client::DeviceAuth::new(store.clone()));
+    let routes = [REFUSED, "http://127.0.0.2:9"].map(|url| Route {
+        url: url.into(),
+        kind: RouteKind::Tunnel,
+        source: RouteSource::Advertised,
+    });
+    for id in ["host-a", "host-b"] {
+        let host = AuthHost { id: id.into(), display_name: id.into(), public_spki: format!("spki-{id}"), generation: 1 };
+        s.remote_hosts.upsert_host(&host, &routes, crate::ids::now_ms() as u64).unwrap();
+        let mut record = client::device::generate_device_key().unwrap();
+        record.host_public_spki = Some(format!("spki-{id}"));
+        record.credential = Some("credential".into());
+        record.device_id = Some(format!("device-{id}"));
+        store.save(id, &record);
+    }
+    s
+}
+
+#[test]
+fn a_parked_host_races_the_routes_of_the_host_it_was_asked_for() {
+    let mut s = two_hosts_sharing_routes();
+
+    s.connect_parked("host-b");
+
+    assert_eq!(s.fleet.parked["host-b"].session.race_host.as_deref(), Some("host-b"));
+}
+
+#[test]
+fn reconnecting_a_parked_host_races_its_own_routes() {
+    let mut s = two_hosts_sharing_routes();
+    s.connect_parked("host-b");
+    let b = s.fleet.parked.get_mut("host-b").unwrap();
+    b.session.status = client::link::Status::HostOffline;
+    b.session.race_host = None;
+
+    s.reconnect_parked("host-b");
+
+    assert_eq!(s.fleet.parked["host-b"].session.race_host.as_deref(), Some("host-b"));
+}
+
+#[test]
+fn a_parked_host_starts_with_the_windows_notification_preference() {
+    let mut s = shown(LOCAL_HOST_ID);
+    s.waker = Some(std::sync::Arc::new(|| {}));
+    s.host_switcher.now_override = Some(NOW);
+    let memory = std::sync::Arc::new(crate::push_tests::MemoryStore::default());
+    crate::push_storage::save_hide_content_for_host(memory.as_ref(), None, false).unwrap();
+    s.push.store = memory;
+    save_host_at(&mut s, "host-b", REFUSED);
+
+    s.connect_saved_hosts();
+
+    assert!(!s.fleet.parked["host-b"].push.hide_content);
+}
+
+
+#[test]
+fn a_parked_host_shown_again_takes_the_notification_preference_changed_meanwhile() {
+    let mut s = shown(LOCAL_HOST_ID);
+    s.waker = Some(std::sync::Arc::new(|| {}));
+    s.host_switcher.now_override = Some(NOW);
+    let memory = std::sync::Arc::new(crate::push_tests::MemoryStore::default());
+    crate::push_storage::save_hide_content_for_host(memory.as_ref(), None, false).unwrap();
+    s.push.store = memory.clone();
+    save_host_at(&mut s, "host-b", REFUSED);
+    s.connect_saved_hosts();
+
+    // Hiding turned on while This computer is shown.
+    crate::push_storage::save_hide_content_for_host(memory.as_ref(), None, true).unwrap();
+    assert!(s.focus_parked("host-b"));
+
+    assert!(s.push.hide_content);
+}
+
+#[test]
+fn a_parked_computer_is_offline_once_its_link_gives_up_or_retries_before_loading() {
+    use client::link::Status;
+    let mut b = loaded();
+    let offline = |b: &State| crate::fleet::parked_offline(b);
+
+    b.session.status = Status::Connecting;
+    assert!(!offline(&b), "a first attempt is not offline yet");
+    b.session.status = Status::Reconnecting { tries: 2, delay_s: 1.0 };
+    assert!(!offline(&b), "a link that dropped after loading keeps its projects");
+    b.host_switcher.offline_reconnecting = true;
+    assert!(offline(&b), "retrying after Reconnect stays offline until it is live");
+    b.session.status = Status::Connecting;
+    assert!(offline(&b), "so does the attempt Reconnect starts");
+    b.session.status = Status::Reconnecting { tries: 2, delay_s: 1.0 };
+    b.host_switcher.offline_reconnecting = false;
+    b.session.projects.store.is_loaded = false;
+    assert!(offline(&b), "retrying with nothing loaded");
+    for status in [Status::HostOffline, Status::Stopped, Status::Halted { code: "x".into(), message: "x".into() }] {
+        b.session.status = status;
+        assert!(offline(&b));
+    }
+}
+
+#[test]
+fn an_offline_computers_fold_is_kept_apart_from_its_live_fold() {
+    use client::link::Status;
+    let mut s = shown(LOCAL_HOST_ID);
+    let mut b = loaded();
+    b.session.status = Status::HostOffline;
+    s.fleet.parked.insert("host-b".into(), Box::new(b));
+    assert!(s.computer_folded("host-b"), "offline folds by default");
+
+    s.toggle_computer_fold("host-b");
+    assert!(!s.computer_folded("host-b"));
+    assert!(s.fleet.folded.is_empty(), "opening it offline leaves its live fold alone");
+
+    s.fleet.parked.get_mut("host-b").unwrap().session.status = Status::Live;
+    assert!(!s.computer_folded("host-b"));
+    s.toggle_computer_fold("host-b");
+    assert!(s.computer_folded("host-b"));
+
+    s.drop_parked("host-b");
+    assert!(s.fleet.opened.is_empty(), "a removed computer's opened section is forgotten");
+}
+
+/// This desktop with Connect id `host-self`, and its own record saved beside `host-b`.
+fn desktop_with_own_record() -> State {
+    let mut s = shown(LOCAL_HOST_ID);
+    s.waker = Some(std::sync::Arc::new(|| {}));
+    s.host_switcher.now_override = Some(NOW);
+    s.host_switcher.is_desktop = true;
+    save_host_at(&mut s, "host-self", REFUSED);
+    save_host_at(&mut s, "host-b", REFUSED);
+    s
+}
+
+fn know_own_id(s: &mut State) {
+    let mut status = crate::settings_troupe_connect_tests::sample_host_status("https://connect.usetroupe.dev");
+    status.host_id = "host-self".into();
+    s.troupe_connect.model.host_status = Some(status);
+}
+
+#[test]
+fn a_desktops_own_saved_record_is_not_connected_as_a_second_computer() {
+    let mut s = desktop_with_own_record();
+    know_own_id(&mut s);
+
+    s.connect_saved_hosts();
+
+    assert_eq!(s.fleet.parked.keys().collect::<Vec<_>>(), vec!["host-b"]);
+}
+
+#[test]
+fn a_parked_copy_of_this_desktop_goes_once_its_own_id_is_known() {
+    let mut s = desktop_with_own_record();
+    s.connect_saved_hosts();
+    assert!(s.fleet.parked.contains_key("host-self"), "its id is not known at startup");
+
+    know_own_id(&mut s);
+    let (changed, _) = s.tick_parked(1.0);
+
+    assert!(changed);
+    assert_eq!(s.fleet.parked.keys().collect::<Vec<_>>(), vec!["host-b"]);
+}

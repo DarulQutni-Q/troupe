@@ -1,4 +1,5 @@
-import { useCallback, useId, useRef, useState } from 'react'
+import { useReducedMotion } from 'framer-motion'
+import { type ReactNode, useCallback, useId, useRef, useState } from 'react'
 import { AgentGlyph } from '@/components/chat/AgentGlyph'
 import { ComposerPill } from '@/components/chat/ComposerPill'
 import {
@@ -8,6 +9,8 @@ import {
   storedConfigValue,
   wireConfigValue
 } from '@/components/chat/chat-input-bar-config'
+import { useCompactSlide } from '@/components/chat/composer/use-compact-slide'
+import { useLabelReveal } from '@/components/chat/composer/use-label-reveal'
 import { useOptimisticSelect } from '@/components/chat/use-optimistic-select'
 import { X } from '@/components/icons'
 import { AnimatedMenuContent } from '@/components/ui/animated-menu-content'
@@ -86,11 +89,25 @@ interface AgentModelSelectorProps {
    */
   onCloseAutoFocus?: (event: Event) => void
   phone?: PhoneSelectorControls
+  /** Sub-agent profiles: an icon after the model name, inside the pill. */
+  marker?: ReactNode
+  /** Sub-agent profiles: told on every open and close, to load the agent's models. */
+  onOpenChange?: (open: boolean) => void
   /**
    * Design canvas only: always show the v2 panel, with these v2-only props
    * (agent rail, favorites). The app leaves it unset and follows the flag.
    */
   v2PanelProps?: Partial<Omit<SelectorPanelV2Props, keyof SelectorPanelProps>>
+  /**
+   * Desktop composer at rest (opens on focus): the model name only, without
+   * the effort and the chevron. The accessible name keeps both.
+   */
+  compact?: boolean
+  /**
+   * Slide the content when `compact` changes (default). Off while something
+   * else already moves the pill, such as the composer's first-send morph.
+   */
+  compactSlide?: boolean
 }
 
 /**
@@ -144,9 +161,18 @@ export function AgentModelSelector({
   onSetModel,
   onCloseAutoFocus,
   phone,
-  v2PanelProps
+  marker,
+  onOpenChange,
+  v2PanelProps,
+  compact = false,
+  compactSlide = true
 }: AgentModelSelectorProps): React.JSX.Element | null {
   const isMobile = useMobileWebShell()
+  const reducedMotion = useReducedMotion() ?? false
+  // Composer that opens on focus: the effort and chevron slide and fade in on
+  // open; at rest they go at once and the toolbar glide takes up the width.
+  const labelReveal = useLabelReveal(compact)
+  const slideRef = useCompactSlide<HTMLButtonElement>(compact, reducedMotion || !compactSlide)
   const sessionAgent = useComposerAgentLabel(sessionId)
   const sessionSource = useSessionSelectorSource(sessionId)
   const capabilities = useAcpStore((s) =>
@@ -228,11 +254,15 @@ export function AgentModelSelector({
       visibleUsage
   )
 
-  const handleOpenChange = useCallback((next: boolean) => {
-    if (next) setGeneration((n) => n + 1)
-    setOpen(next)
-  }, [])
-  const close = useCallback(() => setOpen(false), [])
+  const handleOpenChange = useCallback(
+    (next: boolean) => {
+      if (next) setGeneration((n) => n + 1)
+      setOpen(next)
+      onOpenChange?.(next)
+    },
+    [onOpenChange]
+  )
+  const close = useCallback(() => handleOpenChange(false), [handleOpenChange])
   // The mobile sheet is an overlay like any other: system back closes it (and
   // its own X / scrim / Esc close consumes the history sentinel). The desktop
   // popover is inert here.
@@ -296,9 +326,12 @@ export function AgentModelSelector({
 
   const trigger = (
     <ComposerPill
+      ref={slideRef}
       disabled={disabled}
       pending={pending || Boolean(modelStatus?.loading)}
-      chevron={!armed}
+      chevron={!armed && (!compact || pending || Boolean(modelStatus?.loading))}
+      trailingClassName={labelReveal.className}
+      data-compact={compact ? 'true' : undefined}
       aria-label={pillAria}
       data-testid="agent-model-selector-trigger"
       className="max-w-[240px]"
@@ -310,7 +343,15 @@ export function AgentModelSelector({
         className="shrink-0 text-muted-foreground"
       />
       <span className={cn('truncate', armed && 'text-foreground')}>{pillText}</span>
-      {!armed && modelName && effortName ? <span className="shrink-0">{effortName}</span> : null}
+      {!armed && !compact && modelName && effortName ? (
+        <span
+          className={cn('shrink-0', labelReveal.className)}
+          onAnimationEnd={labelReveal.onAnimationEnd}
+        >
+          {effortName}
+        </span>
+      ) : null}
+      {marker}
     </ComposerPill>
   )
 
@@ -357,6 +398,7 @@ export function AgentModelSelector({
               label={pillText}
               effort={modelName ? effortName : undefined}
               modeId={nonDefaultMode?.id}
+              marker={marker}
               armed={armed}
               pending={pending || Boolean(modelStatus?.loading)}
               aria-label={phoneAria || 'Model and effort'}

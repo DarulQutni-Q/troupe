@@ -101,6 +101,13 @@ export const agentReplies: unknown[] = []
  */
 export const sessionPayloads = new Map<string, unknown>()
 
+/**
+ * What the host's re-read of a session's payload answers
+ * (`reloadSessionPayloadFromHost`), by session id; a vector's
+ * `context.hostPayloads`, shaped like `context.payloads`.
+ */
+export const hostPayloads = new Map<string, unknown>()
+
 /** The app runs native panes (`isTauriContext`); a vector's `context.desktop`. */
 export const platform = { desktop: false }
 
@@ -121,6 +128,16 @@ export const heldReplies: Array<() => void> = []
 
 /** Sessions a chat tab shows; a vector's `context.openChatTabs`. */
 export const openChatTabs = new Set<string>()
+
+/**
+ * What the mocked `acpApi.getAgentIdleWindow` answers, oldest first; a
+ * `{ failPush }` entry fails the next `setAgentIdleWindow` instead. A
+ * vector's `context.idleWindow`.
+ */
+export const idleWindowReplies: unknown[] = []
+
+/** The shared `settings/app` watch, once the settings loader started it. */
+export const settingsWatch: { apply: ((change: unknown) => void) | null } = { apply: null }
 
 /** The error code a mocked read fails with, keyed by the read. Wins over `reads`. */
 export const readFailures = new Map<string, string>()

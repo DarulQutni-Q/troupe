@@ -91,10 +91,18 @@ mod web {
     pub fn take_back_presses() -> usize {
         WEB.with_borrow_mut(|w| std::mem::take(&mut w.backs))
     }
+
+    pub fn on_sentinel_entry() -> bool {
+        WEB.with_borrow(|w| w.sentinels.on_entry())
+    }
+
+    pub fn last_pop_was_own() -> bool {
+        WEB.with_borrow(|w| w.sentinels.last_pop_was_own())
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
-pub use web::{install, sync, take_back_presses};
+pub use web::{install, last_pop_was_own, on_sentinel_entry, sync, take_back_presses};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn install(_wake: rune::Waker) {}
@@ -105,4 +113,17 @@ pub fn sync(_depth: usize) {}
 #[cfg(not(target_arch = "wasm32"))]
 pub fn take_back_presses() -> usize {
     0
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn on_sentinel_entry() -> bool {
+    false
+}
+
+/// Whether the `popstate` being dispatched is the overlay history's own back step (a closed
+/// overlay consuming its sentinels), not a traversal the user made. Listeners added after
+/// [`install`] see the answer for the same event.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn last_pop_was_own() -> bool {
+    false
 }

@@ -68,10 +68,11 @@ fn load_reads_vfs_roots() {
     let reg = FileProjectRegistry::load(&file).expect("load ok");
     assert_eq!(reg.roots().len(), 2, "two roots loaded");
     assert_eq!(reg.default_project_id(), Some("p-1"));
-    // The loaded path is the canonical absolute form of root_a.
+    // The loaded path is the canonical absolute form of root_a, in its
+    // everyday spelling.
     let resolved = &reg.roots()[0].path;
     assert!(resolved.is_absolute());
-    assert_eq!(resolved, &root_a.canonicalize().unwrap());
+    assert_eq!(resolved, &validate_root_path(&root_a).unwrap());
     cleanup(&dir);
 }
 
@@ -154,11 +155,10 @@ fn load_rejects_bad_schema_version() {
 fn save_atomic_round_trips_and_is_atomic() {
     let dir = tempdir_like("save-roundtrip");
     let root_a = real_dir(&dir, "proj-a");
-    // Canonicalize so the round-trip deep-equals: load() canonicalizes
-    // each root's path, so the saved registry must already hold canonical
-    // paths for save -> reload to compare equal (Windows adds the `\\?\`
-    // verbatim prefix on canonicalize).
-    let root_a = root_a.canonicalize().expect("canonicalize root-a");
+    // Validate so the round-trip deep-equals: load() validates each root's
+    // path, so the saved registry must already hold validated paths for
+    // save -> reload to compare equal.
+    let root_a = validate_root_path(&root_a).expect("validate root-a");
     let file = dir.join("projects.json");
 
     // A stale existing file must be replaced.
@@ -353,7 +353,9 @@ fn migration_backup_is_owner_only() {
     let file = dir.join("projects.json");
     fs::write(&file, br#"{"schemaVersion":1,"projects":[]}"#).unwrap();
     fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
-    FileProjectRegistry::empty().save_atomic(&file).expect("save");
+    FileProjectRegistry::empty()
+        .save_atomic(&file)
+        .expect("save");
     let backups = pre_migration_backups(&dir);
     assert_eq!(backups.len(), 1);
     let mode = fs::metadata(&backups[0]).unwrap().permissions().mode() & 0o777;
@@ -372,7 +374,10 @@ fn save_atomic_refuses_to_overwrite_a_newer_schema_file() {
         .save_atomic(&file)
         .expect_err("newer schema must not be overwritten");
     assert!(
-        matches!(err, ProjectRegistryError::BadSchemaVersion { found: 99, .. }),
+        matches!(
+            err,
+            ProjectRegistryError::BadSchemaVersion { found: 99, .. }
+        ),
         "got {err:?}"
     );
     assert_eq!(fs::read(&file).unwrap(), newer, "file untouched");
@@ -532,5 +537,72 @@ fn lenient_load_keeps_unresolvable_and_pathless_roots() {
     let reg = FileProjectRegistry::load_with(&file, RootCheck::Lenient).expect("lenient");
     assert_eq!(reg.roots().len(), 2);
     assert!(reg.roots()[1].path.as_os_str().is_empty());
+    cleanup(&dir);
+}
+
+/// A root keeps its everyday spelling. Windows `canonicalize` returns
+/// `\\?\C:\…`, and agents take the root as their working folder: Antigravity's
+/// `session/new` fails with "Internal error" on that spelling.
+#[test]
+fn validate_root_path_returns_the_everyday_spelling() {
+    let dir = tempdir_like("everyday-spelling");
+    let resolved = validate_root_path(&dir).expect("valid root");
+    assert!(
+        !resolved.to_string_lossy().starts_with(r"\\?\"),
+        "verbatim root: {}",
+        resolved.display()
+    );
+    assert!(resolved.is_absolute());
+    assert!(resolved.is_dir());
+    cleanup(&dir);
+}
+
+/// A lenient load repairs roots that older builds saved in the verbatim
+/// spelling, so every chat started in them gets a working folder agents accept.
+#[test]
+fn lenient_load_repairs_a_verbatim_root() {
+    let dir = tempdir_like("lenient-verbatim");
+    let file = dir.join("projects.json");
+    write_json(
+        &file,
+        &serde_json::json!({
+            "schemaVersion": 4,
+            "projects": [
+                { "id": "drive", "name": "Drive", "path": r"\\?\C:\work\app", "color": "blue", "isArchived": false },
+                { "id": "share", "name": "Share", "path": r"\\?\UNC\server\share\app", "color": "blue", "isArchived": false }
+            ]
+        })
+        .to_string(),
+    );
+    let reg = FileProjectRegistry::load_with(&file, RootCheck::Lenient).expect("lenient");
+    assert_eq!(reg.roots()[0].path, PathBuf::from(r"C:\work\app"));
+    assert_eq!(reg.roots()[1].path, PathBuf::from(r"\\server\share\app"));
+    cleanup(&dir);
+}
+
+/// Volume GUID roots and names that Windows would trim are left verbatim
+/// on a lenient load, so the stored path is not rewritten into a relative
+/// or sibling folder.
+#[test]
+fn lenient_load_keeps_volume_guid_and_trailing_dot_or_space_roots() {
+    const VOLUME: &str = r"\\?\Volume{26a21bda-a627-11d7-9931-806e6f6e6963}\repo";
+    let dir = tempdir_like("lenient-verbatim-guards");
+    let file = dir.join("projects.json");
+    write_json(
+        &file,
+        &serde_json::json!({
+            "schemaVersion": 4,
+            "projects": [
+                { "id": "volume", "name": "Volume", "path": VOLUME, "color": "blue", "isArchived": false },
+                { "id": "dot", "name": "Dot", "path": r"\\?\E:\app.", "color": "blue", "isArchived": false },
+                { "id": "space", "name": "Space", "path": r"\\?\C:\work\repo ", "color": "blue", "isArchived": false }
+            ]
+        })
+        .to_string(),
+    );
+    let reg = FileProjectRegistry::load_with(&file, RootCheck::Lenient).expect("lenient");
+    assert_eq!(reg.roots()[0].path, PathBuf::from(VOLUME));
+    assert_eq!(reg.roots()[1].path, PathBuf::from(r"\\?\E:\app."));
+    assert_eq!(reg.roots()[2].path, PathBuf::from(r"\\?\C:\work\repo "));
     cleanup(&dir);
 }

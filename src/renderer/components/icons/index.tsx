@@ -9,7 +9,9 @@ import {
   ArrowLeftRightIcon,
   ArrowRight02Icon,
   ArrowUp02Icon,
+  AtIcon,
   BellIcon,
+  Bookmark02Icon,
   BotIcon,
   BracesIcon,
   BrainIcon,
@@ -46,6 +48,7 @@ import {
   CopyIcon,
   CopyXIcon,
   CpuIcon,
+  CropIcon,
   Cursor01Icon,
   Delete01Icon,
   DotIcon,
@@ -100,6 +103,7 @@ import {
   ListIcon,
   LoaderCircleIcon,
   Loading02Icon,
+  LockIcon,
   MapsIcon,
   Menu01Icon,
   MessageQuestionIcon,
@@ -111,15 +115,19 @@ import {
   MoreHorizontalIcon,
   MusicNote01Icon,
   NetworkIcon,
+  Note01Icon,
   PaletteIcon,
   PanelLeftCloseIcon,
   PanelLeftIcon,
   PanelLeftOpenIcon,
   PanelRightIcon,
   PaperclipIcon as PaperclipIconData,
+  PauseIcon,
   PenTool01Icon,
   PinIcon,
+  Plug01Icon,
   PlusIcon,
+  QrCodeIcon,
   Redo02Icon,
   RefreshCcwIcon,
   RefreshCwIcon,
@@ -127,7 +135,9 @@ import {
   RepeatIcon,
   ReplaceAllIcon,
   ReplaceIcon,
+  Rotate01Icon,
   RotateCcwIcon,
+  RulerIcon,
   SaveIcon,
   ScissorsIcon,
   Search01Icon,
@@ -139,9 +149,12 @@ import {
   ShuffleIcon,
   SkullIcon,
   SlidersHorizontalIcon,
+  SmartPhone01Icon,
   SparklesIcon,
+  SquareArrowUpRightIcon,
   SquareTerminalIcon,
   StarIcon,
+  Tablet01Icon,
   Tag01Icon,
   TriangleAlertIcon,
   TypeIcon,
@@ -216,6 +229,7 @@ export const Grid3X3 = hugeIcon('Grid3X3', Grid3X3Icon)
 export const MessageSquare = hugeIcon('MessageSquare', MessageSquareIcon)
 export const Info = hugeIcon('Info', InformationCircleIcon)
 export const Sliders = hugeIcon('Sliders', SlidersHorizontalIcon)
+export const Bookmark = hugeIcon('Bookmark', Bookmark02Icon)
 export const Trash2 = hugeIcon('Trash2', Delete01Icon)
 export const Save = hugeIcon('Save', SaveIcon)
 export const VideoIcon = hugeIcon('VideoIcon', Video01Icon)
@@ -324,6 +338,8 @@ export const PanelRight = hugeIcon('PanelRight', PanelRightIcon)
 export const Paperclip = hugeIcon('Paperclip', PaperclipIconData)
 export const PenTool = hugeIcon('PenTool', PenTool01Icon)
 export const Pin = hugeIcon('Pin', PinIcon)
+/** A box with an arrow out of it: open in a window of its own. */
+export const PopOut = hugeIcon('PopOut', SquareArrowUpRightIcon)
 export const RefreshCcw = hugeIcon('RefreshCcw', RefreshCcwIcon)
 export const RefreshCw = hugeIcon('RefreshCw', RefreshCwIcon)
 export const Regex = hugeIcon('Regex', RegexIcon)
@@ -331,6 +347,14 @@ export const Repeat = hugeIcon('Repeat', RepeatIcon)
 export const Replace = hugeIcon('Replace', ReplaceIcon)
 export const ReplaceAll = hugeIcon('ReplaceAll', ReplaceAllIcon)
 export const RotateCcw = hugeIcon('RotateCcw', RotateCcwIcon)
+export const RotateCw = hugeIcon('RotateCw', Rotate01Icon)
+export const Crop = hugeIcon('Crop', CropIcon)
+export const Lock = hugeIcon('Lock', LockIcon)
+export const Pause = hugeIcon('Pause', PauseIcon)
+export const Plug = hugeIcon('Plug', Plug01Icon)
+export const Ruler = hugeIcon('Ruler', RulerIcon)
+export const Smartphone = hugeIcon('Smartphone', SmartPhone01Icon)
+export const Tablet = hugeIcon('Tablet', Tablet01Icon)
 export const Scissors = hugeIcon('Scissors', ScissorsIcon)
 export const Server = hugeIcon('Server', ServerIcon)
 export const ShieldAlert = hugeIcon('ShieldAlert', ShieldAlertIcon)
@@ -406,4 +430,7 @@ export const ChatEdit = hugeIcon('ChatEdit', ChatEdit01Icon)
 export const SearchList = hugeIcon('SearchList', SearchList01Icon)
 export const Canvas = hugeIcon('Canvas', CanvasIcon)
 export const CalendarClock = hugeIcon('CalendarClock', CalendarClockIcon)
+export const Note = hugeIcon('Note', Note01Icon)
+export const AtSign = hugeIcon('AtSign', AtIcon)
 export const Folder2 = hugeIcon('Folder2', Folder02Icon)
+export const QrCode = hugeIcon('QrCode', QrCodeIcon)

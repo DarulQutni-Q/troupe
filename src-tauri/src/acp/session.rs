@@ -24,7 +24,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{oneshot, watch};
+use tokio_util::sync::CancellationToken;
 
+use crate::acp::events::SessionModelState;
 use crate::acp::session_persistence::SessionRegistration;
 
 mod activity;
@@ -113,7 +115,7 @@ pub(crate) struct DriverState {
     /// signal sender; it is taken (set to `None`) once a cancel has been
     /// signalled, but the key remains until the turn task finishes so a
     /// concurrent turn cannot slip in during the post-cancel grace window.
-    active_turns: HashMap<String, Option<oneshot::Sender<()>>>,
+    active_turns: HashMap<String, Option<(oneshot::Sender<()>, CancellationToken)>>,
     /// Client turn id of each active turn (`None` for turnless callers).
     /// Same lifecycle as `active_turns`; read by the teardown terminator.
     active_turn_ids: HashMap<String, Option<String>>,
@@ -139,9 +141,9 @@ pub(crate) struct DriverState {
     /// agent's actual model selector id instead of hardcoding `"model"`.
     model_config_ids: HashMap<String, String>,
     /// Sessions whose model list came only from the legacy `models` field
-    /// (issue #822). Such lists are read-only: `set_model` has no protocol path
-    /// for them, so it fails fast instead of sending a bogus config-option call.
-    legacy_model_sessions: HashSet<String>,
+    /// (issue #822), with that list. `set_model` switches them with the legacy
+    /// `session/set_model` request and publishes the updated list.
+    legacy_models: HashMap<String, SessionModelState>,
     /// Per-session replay windows for in-flight `session/load` /
     /// `session/resume` requests (story 3: replay contract). While a window is
     /// open, agent-replayed history arrives as `session/update` notifications
@@ -318,6 +320,7 @@ impl Drop for ReopenReservation {
 /// to push back the idle deadline).
 pub(crate) struct TurnHandles {
     pub cancel_rx: oneshot::Receiver<()>,
+    pub cancel_token: CancellationToken,
     pub idle_rx: watch::Receiver<()>,
 }
 
@@ -556,6 +559,24 @@ impl DriverState {
         self.tool_policies.set(session_id, allowlist);
     }
 
+    /// Answer the orchestrated child session's own permission requests with
+    /// their allow-once option, until the session closes.
+    pub(crate) fn auto_approve(&mut self, session_id: String) {
+        self.tool_policies.auto_approve(session_id);
+    }
+
+    /// The host's allow-once answer for an auto-approved session, or `None`
+    /// when the request goes to the user.
+    pub(crate) fn auto_approval(
+        &self,
+        session_id: &str,
+        tool_call: &agent_client_protocol::schema::v1::ToolCallUpdate,
+        options: &[agent_client_protocol::schema::v1::PermissionOption],
+    ) -> Option<agent_client_protocol::schema::v1::RequestPermissionOutcome> {
+        self.tool_policies
+            .auto_approval(session_id, tool_call, options)
+    }
+
     /// Remember a tool call's kind and paths for a later permission request
     /// that omits them.
     pub(crate) fn note_tool_call(
@@ -565,6 +586,8 @@ impl DriverState {
         kind: Option<agent_client_protocol::schema::v1::ToolKind>,
         paths: Option<Vec<PathBuf>>,
     ) {
+        self.tool_policies
+            .note_auto_call(session_id, tool_call_id, kind);
         let root = self.subagents.root_of(session_id).to_string();
         self.tool_policies
             .note_call(&root, tool_call_id, kind, paths);
@@ -631,7 +654,7 @@ impl DriverState {
         self.session_roots.remove(session_id);
         self.ephemeral_sessions.remove(session_id);
         self.model_config_ids.remove(session_id);
-        self.legacy_model_sessions.remove(session_id);
+        self.legacy_models.remove(session_id);
         self.promotable_sessions.remove(session_id);
         self.tool_policies.forget(session_id);
         self.last_commands.forget(session_id);
@@ -662,19 +685,34 @@ impl DriverState {
         self.model_config_ids.insert(session_id, config_id);
     }
 
-    /// Mark a session whose models came only from the legacy `models` field.
-    pub(crate) fn mark_legacy_models(&mut self, session_id: String) {
-        self.legacy_model_sessions.insert(session_id);
+    /// Mark a session whose models came only from the legacy `models` field,
+    /// keeping its list.
+    pub(crate) fn mark_legacy_models(&mut self, session_id: String, models: SessionModelState) {
+        self.legacy_models.insert(session_id, models);
     }
 
     /// Clear the legacy marker (the session now resolves to config-option models).
     pub(crate) fn clear_legacy_models(&mut self, session_id: &str) {
-        self.legacy_model_sessions.remove(session_id);
+        self.legacy_models.remove(session_id);
     }
 
-    /// Whether the session's model list is legacy-only (read-only).
+    /// Whether the session's model list is legacy-only (switched with the
+    /// legacy `session/set_model` request).
     pub(crate) fn is_legacy_models(&self, session_id: &str) -> bool {
-        self.legacy_model_sessions.contains(session_id)
+        self.legacy_models.contains_key(session_id)
+    }
+
+    /// Make `model_id` the current model of a legacy-only session after the
+    /// agent accepted the switch, and return the updated list to publish.
+    /// `None` when the session is not legacy-only.
+    pub(crate) fn switch_legacy_model(
+        &mut self,
+        session_id: &str,
+        model_id: &str,
+    ) -> Option<SessionModelState> {
+        let models = self.legacy_models.get_mut(session_id)?;
+        models.current_model_id = model_id.to_string();
+        Some(models.clone())
     }
 
     /// The cached Model-selector configId for a session, if one was advertised.
@@ -848,11 +886,18 @@ impl DriverState {
         }
         self.last_active.touch();
         let (cancel_tx, cancel_rx) = oneshot::channel();
+        let cancel_token = CancellationToken::new();
         let (idle_tx, idle_rx) = watch::channel(());
-        self.active_turns
-            .insert(session_id.to_string(), Some(cancel_tx));
+        self.active_turns.insert(
+            session_id.to_string(),
+            Some((cancel_tx, cancel_token.clone())),
+        );
         self.idle_resets.insert(session_id.to_string(), idle_tx);
-        Some(TurnHandles { cancel_rx, idle_rx })
+        Some(TurnHandles {
+            cancel_rx,
+            cancel_token,
+            idle_rx,
+        })
     }
 
     /// Record the client turn id of the turn just admitted by
@@ -926,7 +971,8 @@ impl DriverState {
     /// start during the grace window). No-op if there is no active turn.
     pub(crate) fn signal_cancel(&mut self, session_id: &str) {
         if let Some(slot) = self.active_turns.get_mut(session_id) {
-            if let Some(tx) = slot.take() {
+            if let Some((tx, token)) = slot.take() {
+                token.cancel();
                 let _ = tx.send(());
             }
         }
@@ -999,6 +1045,8 @@ impl DriverState {
                     .sum::<usize>(),
             unprompted_sessions: self.unprompted.count(),
             running_background_commands: self.background_commands.running_count(),
+            // Filled by `AcpManager::agent_activity` from the orchestrator.
+            running_orchestrated_runs: 0,
             last_active_at: self.last_active.last(),
         }
     }

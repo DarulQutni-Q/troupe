@@ -36,8 +36,15 @@ export const RECONNECT_EXPEDITE_MIN_INTERVAL_MS = 1_000
 /** Bounded application round-trip probe used on every browser return signal. */
 export const RESUME_PROBE_TIMEOUT_MS = 5_000
 
-/** Bound for one session's `subscribe` during a reconnect resubscribe pass. */
+/**
+ * Bound for one session's `subscribe` during a reconnect resubscribe pass. It is
+ * a no-progress bound: while the host keeps delivering frames (a long replay)
+ * the timer re-arms, up to {@link SUBSCRIBE_MAX_MS}.
+ */
 export const RESUBSCRIBE_TIMEOUT_MS = 15_000
+
+/** Overall cap for one `subscribe` whose replay keeps making progress. */
+export const SUBSCRIBE_MAX_MS = 300_000
 
 /**
  * Exponential backoff `base * 2^attempt` capped at `maxMs`, then scaled by a
@@ -60,6 +67,17 @@ const INSTALL_TIMEOUT_MS = 330_000 // host: 120 s download + 180 s child (+ marg
 const CATALOG_TIMEOUT_MS = 90_000 // host refresh/network fetch bound 60 s (+ margin)
 const SESSION_OPEN_TIMEOUT_MS = 90_000 // host session new/reopen cap 60 s (+ grace)
 const IMPORT_SESSION_TIMEOUT_MS = 150_000 // host: 60 s replay + 30 s agent close (+ persistence, grace)
+/** Host `initialize` budget is 30 s, 120 s for Antigravity (slow process start on Windows). */
+const AGENT_SPAWN_TIMEOUT_MS = 150_000
+/** Host Antigravity usage check budget is 180 s, its agent start included. */
+const ANTIGRAVITY_USAGE_CHECK_TIMEOUT_MS = 210_000
+/**
+ * Host Git clone budget is 180 s after at most 30 s queued behind another
+ * ensure of the same repository, plus checkout verification and registration.
+ */
+const ENSURE_REPO_TIMEOUT_MS = 240_000
+/** Host `http.invoke` bound is 190 s (the 180 s git/worktree route deadline + margin). */
+const HTTP_INVOKE_TIMEOUT_MS = 200_000
 
 const FIXED_REQUEST_TIMEOUTS_MS: Partial<Record<WsRequestType, number>> = {
   install_acp_agent: INSTALL_TIMEOUT_MS,
@@ -68,6 +86,11 @@ const FIXED_REQUEST_TIMEOUTS_MS: Partial<Record<WsRequestType, number>> = {
   load_session: SESSION_OPEN_TIMEOUT_MS,
   resume_session: SESSION_OPEN_TIMEOUT_MS,
   import_agent_session: IMPORT_SESSION_TIMEOUT_MS,
+  spawn_agent: AGENT_SPAWN_TIMEOUT_MS,
+  start_antigravity_account_login: AGENT_SPAWN_TIMEOUT_MS,
+  check_antigravity_usage: ANTIGRAVITY_USAGE_CHECK_TIMEOUT_MS,
+  'projects.ensure_repo': ENSURE_REPO_TIMEOUT_MS,
+  'http.invoke': HTTP_INVOKE_TIMEOUT_MS,
   authenticate: HANDSHAKE_TIMEOUT_MS
 }
 

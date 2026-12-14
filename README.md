@@ -2,9 +2,9 @@
 
 # 🖥️ Troupe
 
-**A modern, project-aware terminal manager built with Tauri**
+**Run every coding agent from one desktop app**
 
-Troupe treats workspaces as first-class citizens, allowing you to organize terminals by project with persistent sessions, snapshots, and a clean tabbed interface. Each project also gets ACP agent chats and Git and worktree tools, and the app adds SSH sessions and remote access from your phone.
+Troupe is a free, open-source desktop app for AI coding agents. Plan, review and ship with Claude Code, Codex, Gemini CLI and more, from your desk or phone. Each project gets its own terminals, agent chats, and Git and worktree tools.
 
 [![GitHub Stars](https://img.shields.io/github/stars/gnoviawan/troupe?style=social)](https://github.com/gnoviawan/troupe/stargazers)
 [![GitHub Issues](https://img.shields.io/github/issues/gnoviawan/troupe)](https://github.com/gnoviawan/troupe/issues)
@@ -37,11 +37,12 @@ Troupe treats workspaces as first-class citizens, allowing you to organize termi
 
 | Feature                | Description                                                                                                                                                                                 |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Agent Chat**         | Chat with ACP agents such as Claude Agent, Codex, Gemini CLI, Cursor, and OpenCode in any pane, with a model picker, slash commands, `@` mentions of files and other chats, permission prompts, and a plan view |
+| **Agent Chat**         | Chat with ACP agents such as Claude Agent, Codex, Gemini CLI, Cursor, OpenCode, and Hermes Agent in any pane, with a model picker, slash commands, `@` mentions of files and other chats, permission prompts, and a plan view |
 | **Saved Chats**        | Troupe saves chats per project and lists them in the sidebar. Reopen a chat when its agent can reload a past session                                                                        |
 | **Agent Launcher**     | Start a chat from a prompt in the active pane (`Ctrl+T`), pick the agent and model, and optionally isolate the chat in a new Git worktree                                                   |
 | **Custom ACP Agents**  | Add your own ACP agents in Settings, or paste a Zed-style `agent_servers` config                                                                                                            |
 | **Terminal AI Assist** | Right-click selected terminal output and choose **Explain with AI** or **Fix Command with AI**. Suggested commands insert at the prompt without running                                     |
+| **Computer Use (Troupe Comu)** | Let ACP agents inspect accessibility trees, capture window screenshots, and operate native desktop apps on your machine with per-app approval, a virtual agent cursor, a live Stop button, and a hard guard keeping Troupe itself off-limits ([docs](docs/comu.md)) |
 
 ### 🌿 Git & Worktrees
 
@@ -79,16 +80,19 @@ Troupe treats workspaces as first-class citizens, allowing you to organize termi
 | **Code Editor**      | Built-in code editor with syntax highlighting, file buffers, dirty-state tracking, and save/reload                         |
 | **Markdown Editor**  | Rich markdown editing powered by BlockNote with a preview and source toggle and an outline for heading navigation          |
 | **Mermaid Diagrams** | Render Mermaid diagrams inline in the markdown preview                                                                     |
+| **HTML Preview**     | Live preview of HTML files next to the source (Preview / Split / Source), with unsaved edits and the page's console output |
 | **File Explorer**    | Full file tree with create, rename, delete, clipboard operations, drag-and-drop, and context menus                         |
 | **Project Search**   | Search file names and file contents from the file explorer with a bundled ripgrep. Results stream in as ripgrep finds them |
 | **File Watching**    | Live file watching for real-time updates as files change on disk                                                           |
 
 ### 🌐 Browser & Annotation
 
-| Feature                   | Description                                                                                        |
-| ------------------------- | -------------------------------------------------------------------------------------------------- |
-| **Embedded Browser Tabs** | Browse the web inside your workspace in child webview tabs, with no app switching                  |
-| **Page Annotations**      | The Agentation toolbar loads into each browser tab. Click elements, text, or areas to attach notes |
+| Feature                      | Description                                                                                                                        |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| **Embedded Browser Tabs**    | Browse the web inside your workspace in child webview tabs, with no app switching                                                  |
+| **Start Page**               | New browser tabs list running local dev servers and recent pages                                                                   |
+| **Page Zoom & Device Sizes** | Zoom each browser tab from 50% to 200%, and preview pages at tablet and phone sizes                                                |
+| **Page Annotations**         | Click **Annotate page** in a browser tab to comment on elements, mark areas, place ruler guides for an agent, and copy screenshots to the clipboard |
 
 ### ⚡ Power User Tools
 
@@ -177,7 +181,7 @@ brew install --cask termul
 curl -fsSL https://raw.githubusercontent.com/gnoviawan/troupe/main/scripts/install.sh | bash
 ```
 
-Windows users should install the `.exe` or `.msi` from [GitHub Releases](https://github.com/gnoviawan/troupe/releases). Manual DMG downloads in a browser may still hit Gatekeeper, so macOS users should prefer Homebrew or curl.
+Windows users should install the `.exe` or `.msi` from [GitHub Releases](https://github.com/gnoviawan/troupe/releases). macOS builds require macOS 13.3 (Ventura) or later (named browser-automation profiles require macOS 14+); manual DMG downloads in a browser may still hit Gatekeeper, so macOS users should prefer Homebrew or curl.
 
 ## 🚀 Getting Started
 
@@ -200,6 +204,8 @@ Windows users should install the `.exe` or `.msi` from [GitHub Releases](https:/
 
 <details>
 <summary>macOS</summary>
+
+- macOS 13.3 (Ventura) or later (macOS 14+ for named browser-automation profiles)
 
 ```bash
 xcode-select --install
@@ -422,6 +428,7 @@ This project is licensed under the MIT License — see the [LICENSE](LICENSE) fi
 - [shadcn/ui](https://ui.shadcn.com/) — UI components
 - [Tauri](https://tauri.app/) — Desktop app framework
 - [FigCraft](https://github.com/storytold/figcraft) — Canvas based on FigCraft by the ArtCraft team (MIT OR Apache-2.0)
+- [Cua](https://github.com/trycua/cua) — Computer Use (`Troupe Comu`) native desktop driver engine adapted from `cua-driver` by TryCua, MIT ([licence](comu/licenses/MIT-cua.txt))
 - [Inter](https://github.com/rsms/inter) — Font embedded in the canvas, Copyright (c) 2016 The Inter Project Authors, SIL Open Font License 1.1 ([licence](canvas/licenses/OFL-inter.txt))
 - [Noto Sans Georgian](https://github.com/notofonts/georgian) — Font embedded in the canvas, Copyright 2022 The Noto Project Authors, SIL Open Font License 1.1 ([licence](canvas/licenses/OFL-noto-sans-georgian.txt)). The canvas bundle also ships the SIL OFL 1.1 licence of each family in FigCraft's font catalog as `OFL-<family>.txt`
 - [Noto Sans Arabic](https://github.com/notofonts/arabic) — Font embedded in the canvas, Copyright 2022 The Noto Project Authors, SIL Open Font License 1.1 ([licence](canvas/licenses/OFL-noto-sans-arabic.txt)).

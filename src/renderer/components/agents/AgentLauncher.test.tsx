@@ -29,6 +29,7 @@ import {
 } from '@/lib/agents/supported-acp-agents'
 import { SKILL_PAD_DEFAULT } from '@/lib/composer/doc-to-prompt'
 import type { ConversationContexts } from '@/lib/conversation-transcript'
+import { announceRecoveredLaunchDraft } from '@/lib/launch-draft-recovery'
 import { commandToken, conversationToken, fileToken, skillToken } from '@/lib/skill-tokens'
 import { isTauriContext, type ServerCapabilityState } from '@/lib/tauri-runtime'
 import { mockAcpSession } from '@/lib/test-utils/acp'
@@ -37,6 +38,7 @@ import { agentReuseKey } from '@/stores/acp-reuse-keys'
 import type { AcpSession } from '@/stores/acp-store'
 import { hydrateOptionsCacheFromCatalog } from '@/stores/acp-store/model-catalog'
 import { useLoginTerminalSignInStore } from '@/stores/login-terminal-sign-in-store'
+import { useProjectStore } from '@/stores/project-store'
 import { useQuickChatStore } from '@/stores/quick-chat-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import { useShellLayoutStore } from '@/stores/shell-layout-store'
@@ -1563,7 +1565,7 @@ describe('AgentLauncher ACP new thread', () => {
         projectId: 'p1',
         cwd: '/work',
         program: 'npx',
-        args: ['-y', '@agentclientprotocol/codex-acp@1.12.0', '--login'],
+        args: ['-y', '@agentclientprotocol/codex-acp@2.13.0', '--login'],
         kind: 'shell',
         env: { DEVIN_AUTH: '1' }
       })
@@ -4225,6 +4227,86 @@ describe('AgentLauncher placeholder', () => {
     // sent launch never lingers for the next open.
     fireEvent.click(screen.getByLabelText('Start agent chat'))
     await waitFor(() => expect(mockPersistDelete).toHaveBeenCalledWith('last-launch-draft/p1'))
+  })
+
+  it('shows a recovered cross-computer prompt in an already hydrated composer', async () => {
+    acpStateRef.current.agentConfigs = [ACP_CONFIG]
+    mockPersistRead.mockImplementation((key: string) => {
+      if (key.startsWith('last-launch-draft/')) {
+        return Promise.resolve({ success: true as const, data: undefined })
+      }
+      return Promise.resolve({
+        success: true as const,
+        data: { agentId: 'acp-registry:claude-acp', mode: 'acp' }
+      })
+    })
+    renderLauncher()
+    await screen.findByLabelText('Agent prompt')
+    await waitFor(() => expect(mockPersistRead).toHaveBeenCalledWith('last-launch-draft/p1'))
+    expect(getComposerValue()).toBe('')
+
+    // Another pane's or project's recovery leaves this composer alone.
+    act(() => {
+      announceRecoveredLaunchDraft({ projectId: 'p1', paneId: 'other-pane', text: 'not mine' })
+      announceRecoveredLaunchDraft({ projectId: 'p2', paneId: 'pane1', text: 'not mine' })
+    })
+    expect(getComposerValue()).toBe('')
+
+    act(() => {
+      announceRecoveredLaunchDraft({ projectId: 'p1', paneId: 'pane1', text: 'recovered prompt' })
+    })
+    await waitFor(() => expect(getComposerValue()).toBe('recovered prompt'))
+  })
+
+  it('drops the previous project prompt on a project switch instead of saving it under the new one', async () => {
+    acpStateRef.current.agentConfigs = [ACP_CONFIG]
+    mockPersistRead.mockImplementation((key: string) => {
+      if (key === 'last-launch-draft/p1') {
+        return Promise.resolve({ success: true as const, data: 'p1 draft' })
+      }
+      if (key.startsWith('last-launch-draft/')) {
+        return Promise.resolve({ success: true as const, data: undefined })
+      }
+      return Promise.resolve({
+        success: true as const,
+        data: { agentId: 'acp-registry:claude-acp', mode: 'acp' }
+      })
+    })
+    const projectState = useProjectStore.getState() as {
+      activeProjectId: string
+      projects: Array<Record<string, unknown>>
+    }
+    const tree = (): React.JSX.Element => (
+      <TooltipProvider>
+        <MemoryRouter>
+          <AgentLauncher target={{ kind: 'pane', paneId: 'pane1' }} />
+        </MemoryRouter>
+      </TooltipProvider>
+    )
+    const { rerender, unmount } = render(tree())
+    await screen.findByLabelText('Agent prompt')
+    await waitFor(() => expect(getComposerValue()).toBe('p1 draft'))
+
+    projectState.projects.push({ ...projectState.projects[0], id: 'p2', path: '/work2' })
+    projectState.activeProjectId = 'p2'
+    try {
+      rerender(tree())
+      // p2 has no saved draft: the composer is empty, not showing p1's text.
+      await waitFor(() => expect(getComposerValue()).toBe(''))
+      // p1's text is kept under p1's key by the flush.
+      await waitFor(() =>
+        expect(mockPersistWrite).toHaveBeenCalledWith('last-launch-draft/p1', 'p1 draft')
+      )
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      unmount()
+      const savedUnderP2 = [...mockPersistWrite.mock.calls, ...mockPersistWriteDebounced.mock.calls]
+        .filter(([key]) => key === 'last-launch-draft/p2')
+        .map(([, value]) => value)
+      expect(savedUnderP2).not.toContain('p1 draft')
+    } finally {
+      projectState.activeProjectId = 'p1'
+      projectState.projects.splice(1)
+    }
   })
 
   it('inserts an inline command pill when a slash command is selected', async () => {

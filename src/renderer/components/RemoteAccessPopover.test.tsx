@@ -1,191 +1,237 @@
+import type { ConnectLinkStatus } from '@shared/types/generated/protocol'
 import type { RemoteStatus } from '@shared/types/ipc.types'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen, within } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { useRemoteAccessSetupStore } from '@/components/settings/remote-access/setup-store'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { useTroupeConnectStore } from '@/lib/troupe-connect/store'
+import { useRemoteStatusStore } from '@/stores/remote-status-store'
+import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import { RemoteAccessPopover } from './RemoteAccessPopover'
 
-// QR mock: expose the encoded value so tests assert the URL the QR would draw,
-// without depending on qrcode.react's SVG internals under jsdom.
-vi.mock('qrcode.react', () => ({
-  QRCodeSVG: ({ value }: { value: string }) => <div data-testid="qr" data-value={value} />
+vi.mock('@/lib/log-api', () => ({ logFrontendError: vi.fn(() => Promise.resolve()) }))
+
+vi.mock('@/lib/tauri-runtime', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/tauri-runtime')>()),
+  isTauriContext: () => true
 }))
 
-// Remote status store: `useRemoteStatus` is configurable per test; `getState`
-// is used only on the toggle-success path.
-const setStatus = vi.fn()
-vi.mock('@/stores/remote-status-store', () => ({
-  useRemoteStatus: vi.fn((): RemoteStatus | null => null),
-  useRemoteStatusStore: { getState: () => ({ setStatus }) }
+const { hostWritesRef, setAllowWrites } = vi.hoisted(() => ({
+  hostWritesRef: { current: false as boolean | null },
+  setAllowWrites: vi.fn(async () => {})
+}))
+vi.mock('@/hooks/use-host-remote-writes', () => ({
+  withDesktopRemoteLock: <T,>(run: () => Promise<T>) => run(),
+  useHostRemoteWrites: () => hostWritesRef.current,
+  useSetHostRemoteWrites: () => ({
+    saving: false,
+    error: null,
+    unavailableReason: null,
+    setAllowWrites
+  })
 }))
 
-const startMock = vi.fn()
-const stopMock = vi.fn()
-vi.mock('@/lib/api', () => ({
-  remoteServerApi: {
-    start: (...args: unknown[]) => startMock(...args),
-    stop: () => stopMock(),
-    status: vi.fn()
-  }
-}))
-
-vi.mock('@/lib/acp-history-persistence', () => ({
-  toPersistedSessionSummaries: vi.fn(() => [])
-}))
-
-// Silence sonner toasts in test output.
-vi.mock('sonner', () => ({ toast: { error: vi.fn() } }))
-
-import { useRemoteStatus } from '@/stores/remote-status-store'
-
-const RUNNING: RemoteStatus = {
-  running: true,
+const STOPPED: RemoteStatus = {
+  running: false,
   url: 'http://127.0.0.1:5123',
   port: 5123,
   bindMode: 'localhost',
   bindHost: '127.0.0.1',
-  // The host appends the bearer token as a `#token=` fragment (the form
-  // web-auth-token.ts reads); the QR and copy-link carry it verbatim.
-  tunnelUrl: 'https://foo-bar.trycloudflare.com#token=abc123',
-  allowWrites: false
+  tunnelUrl: null,
+  allowWrites: false,
+  remotePolicy: 'unrestricted'
 }
 
-function renderPopover(): ReturnType<typeof render> {
-  return render(
+const HOST: ConnectLinkStatus = {
+  connectUrl: 'https://connect.usetroupe.dev',
+  displayName: 'HOME',
+  e2eeOnly: false,
+  hostId: 'host-local',
+  linked: false,
+  relayConnected: false,
+  workspaceRoot: '/w'
+}
+
+const SESSION = {
+  connectUrl: 'https://connect.usetroupe.dev',
+  sessionToken: 't',
+  issuerPublicSpki: 'spki',
+  user: { githubUserId: 1, githubLogin: 'ana-dev', avatarUrl: null }
+}
+
+const initialize = vi.fn(async () => {})
+
+function state(over: {
+  remote?: Partial<RemoteStatus>
+  host?: Partial<ConnectLinkStatus>
+  signedIn?: boolean
+}): void {
+  useRemoteStatusStore.setState({ status: { ...STOPPED, ...over.remote } })
+  useTroupeConnectStore.setState({
+    initialize,
+    loading: false,
+    linkingHost: false,
+    session: over.signedIn ? SESSION : null,
+    hostStatus: { ...HOST, ...over.host },
+    entitlement: null,
+    fleetHosts: [],
+    quotaExceeded: null,
+    meta: null
+  })
+}
+
+function renderPopover(): HTMLElement {
+  render(
     <TooltipProvider>
       <RemoteAccessPopover />
     </TooltipProvider>
   )
+  fireEvent.click(screen.getByRole('button', { name: 'Remote access' }))
+  return screen.getByTestId('remote-access-popover')
 }
 
-/** Click the StatusBar trigger to open the Radix popover, then wait for the
- * toggle switch to mount (the content is portalled into document.body). */
-async function openPopover(): Promise<HTMLElement> {
-  const trigger = screen.getByLabelText('Remote terminal access')
-  await fireEvent.click(trigger)
-  return screen.findByRole('switch', { name: 'Toggle remote terminal access' })
-}
+const ONLINE = { signedIn: true, host: { linked: true, relayConnected: true } }
 
-const FULL_CONTROL_LABEL = 'Allow remote devices full control'
-
-beforeEach(() => {
-  vi.clearAllMocks()
-  vi.mocked(useRemoteStatus).mockReturnValue(null)
-})
-
-afterEach(() => {
-  vi.mocked(useRemoteStatus).mockReturnValue(null)
-})
-
-describe('RemoteAccessPopover', () => {
-  it('shows the globe trigger with the toggle off when no status', () => {
-    renderPopover()
-    const trigger = screen.getByLabelText('Remote terminal access')
-    expect(trigger.getAttribute('aria-pressed')).toBe('false')
-    // Popover is closed → no QR / copy-link in the DOM yet.
-    expect(screen.queryByTestId('qr')).toBeNull()
-    expect(screen.queryByText('Copy link')).toBeNull()
-  })
-
-  it('renders a QR from tunnelUrl when running (no bind selector, no URL row)', async () => {
-    vi.mocked(useRemoteStatus).mockReturnValue(RUNNING)
-    renderPopover()
-    await openPopover()
-
-    const qr = screen.getByTestId('qr')
-    expect(qr.getAttribute('data-value')).toBe(RUNNING.tunnelUrl)
-    // The simplify goal: no bind selector, no open-in-browser text row.
-    expect(screen.queryByText('Listen on')).toBeNull()
-    expect(screen.queryByText('Open in browser')).toBeNull()
-    expect(screen.getByText('Copy link')).toBeDefined()
-  })
-
-  it('shows an inline error when start fails (no QR)', async () => {
-    startMock.mockResolvedValueOnce({ success: false, error: 'tunnel down' })
-    renderPopover()
-
-    const toggle = await openPopover()
-    await fireEvent.click(toggle)
-
-    expect(await screen.findByText('tunnel down')).toBeDefined()
-    expect(screen.queryByTestId('qr')).toBeNull()
-  })
-
-  it('wraps a long unbroken error path inside the popover instead of overflowing', async () => {
-    const longPath =
-      "failed to read web auth token file 'C:\\Users\\User\\AppData\\Roaming\\com.termul-manager.app\\web-auth-token'"
-    startMock.mockResolvedValueOnce({ success: false, error: longPath })
-    renderPopover()
-
-    const toggle = await openPopover()
-    await fireEvent.click(toggle)
-
-    const message = await screen.findByText(longPath)
-    expect(message).toHaveClass('min-w-0', '[overflow-wrap:anywhere]')
-  })
-
-  it('starts remote access with no bind-mode arg on toggle on', async () => {
-    startMock.mockResolvedValueOnce({ success: true, data: RUNNING })
-    renderPopover()
-
-    const toggle = await openPopover()
-    await fireEvent.click(toggle)
-
-    // start() is called with no bindMode — the tunnel forces localhost.
-    await waitFor(() => {
-      expect(startMock).toHaveBeenCalledTimes(1)
+describe('RemoteAccessPopover (compact status popover, #2840)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    hostWritesRef.current = false
+    useRemoteAccessSetupStore.setState({
+      open: false,
+      startStep: null,
+      source: null,
+      pageIntent: null
     })
-    expect(startMock).toHaveBeenCalledWith()
-    expect(setStatus).toHaveBeenCalledWith(RUNNING)
+    useSettingsModalStore.setState({ view: null, appPage: null })
   })
 
-  it('stops remote access on toggle off', async () => {
-    vi.mocked(useRemoteStatus).mockReturnValue(RUNNING)
-    stopMock.mockResolvedValueOnce({ success: true, data: { ...RUNNING, running: false } })
-    renderPopover()
+  it('off: the status line and Set up remote access, which starts the guided flow', () => {
+    state({})
+    const popover = renderPopover()
+    expect(initialize).toHaveBeenCalled()
+    expect(popover).toHaveAttribute('data-state-name', 'not-set-up')
+    expect(within(popover).getByRole('status')).toHaveTextContent('Remote access is off')
+    // The tunnel form and the old switches left the popover.
+    expect(within(popover).queryByRole('switch')).toBeNull()
+    expect(within(popover).queryByText(/Web address|Quick|Enable remote access/)).toBeNull()
 
-    const toggle = await openPopover()
-    await fireEvent.click(toggle)
-
-    await waitFor(() => {
-      expect(stopMock).toHaveBeenCalledTimes(1)
-    })
-    expect(setStatus).toHaveBeenCalledWith({ ...RUNNING, running: false })
-  })
-
-  it('starts with full control when the user opts in first', async () => {
-    startMock.mockResolvedValueOnce({ success: true, data: { ...RUNNING, allowWrites: true } })
-    renderPopover()
-
-    const toggle = await openPopover()
-    const fullControl = screen.getByRole('switch', { name: FULL_CONTROL_LABEL })
-    expect(fullControl.getAttribute('aria-checked')).toBe('false')
-    await fireEvent.click(fullControl)
-    expect(fullControl.getAttribute('aria-checked')).toBe('true')
-    await fireEvent.click(toggle)
-
-    await waitFor(() => {
-      expect(startMock).toHaveBeenCalledWith({ allowWrites: true })
+    fireEvent.click(within(popover).getByRole('button', { name: 'Set up remote access' }))
+    expect(useRemoteAccessSetupStore.getState()).toMatchObject({
+      open: true,
+      source: 'popover',
+      startStep: null
     })
   })
 
-  it('locks the access level while sharing runs and shows the running level', async () => {
-    vi.mocked(useRemoteStatus).mockReturnValue({ ...RUNNING, allowWrites: true })
-    renderPopover()
-    await openPopover()
+  it('online, view only: Open on another device jumps to the QR step', () => {
+    state(ONLINE)
+    const popover = renderPopover()
+    expect(within(popover).getByRole('status')).toHaveTextContent('HOME is online')
+    expect(popover).toHaveTextContent(
+      'Your devices can open it at app.usetroupe.dev. They can only view.'
+    )
+    const writes = within(popover).getByRole('switch', { name: /Let my devices make changes/ })
+    expect(writes).not.toBeChecked()
+    expect(popover).toHaveTextContent('Applies right away.')
 
-    const fullControl = screen.getByRole('switch', { name: FULL_CONTROL_LABEL })
-    expect(fullControl.getAttribute('aria-checked')).toBe('true')
-    expect(fullControl).toBeDisabled()
-    expect(screen.getByText('Turn remote access off to change this.')).toBeDefined()
-    expect(screen.getByText(/Anyone who has it can control this machine/)).toBeDefined()
+    fireEvent.click(within(popover).getByRole('button', { name: 'Open on another device' }))
+    expect(useRemoteAccessSetupStore.getState()).toMatchObject({ open: true, startStep: 'open' })
   })
 
-  it('warns that a view-only link lets the holder watch, not control', async () => {
-    vi.mocked(useRemoteStatus).mockReturnValue(RUNNING)
-    renderPopover()
-    await openPopover()
+  it('the switch applies "Let my devices make changes" right away', () => {
+    state(ONLINE)
+    const popover = renderPopover()
+    fireEvent.click(within(popover).getByRole('switch', { name: /Let my devices make changes/ }))
+    expect(setAllowWrites).toHaveBeenCalledWith(true)
+  })
 
-    expect(screen.getByText(/Anyone who has it can watch your live sessions/)).toBeDefined()
-    expect(screen.queryByText(/can control this machine/)).toBeNull()
+  it('online, can make changes: the switch is on and the strip icon is lit', () => {
+    hostWritesRef.current = true
+    state(ONLINE)
+    const popover = renderPopover()
+    expect(popover).toHaveTextContent(
+      'Your devices can open it at app.usetroupe.dev and make changes.'
+    )
+    expect(
+      within(popover).getByRole('switch', { name: /Let my devices make changes/ })
+    ).toBeChecked()
+    const icon = screen.getByRole('button', { name: 'Remote access' }).querySelector('svg')
+    expect(icon?.getAttribute('class')).toContain('text-connection')
+  })
+
+  it('administrator view only: the switch is off and disabled with the reason', () => {
+    hostWritesRef.current = true
+    state({ ...ONLINE, remote: { remotePolicy: 'view-only' } })
+    const popover = renderPopover()
+    const writes = within(popover).getByRole('switch', { name: /Let my devices make changes/ })
+    expect(writes).toBeDisabled()
+    expect(writes).not.toBeChecked()
+    expect(popover).toHaveTextContent('Set to view only by your administrator.')
+  })
+
+  it('signed out while linked: Sign in with GitHub opens the flow at sign-in', () => {
+    state({ signedIn: false, host: { linked: true } })
+    const popover = renderPopover()
+    expect(within(popover).getByRole('status')).toHaveTextContent(
+      'Sign in again to keep HOME online'
+    )
+    fireEvent.click(within(popover).getByRole('button', { name: 'Sign in with GitHub' }))
+    expect(useRemoteAccessSetupStore.getState()).toMatchObject({ open: true, startStep: null })
+  })
+
+  it('web address only: Open on another device goes to the page (pairing needs it)', () => {
+    state({ remote: { running: true, tunnelUrl: 'https://foo.trycloudflare.com#token=x' } })
+    const popover = renderPopover()
+    expect(popover).toHaveTextContent(
+      'Devices you pair can open it at https://foo.trycloudflare.com.'
+    )
+    fireEvent.click(within(popover).getByRole('button', { name: 'Open on another device' }))
+    expect(useRemoteAccessSetupStore.getState().open).toBe(false)
+    expect(useSettingsModalStore.getState()).toMatchObject({
+      view: 'app',
+      appPage: 'remote-access'
+    })
+    // The page opens Add a device when it mounts (#2859 review).
+    expect(useRemoteAccessSetupStore.getState().pageIntent).toEqual({ kind: 'add-device' })
+  })
+
+  it('at the computer limit, Show my computers asks the page to focus Your computers', () => {
+    state({ signedIn: true })
+    useTroupeConnectStore.setState({
+      quotaExceeded: { plan: 'free', maxHosts: 3, activeHosts: 3, message: 'limit' }
+    })
+    const popover = renderPopover()
+    expect(within(popover).getByRole('status')).toHaveTextContent("HOME isn't linked")
+    fireEvent.click(within(popover).getByRole('button', { name: 'Show my computers' }))
+    expect(useSettingsModalStore.getState()).toMatchObject({
+      view: 'app',
+      appPage: 'remote-access'
+    })
+    expect(useRemoteAccessSetupStore.getState().pageIntent).toEqual({
+      kind: 'focus',
+      anchor: 'remote-access-computers'
+    })
+  })
+
+  it('administrator off: the status says so and offers only the settings link', () => {
+    state({ remote: { remotePolicy: 'off' } })
+    const popover = renderPopover()
+    expect(within(popover).getByRole('status')).toHaveTextContent('Remote access is turned off')
+    expect(within(popover).queryByRole('switch')).toBeNull()
+    expect(
+      within(popover)
+        .getAllByRole('button')
+        .map((b) => b.textContent)
+    ).toEqual(['Remote access settings'])
+  })
+
+  it('Remote access settings opens the page', () => {
+    state({})
+    const popover = renderPopover()
+    fireEvent.click(within(popover).getByRole('button', { name: 'Remote access settings' }))
+    expect(useSettingsModalStore.getState()).toMatchObject({
+      view: 'app',
+      appPage: 'remote-access'
+    })
   })
 })

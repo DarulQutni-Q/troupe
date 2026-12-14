@@ -1,14 +1,17 @@
 import type { ShellInfo } from '@shared/types/ipc.types'
 import { useEffect } from 'react'
 import { ConnectionStatusIndicator } from '@/components/ConnectionStatusIndicator'
-import { Folder2, GitBranch, Github, Globe, type TermulIcon } from '@/components/icons'
+import { HostSwitcher } from '@/components/HostSwitcher'
+import { Folder2, GitBranch, Github, Globe, Note, type TermulIcon } from '@/components/icons'
+import { useActiveNotesChat } from '@/components/notes/note-sources'
 import { RemoteAccessPopover } from '@/components/RemoteAccessPopover'
+import { ServerQrPopover } from '@/components/ServerQrPopover'
 import { toolStripButtonId } from '@/components/shell/column-tab-focus'
 import { logShellEvent } from '@/components/shell/shell-log'
 import { useTopRowPlatform } from '@/components/shell/top-row-context'
 import { useColumnWorkingCopy } from '@/components/shell/use-column-working-copy'
 import { useShortcutLabel } from '@/components/shell/use-shortcut-label'
-import { CountBadge } from '@/components/ui/count-badge'
+import { CountBadge, NeutralCountBadge } from '@/components/ui/count-badge'
 import { useUpdatePanelVisibility } from '@/hooks/use-app-settings'
 import { isTauriContext } from '@/lib/tauri-runtime'
 import { useFileExplorerVisible } from '@/stores/file-explorer-store'
@@ -19,6 +22,7 @@ import {
   useLastColumnTab,
   useShellLayoutStore
 } from '@/stores/shell-layout-store'
+import { useThreadNotes } from '@/stores/thread-notes-store'
 import type { Project } from '@/types/project'
 import { TerminalStripButton } from './TerminalStripButton'
 import { ToolStrip } from './ToolStrip'
@@ -26,7 +30,8 @@ import { ToolStrip } from './ToolStrip'
 const VIEWS: ReadonlyArray<{ id: ShellLastColumnTab; label: string; Icon: TermulIcon }> = [
   { id: 'explorer', label: 'Explorer', Icon: Folder2 },
   { id: 'changes', label: 'Changes', Icon: GitBranch },
-  { id: 'github', label: 'GitHub', Icon: Github }
+  { id: 'github', label: 'GitHub', Icon: Github },
+  { id: 'notes', label: 'Notes', Icon: Note }
 ]
 
 interface ShellToolStripProps {
@@ -41,7 +46,8 @@ interface ShellToolStripProps {
 
 /**
  * The shell's right edge strip (Paper "Tool strip"). Top: Explorer, Changes
- * (with the changed-file count) and GitHub, each showing the right panel on
+ * (with the changed-file count), GitHub and Notes (with the shown chat's
+ * note count, neutral: notes are not work waiting on the user), each showing the right panel on
  * that view, or hiding it when that view is already open; the open view is
  * raised. Bottom: a new Terminal tab (right-click: pick the shell) and a new
  * Browser tab on every click, and Remote access (desktop only; the web
@@ -65,6 +71,7 @@ export function ShellToolStrip({
   const changedCount = useGitStatusStore(selectChangedFileCount(cwd))
   const terminalShortcut = useShortcutLabel('worktreeOpenTerminal')
   const browserShortcut = useShortcutLabel('newBrowserTab')
+  const notesCount = useThreadNotes(useActiveNotesChat(projectId)).length
 
   // The Changes count needs the working copy tracked even while the panel is hidden.
   const trackedPath = activeProject?.isGitRepo === false || sshOpen ? '' : cwd
@@ -127,6 +134,13 @@ export function ShellToolStrip({
                       data-testid="tool-strip-changes-badge"
                       className="absolute -top-[3px] -right-1 h-4 min-w-4 text-4xs"
                     />
+                  ) : id === 'notes' && notesCount > 0 && !sshOpen ? (
+                    <NeutralCountBadge
+                      count={notesCount}
+                      max={99}
+                      data-testid="tool-strip-notes-badge"
+                      className="absolute -top-[3px] -right-1 h-4 min-w-4 text-4xs"
+                    />
                   ) : undefined
                 }
               />
@@ -155,14 +169,22 @@ export function ShellToolStrip({
             icon={<Globe size={14} aria-hidden />}
           />
         )}
-        {/* The shared-live host is desktop only; a web client shows its own
-            connection health in that slot. */}
+        {/* Host switcher is available in both renderer roots; desktop keeps
+            "This computer" first above saved remote hosts. */}
+        <HostSwitcher />
+        {/* The shared-live host is desktop only: its Remote access popover
+            shows the status line and starts "Set up remote access" while it
+            is off (#2840). A web client shows the standalone server QR popover
+            (when applicable) and its connection health in that slot. */}
         {desktop ? (
           <RemoteAccessPopover />
         ) : (
-          <div className="flex size-8 items-center justify-center">
-            <ConnectionStatusIndicator />
-          </div>
+          <>
+            <ServerQrPopover />
+            <div className="flex size-8 items-center justify-center">
+              <ConnectionStatusIndicator />
+            </div>
+          </>
         )}
       </ToolStrip.Group>
     </ToolStrip>

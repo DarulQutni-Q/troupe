@@ -221,6 +221,118 @@ describe('SettingsLayout', () => {
     expect(screen.getByText('Font row')).toHaveAttribute('data-settings-target')
   })
 
+  it('waits for a row that mounts after its page loads, then marks it', () => {
+    const frames = new Map<number, FrameRequestCallback>()
+    let nextId = 1
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      const id = nextId++
+      frames.set(id, cb)
+      return id
+    })
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+      frames.delete(id)
+    })
+    const runFrames = (): void => {
+      act(() => {
+        const pending = [...frames.entries()]
+        frames.clear()
+        for (const [, frame] of pending) frame(0)
+      })
+    }
+    function LatePages({ loaded }: { loaded: boolean }): React.JSX.Element {
+      return (
+        <>
+          <SettingsSection id="appearance">
+            <div id="setting-font">Font row</div>
+          </SettingsSection>
+          <SettingsSection id="shell">
+            {loaded && <div id="setting-shell">Shell row</div>}
+          </SettingsSection>
+        </>
+      )
+    }
+    const view = render(
+      <SettingsLayout title="Settings" categories={categories} searchIndex={searchIndex}>
+        <LatePages loaded={false} />
+      </SettingsLayout>
+    )
+
+    fireEvent.change(screen.getByRole('textbox', { name: /search settings/i }), {
+      target: { value: 'bash' }
+    })
+    fireEvent.click(within(nav()).getByRole('button', { name: /Default shell/ }))
+    runFrames()
+    runFrames()
+    expect(frames.size).toBe(1)
+
+    view.rerender(
+      <SettingsLayout title="Settings" categories={categories} searchIndex={searchIndex}>
+        <LatePages loaded />
+      </SettingsLayout>
+    )
+    runFrames()
+
+    expect(screen.getByText('Shell row')).toHaveAttribute('data-settings-target')
+    expect(window.HTMLElement.prototype.scrollIntoView).toHaveBeenCalled()
+    expect(frames.size).toBe(0)
+  })
+
+  it('drops a pending jump when the user picks another page in the rail', () => {
+    const frames = new Map<number, FrameRequestCallback>()
+    let nextId = 1
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      const id = nextId++
+      frames.set(id, cb)
+      return id
+    })
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+      frames.delete(id)
+    })
+    const runFrames = (): void => {
+      act(() => {
+        const pending = [...frames.entries()]
+        frames.clear()
+        for (const [, frame] of pending) frame(0)
+      })
+    }
+    function LatePages({ loaded }: { loaded: boolean }): React.JSX.Element {
+      return (
+        <>
+          <SettingsSection id="appearance">
+            <div id="setting-font">Font row</div>
+          </SettingsSection>
+          <SettingsSection id="shell">
+            {loaded && <div id="setting-shell">Shell row</div>}
+          </SettingsSection>
+        </>
+      )
+    }
+    const view = render(
+      <SettingsLayout title="Settings" categories={categories} searchIndex={searchIndex}>
+        <LatePages loaded={false} />
+      </SettingsLayout>
+    )
+
+    const search = screen.getByRole('textbox', { name: /search settings/i })
+    fireEvent.change(search, { target: { value: 'bash' } })
+    fireEvent.click(within(nav()).getByRole('button', { name: /Default shell/ }))
+    runFrames()
+    fireEvent.change(search, { target: { value: '' } })
+    fireEvent.click(within(nav()).getByRole('button', { name: 'Appearance' }))
+    vi.mocked(window.HTMLElement.prototype.scrollIntoView).mockClear()
+
+    view.rerender(
+      <SettingsLayout title="Settings" categories={categories} searchIndex={searchIndex}>
+        <LatePages loaded />
+      </SettingsLayout>
+    )
+    runFrames()
+
+    expect(screen.getByText('Shell row')).not.toHaveAttribute('data-settings-target')
+    expect(window.HTMLElement.prototype.scrollIntoView).not.toHaveBeenCalled()
+    expect(frames.size).toBe(0)
+  })
+
   it('cancels a pending jump when the layout unmounts', () => {
     const frames = new Map<number, FrameRequestCallback>()
     let nextId = 1
@@ -264,22 +376,34 @@ describe('SettingsLayout', () => {
     expect(within(nav()).getByRole('button', { name: 'Shell' })).toHaveFocus()
   })
 
-  it('renders a named Close button when onClose is given', () => {
+  it('renders Back to app and a named narrow Close button when onClose is given', () => {
     const onClose = vi.fn()
     renderLayout({ onClose })
 
-    const [close] = screen.getAllByRole('button', { name: 'Close Settings' })
-    fireEvent.click(close)
-    expect(onClose).toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Back to app' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Close Settings' }))
+    expect(onClose).toHaveBeenCalledTimes(2)
   })
 
-  it('marks the active page with a neutral keycap; idle rows hover at 3%', () => {
+  it('marks the active page with a 10% fill; idle rows hover at 4%', () => {
     renderLayout()
 
     const active = within(nav()).getByRole('button', { name: 'Appearance' })
     const idle = within(nav()).getByRole('button', { name: 'Shell' })
-    expect(active.className).toContain('keycap')
+    expect(active.className).toContain('bg-foreground/10')
     expect(active.className).not.toContain('bg-primary')
-    expect(idle.className).toContain('hover:bg-foreground/[0.03]')
+    expect(idle.className).toContain('hover:bg-foreground/[0.04]')
+  })
+
+  it('shows the title and subtitle in the rail when a subtitle is given', () => {
+    renderLayout({ subtitle: 'termul' })
+
+    expect(screen.getAllByText('termul').length).toBeGreaterThan(0)
+  })
+
+  it('pins a footer under the page', () => {
+    renderLayout({ footer: <p>Unsaved changes</p> })
+
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument()
   })
 })

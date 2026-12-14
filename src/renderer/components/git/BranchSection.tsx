@@ -70,8 +70,8 @@ export function BranchSection({
             variant="ghost"
             size={isMobile ? 'touch' : 'sm'}
             className={cn(
-              'px-2 font-medium text-xs flex items-center gap-1.5 max-w-[190px] truncate hover:bg-foreground/[0.03]',
-              isMobile ? 'min-h-11' : 'h-8'
+              'px-2 font-medium text-xs flex items-center gap-1.5 hover:bg-foreground/[0.03]',
+              isMobile ? 'min-h-11 min-w-0 max-w-[calc(100%-6.5rem)]' : 'h-8 max-w-[190px] truncate'
             )}
           >
             <GitBranch size={isMobile ? 14 : 13} className="text-muted-foreground shrink-0" />
@@ -120,7 +120,7 @@ export function BranchSection({
 }
 
 /**
- * "Create New Branch" dialog. Rendered at the panel root (not inside the
+ * "Create new branch" dialog. Rendered at the panel root (not inside the
  * branch dropdown) so it stays mounted across the mobile file-list/diff-view
  * swap.
  */
@@ -145,7 +145,7 @@ export function CreateBranchDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[425px]">
         <DialogHeader>
-          <DialogTitle>Create New Branch</DialogTitle>
+          <DialogTitle>Create new branch</DialogTitle>
         </DialogHeader>
         <div className="space-y-4 py-2 text-xs">
           <div className="space-y-1">
@@ -169,7 +169,7 @@ export function CreateBranchDialog({
             onClick={onCreate}
             disabled={!branchName.trim() || isMutating || isGenerating}
           >
-            Create &amp; Switch
+            Create and switch
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -178,7 +178,7 @@ export function CreateBranchDialog({
 }
 
 /**
- * "Uncommitted Changes" branch-switch confirmation: carry changes over to the
+ * "Uncommitted changes" branch-switch confirmation: carry changes over to the
  * target branch, or auto-stash → switch → pop. Rendered at the panel root so
  * it stays mounted across the mobile file-list/diff-view swap.
  */
@@ -201,7 +201,7 @@ export function BranchSwitchDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[425px]">
         <DialogHeader>
-          <DialogTitle>Uncommitted Changes</DialogTitle>
+          <DialogTitle>Uncommitted changes</DialogTitle>
         </DialogHeader>
         <div className="py-2 text-xs text-muted-foreground space-y-2">
           <p>
@@ -210,7 +210,7 @@ export function BranchSwitchDialog({
           </p>
           <ul className="list-disc pl-4 space-y-1">
             <li>
-              <strong>Bring Changes:</strong> Keep your changes and carry them over to the new
+              <strong>Bring changes:</strong> Keep your changes and carry them over to the new
               branch.
             </li>
             <li>
@@ -229,7 +229,7 @@ export function BranchSwitchDialog({
             onClick={() => onExecute('bring')}
             disabled={isMutating || isGenerating}
           >
-            Bring Changes
+            Bring changes
           </Button>
           <Button
             variant="default"

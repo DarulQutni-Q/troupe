@@ -39,9 +39,11 @@ import type {
   McpServer,
   McpToolInfo,
   MessageChunkEvent,
+  ModelsUpdateEvent,
   ModeUpdateEvent,
   PermissionOption,
   PermissionRequestEvent,
+  PermissionResolvedEvent,
   PlanEntry,
   PlanUpdateEvent,
   ProbeStatus,
@@ -78,6 +80,7 @@ import type {
   McpInstallResolvedEvent,
   PendingMcpInstall
 } from '@/lib/mcp-install-request'
+import type { SubagentUpdate } from '@/lib/subagent-update'
 import type { QueuedPrompt } from '../prompt-queue-orchestration'
 
 /** A prompt command's state while the chat waits to confirm it (AD-6). */
@@ -92,7 +95,13 @@ export type AgentSignInPrompt =
    * (spec-acp-terminal-auth). The user signs in on their own device and
    * pastes the failed localhost redirect back.
    */
-  | { kind: 'browser'; url: string }
+  | {
+      kind: 'browser'
+      url: string
+      /** The agent opened `url` itself (see `BrowserOpenRequestEvent.agentOpened`). */
+      agentOpened?: boolean
+      agentName?: string
+    }
   /**
    * The agent asked the user to visit `url` and follow `message`, which
    * carries a device code (Codex "ChatGPT (device code)"). The host holds the
@@ -118,6 +127,9 @@ export interface AgentOptionsCacheEntry {
   configOptions: SessionConfigOption[]
   updatedAt: number
 }
+
+/** How a `loadOlderMessages` call ended. */
+export type LoadOlderResult = 'loaded' | 'head' | 'failed'
 
 export interface ChatMessage {
   id: string
@@ -160,6 +172,12 @@ export interface ChatMessage {
    * device that loads it.
    */
   readOnlyGuard?: string
+  /**
+   * Structured host wake payload recorded in the prompt block's ACP `_meta`.
+   * Its presence means this user-role row is a sub-agent update event, not a
+   * user-authored turn: the timeline renders the event instead of a bubble.
+   */
+  subagentUpdate?: SubagentUpdate
   /**
    * Set on the optimistic user bubble this device appends when its user sends.
    * A replayed history turn or another device's live echo never has it, so
@@ -952,8 +970,11 @@ export interface AcpState {
   retryFailedLaunch: (sessionId: SessionId) => Promise<void>
 
   // Actions — live window (memory bounding + scroll-up lazy-load)
-  /** Lazy-load older messages from the cached full payload on scroll-up. */
-  loadOlderMessages: (sessionId: SessionId, count: number) => Promise<void>
+  /** Lazy-load older messages from the cached full payload on scroll-up.
+   *  Resolves `'head'` only when nothing older exists (the window starts at
+   *  the chat's head), `'failed'` when the load could not run (the reader may
+   *  retry), else `'loaded'`. A call while a load runs shares its result. */
+  loadOlderMessages: (sessionId: SessionId, count: number) => Promise<LoadOlderResult>
   /** Drop the per-session backfill allowance (reader returned to the live edge). */
   clearSessionBackfill: (sessionId: SessionId) => void
 
@@ -1150,10 +1171,12 @@ export interface AcpState {
   _onPlanUpdate: (e: PlanUpdateEvent) => void
   _onCommandsUpdate: (e: CommandsUpdateEvent, point?: LogPoint) => void
   _onModeUpdate: (e: ModeUpdateEvent) => void
+  _onModelsUpdate: (e: ModelsUpdateEvent) => void
   _onConfigOptionsUpdate: (e: ConfigOptionsUpdateEvent) => void
   _onSessionInfoUpdate: (e: SessionInfoUpdateEvent) => void
   _onUsageUpdate: (e: UsageUpdateEvent) => void
   _onPermissionRequest: (e: PermissionRequestEvent, eventSeq?: number) => void
+  _onPermissionResolved: (e: PermissionResolvedEvent) => void
   _onQuestionRequest: (e: AskUserQuestionEvent, eventSeq?: number) => void
   _onQuestionCancelled: (e: QuestionCancelledEvent) => void
   _onElicitationRequest: (e: ElicitationRequestEvent, eventSeq?: number) => void

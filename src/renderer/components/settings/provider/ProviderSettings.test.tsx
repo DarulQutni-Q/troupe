@@ -8,9 +8,18 @@ import { useProjectStore } from '@/stores/project-store'
 import type { Project } from '@/types/project'
 import { ProviderSettings } from './ProviderSettings'
 
-const { api, toast, admits, applyRemovedClaudeAccount } = vi.hoisted(() => ({
+const {
+  api,
+  toast,
+  admits,
+  applyProjectClaudeAccount,
+  applyRemovedClaudeAccount,
+  renewAgentCredentials
+} = vi.hoisted(() => ({
   admits: { value: true },
+  applyProjectClaudeAccount: vi.fn(),
   applyRemovedClaudeAccount: vi.fn(),
+  renewAgentCredentials: vi.fn(),
   api: {
     signInFlow: vi.fn(),
     startLinkLogin: vi.fn(),
@@ -36,7 +45,11 @@ vi.mock('@/lib/claude-accounts-api', async () => {
   return { ...actual, claudeAccountsApi: api }
 })
 vi.mock('sonner', () => ({ toast }))
-vi.mock('@/stores/claude-account-switch', () => ({ applyRemovedClaudeAccount }))
+vi.mock('@/stores/acp-store', () => ({ renewAgentCredentials }))
+vi.mock('@/stores/claude-account-switch', () => ({
+  applyProjectClaudeAccount,
+  applyRemovedClaudeAccount
+}))
 vi.mock('@/hooks/use-server-admits-remote-writes', () => ({
   useServerAdmitsRemoteWrites: () => admits.value
 }))
@@ -182,6 +195,32 @@ describe('ProviderSettings', () => {
     expect(screen.getByLabelText('Name')).toHaveValue('Team')
   })
 
+  it('Add account advises against many accounts when one is signed in already', async () => {
+    render(<ProviderSettings />)
+    await screen.findByTestId('claude-account-default')
+    fireEvent.click(screen.getByRole('button', { name: /add account/i }))
+    const notice = await screen.findByTestId('second-account-notice')
+    expect(notice).toHaveTextContent(
+      "Troupe does not recommend using many Claude accounts. A separate work account is fine. Using several accounts to get past usage limits can break Anthropic's terms and get your accounts suspended. More info"
+    )
+    expect(within(notice).getByRole('link', { name: 'More info' })).toHaveAttribute(
+      'href',
+      'https://usetroupe.dev/docs/agent-setup/claude-accounts#risks-of-switching-accounts'
+    )
+  })
+
+  it('Add account shows no advice when no account is signed in', async () => {
+    api.list.mockResolvedValue({
+      ...SNAPSHOT,
+      accounts: [{ ...SNAPSHOT.accounts[0], signedIn: false }, SNAPSHOT.accounts[1]]
+    })
+    render(<ProviderSettings />)
+    await screen.findByTestId('claude-account-default')
+    fireEvent.click(screen.getByRole('button', { name: /add account/i }))
+    expect(await screen.findByLabelText('Name')).toBeInTheDocument()
+    expect(screen.queryByTestId('second-account-notice')).not.toBeInTheDocument()
+  })
+
   it('shows a failed sign-in with Try again', async () => {
     api.login.mockRejectedValueOnce(new Error('Claude sign-in timed out'))
     render(<ProviderSettings />)
@@ -253,17 +292,88 @@ describe('ProviderSettings', () => {
     ])
   })
 
-  it('makes a signed-in account the default from its menu', async () => {
+  it('makes a signed-in account the default from its menu and restarts follower projects only', async () => {
+    useProjectStore.setState({
+      projects: [
+        { id: 'office', name: 'm-pos', color: 'blue', path: '/code/m-pos' } as Project,
+        { id: 'side', name: 'blog', color: 'green', path: '/code/blog' } as Project,
+        { id: 'lab', name: 'lab', color: 'purple', path: '/code/lab' } as Project
+      ]
+    })
     api.list.mockResolvedValue({
       ...SNAPSHOT,
       accounts: [SNAPSHOT.accounts[0], { ...SNAPSHOT.accounts[1], signedIn: true }]
     })
     api.usage.mockResolvedValue([USAGE[0], { ...USAGE[1], status: 'ok', subscriptionType: 'pro' }])
+    const order: string[] = []
+    renewAgentCredentials.mockImplementation((_cfg: string, projectId: string) => {
+      order.push(`renew:${projectId}`)
+    })
+    api.setDefault.mockImplementation(async (accountId: string) => {
+      order.push(`setDefault:${accountId}`)
+    })
+    applyProjectClaudeAccount.mockImplementation(async (projectId: string) => {
+      order.push(`apply:${projectId}`)
+    })
+
     render(<ProviderSettings />)
     await screen.findByTestId('claude-account-ab12')
     openMenu('Work')
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Make default' }))
     await waitFor(() => expect(api.setDefault).toHaveBeenCalledWith('ab12'))
+    await waitFor(() => expect(applyProjectClaudeAccount).toHaveBeenCalledTimes(2))
+    expect(renewAgentCredentials.mock.calls).toEqual([
+      ['acp-registry:claude-acp', 'side'],
+      ['acp-registry:claude-acp', 'lab']
+    ])
+    expect(applyProjectClaudeAccount.mock.calls).toEqual([
+      ['side', { credentialsRenewed: true }],
+      ['lab', { credentialsRenewed: true }]
+    ])
+    expect(order).toEqual(['renew:side', 'renew:lab', 'setDefault:ab12', 'apply:side', 'apply:lab'])
+  })
+
+  it('does not restart follower projects when making an account default fails', async () => {
+    useProjectStore.setState({
+      projects: [
+        { id: 'office', name: 'm-pos', color: 'blue', path: '/code/m-pos' } as Project,
+        { id: 'side', name: 'blog', color: 'green', path: '/code/blog' } as Project
+      ]
+    })
+    api.list.mockResolvedValue({
+      ...SNAPSHOT,
+      accounts: [SNAPSHOT.accounts[0], { ...SNAPSHOT.accounts[1], signedIn: true }]
+    })
+    api.usage.mockResolvedValue([USAGE[0], { ...USAGE[1], status: 'ok', subscriptionType: 'pro' }])
+    api.setDefault.mockRejectedValueOnce(new Error('disk full'))
+
+    render(<ProviderSettings />)
+    await screen.findByTestId('claude-account-ab12')
+    openMenu('Work')
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Make default' }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalled())
+    expect(applyProjectClaudeAccount).not.toHaveBeenCalled()
+  })
+
+  it('restarts follower projects when Make default is clicked in the Add account dialog', async () => {
+    useProjectStore.setState({
+      projects: [
+        { id: 'office', name: 'm-pos', color: 'blue', path: '/code/m-pos' } as Project,
+        { id: 'side', name: 'blog', color: 'green', path: '/code/blog' } as Project
+      ]
+    })
+    render(<ProviderSettings />)
+    await screen.findByTestId('claude-account-default')
+    fireEvent.click(screen.getByRole('button', { name: /add account/i }))
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Side' } })
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }))
+    await screen.findByText('Side is ready')
+    fireEvent.click(screen.getByRole('button', { name: 'Make default' }))
+    await waitFor(() => expect(api.setDefault).toHaveBeenCalledWith('cd34'))
+    await waitFor(() =>
+      expect(applyProjectClaudeAccount).toHaveBeenCalledWith('side', { credentialsRenewed: true })
+    )
+    expect(applyProjectClaudeAccount).toHaveBeenCalledTimes(1)
   })
 
   it('does not make a signed-out account the default and says why', async () => {
@@ -299,12 +409,27 @@ describe('ProviderSettings', () => {
     const toggle = await screen.findByRole('switch', { name: 'Switch accounts automatically' })
     expect(toggle).toHaveAttribute('aria-checked', 'true')
     expect(toggle).toHaveAccessibleDescription(
-      "When a chat reaches its account's limit, continue it on the signed-in account with the most room."
+      "When a chat reaches its account's limit, move it to another signed-in account. Off by default, because Anthropic's terms may not allow it."
     )
     api.list.mockResolvedValue({ ...SNAPSHOT, autoSwitch: false })
     fireEvent.click(toggle)
     expect(api.setAutoSwitch).toHaveBeenCalledWith(false)
     await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'))
+  })
+
+  it('turns automatic switching on on the host only after the risk warning', async () => {
+    api.list.mockResolvedValue({ ...SNAPSHOT, autoSwitch: false })
+    render(<ProviderSettings />)
+    const toggle = await screen.findByRole('switch', { name: 'Switch accounts automatically' })
+    fireEvent.click(toggle)
+    expect(await screen.findByRole('alertdialog')).toHaveAccessibleName(
+      'Switch Claude accounts automatically?'
+    )
+    expect(api.setAutoSwitch).not.toHaveBeenCalled()
+    api.list.mockResolvedValue({ ...SNAPSHOT, autoSwitch: true })
+    fireEvent.click(screen.getByRole('button', { name: 'Turn on anyway' }))
+    expect(api.setAutoSwitch).toHaveBeenCalledWith(true)
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'))
   })
 
   it('says why automatic switching did not change and shows the host state', async () => {

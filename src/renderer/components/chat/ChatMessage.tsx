@@ -1,5 +1,6 @@
 import { motion, useReducedMotion } from 'framer-motion'
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useContext, useEffect, useMemo, useState } from 'react'
+import { toast } from 'sonner'
 
 import { Attachment, AttachmentPreview, Attachments } from '@/components/ai-elements/attachments'
 import { Bubble, BubbleContent } from '@/components/ui/bubble'
@@ -7,6 +8,8 @@ import { Message, MessageContent } from '@/components/ui/message'
 import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
 import type { ContentBlock } from '@/lib/acp-api'
 import { splitLinks } from '@/lib/chat-links'
+import { parseCanvasSegments } from '@/lib/composer/canvas-tokens'
+import { parseNoteSegments } from '@/lib/composer/note-tokens'
 import {
   parseSelectionContextSegments,
   type SelectionContext,
@@ -27,8 +30,10 @@ import {
   sanitizeDisplayText
 } from '@/lib/skill-tokens'
 import { normalizePlanFenceBoundary, stripEmptyFences } from '@/lib/strip-empty-fences'
+import { messageExcerpt } from '@/lib/thread-notes/excerpt-dom'
 import { cn } from '@/lib/utils'
 import type { ChatMessage as ChatMessageType } from '@/stores/acp-store'
+import { CanvasChip } from './CanvasChip'
 import { ChatImageTile, ChatMedia, useChatImageViewer } from './ChatMedia'
 import { ConversationChip } from './ConversationChip'
 import { AgentProse } from './chat-agent-prose'
@@ -47,9 +52,12 @@ import {
 } from './MessageActions'
 import { MessageSelectHint } from './MessageSelectHint'
 import { enterMessageSelectMode, useMessageSelectMode } from './message-select-mode'
+import { MentionedNoteChip } from './NoteChip'
 import { SelectionContextChip } from './SelectionContextChip'
+import { SubagentUpdateEvent } from './SubagentUpdateEvent'
 import { CommandChipLink, SkillChipLink } from './skill-file-links'
 import { ToolChip } from './ToolChip'
+import { NoteSaveContext } from './thread-notes/use-chat-notes'
 
 // The markdown renderer moved to `chat-agent-prose.tsx` to keep this file under
 // the ~800-line limit. Re-exported so existing importers keep their paths.
@@ -74,6 +82,8 @@ function UserMessageText({ text }: { text: string }): React.JSX.Element {
     | { kind: 'context'; context: SelectionContext; index: number }
     | { kind: 'conversation'; title: string }
     | { kind: 'tool'; tool: TermulToolEntry }
+    | { kind: 'canvas'; label: string; count: number }
+    | { kind: 'note'; label: string; noteId: string }
     | { kind: 'link'; url: string }
   const flat: FlatSeg[] = []
   let hasPills = false
@@ -85,15 +95,29 @@ function UserMessageText({ text }: { text: string }): React.JSX.Element {
         hasPills = true
         continue
       }
-      for (const tseg of parseToolSegments(cseg.text)) {
-        if (tseg.kind === 'tool') {
-          flat.push(tseg)
+      for (const vseg of parseCanvasSegments(cseg.text)) {
+        if (vseg.kind === 'canvas') {
+          flat.push({ kind: 'canvas', label: vseg.ref.label, count: vseg.ref.ids.length })
           hasPills = true
           continue
         }
-        for (const lseg of splitLinks(tseg.text)) {
-          flat.push(lseg)
-          if (lseg.kind === 'link') hasPills = true
+        for (const nseg of parseNoteSegments(vseg.text)) {
+          if (nseg.kind === 'note') {
+            flat.push({ kind: 'note', label: nseg.ref.label, noteId: nseg.ref.noteId })
+            hasPills = true
+            continue
+          }
+          for (const tseg of parseToolSegments(nseg.text)) {
+            if (tseg.kind === 'tool') {
+              flat.push(tseg)
+              hasPills = true
+              continue
+            }
+            for (const lseg of splitLinks(tseg.text)) {
+              flat.push(lseg)
+              if (lseg.kind === 'link') hasPills = true
+            }
+          }
         }
       }
     }
@@ -166,6 +190,10 @@ function UserMessageText({ text }: { text: string }): React.JSX.Element {
               <ConversationChip key={`conversation-${i}`} title={seg.title} />
             ) : seg.kind === 'tool' ? (
               <ToolChip key={`tool-${i}`} tool={seg.tool} />
+            ) : seg.kind === 'canvas' ? (
+              <CanvasChip key={`canvas-${i}`} label={seg.label} count={seg.count} />
+            ) : seg.kind === 'note' ? (
+              <MentionedNoteChip key={`note-${i}`} label={seg.label} noteId={seg.noteId} />
             ) : seg.kind === 'link' ? (
               <LinkChip key={`link-${i}`} url={seg.url} />
             ) : seg.kind === 'context' ? (
@@ -396,8 +424,18 @@ function ChatMessageComponent({
   const actionsMenuId = `message-actions-menu:${message.id}`
   const openSheet = mobileActions ? () => setSheetOpen(true) : undefined
   const startSelect = (): void => enterMessageSelectMode(message.id)
+  // Touch has no floating selection bar: the actions sheet saves the whole
+  // message, and select-text mode saves the part selected in it.
+  const saveNote = useContext(NoteSaveContext)
+  const saveMessageToNotes = saveNote
+    ? () => {
+        const excerpt = messageExcerpt(message.id)
+        if (excerpt) saveNote(excerpt)
+        else toast.error('Could not save this message to Notes.')
+      }
+    : undefined
   const selectHint = selecting ? (
-    <MessageSelectHint overlayId={message.id} onDone={exitSelect} />
+    <MessageSelectHint overlayId={message.id} onDone={exitSelect} onSaveSelection={saveNote} />
   ) : null
   useEffect(() => {
     if (actionsMode === 'visible-fallback') logLongPressFallbackOnce()
@@ -410,6 +448,13 @@ function ChatMessageComponent({
   }
 
   if (isUser) {
+    if (message.subagentUpdate) {
+      return (
+        <div className="w-full">
+          <SubagentUpdateEvent update={message.subagentUpdate} promptText={text} />
+        </div>
+      )
+    }
     // Copy a display-safe string: skill/file tokens become `(name)` and command
     // tokens become `/name` so the clipboard never carries private-use
     // sentinels. Edit keeps the raw token text so the composer re-seeds with
@@ -449,6 +494,8 @@ function ChatMessageComponent({
                 align="end"
                 className="max-w-full"
                 data-selection-context-source=""
+                data-chat-message-id={message.id}
+                data-chat-message-role="user"
               >
                 <UserMessageText text={text} />
               </Bubble>
@@ -484,6 +531,7 @@ function ChatMessageComponent({
             text={copyTextForActions}
             onEdit={editForActions}
             onSelectText={startSelect}
+            onSaveToNotes={text.length > 0 ? saveMessageToNotes : undefined}
             title="Message"
             open={sheetOpen}
             onOpenChange={setSheetOpen}
@@ -521,7 +569,13 @@ function ChatMessageComponent({
             streaming caret still needs a bubble to live in while the turn is
             in progress, even before any text has arrived. */}
         {(proseText.length > 0 || streaming) && (
-          <Bubble variant="ghost" className="w-full" data-selection-context-source="">
+          <Bubble
+            variant="ghost"
+            className="w-full"
+            data-selection-context-source=""
+            data-chat-message-id={message.id}
+            data-chat-message-role="agent"
+          >
             <BubbleContent>
               <StaggerSection
                 delay={proseDelay}
@@ -588,6 +642,7 @@ function ChatMessageComponent({
           text={agentCopyText}
           onRetry={onRetry}
           onSelectText={startSelect}
+          onSaveToNotes={proseText.length > 0 ? saveMessageToNotes : undefined}
           title="Reply"
           open={sheetOpen}
           onOpenChange={setSheetOpen}

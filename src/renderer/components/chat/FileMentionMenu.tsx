@@ -1,14 +1,19 @@
 import { forwardRef, type RefObject } from 'react'
+import { NOTE_HUE } from '@/components/chat/NoteChip'
 import {
+  Canvas,
   ChevronLeft,
   File,
   Folder,
   Folder2,
+  Layers,
   MessageSquare,
+  Note,
   type TermulIcon
 } from '@/components/icons'
 import { Spinner } from '@/components/ui/spinner'
 import { formatRelativeTimeFromMs } from '@/lib/relative-time'
+import { cn } from '@/lib/utils'
 import { ComposerMenu, type ComposerMenuItem, type ComposerMenuSection } from './composer-menu'
 import type { MentionItem, MentionMenuView, MentionRow } from './mention-menu-model'
 import { useTapSelect } from './use-tap-select'
@@ -34,9 +39,19 @@ interface FileMentionMenuProps {
 function rowIcon(row: MentionRow): TermulIcon {
   switch (row.kind) {
     case 'category':
-      return row.target === 'conversations' ? MessageSquare : Folder2
+      return row.target === 'conversations'
+        ? MessageSquare
+        : row.target === 'canvas'
+          ? Canvas
+          : row.target === 'notes'
+            ? Note
+            : Folder2
+    case 'canvas-layer':
+      return Layers
     case 'conversation':
       return MessageSquare
+    case 'note':
+      return Note
     case 'file':
       return File
     case 'dir':
@@ -45,7 +60,30 @@ function rowIcon(row: MentionRow): TermulIcon {
   }
 }
 
-function conversationMeta(row: MentionRow): React.ReactNode {
+/** A note row leads with its hue dot (Paper artboard 05), not an icon. */
+function rowLeading(row: MentionRow): React.ReactNode {
+  if (row.kind !== 'note') return undefined
+  return (
+    <span
+      aria-hidden="true"
+      data-testid="note-mention-dot"
+      className={cn('size-1.5 rounded-full', NOTE_HUE[row.note.color].dot)}
+    />
+  )
+}
+
+function rowMeta(row: MentionRow): React.ReactNode {
+  if (row.kind === 'note') {
+    const { author, createdAt, kindLabel } = row.note
+    const time = formatRelativeTimeFromMs(createdAt)
+    return (
+      <>
+        <span>{kindLabel}</span>
+        <span aria-hidden="true">·</span>
+        <span className="tabular-nums">{author ? `${author} · ${time}` : time}</span>
+      </>
+    )
+  }
   if (row.kind !== 'conversation') return undefined
   const { agentName, lastActivityAt, running } = row.conversation
   return (
@@ -65,8 +103,10 @@ function toComposerItem(item: MentionItem): ComposerMenuItem {
   return {
     key: item.key,
     label: item.label,
-    description: item.description,
-    trailing: conversationMeta(row),
+    // A note's kind sits with its author and time on the right.
+    description: row.kind === 'note' ? null : item.description,
+    trailing: rowMeta(row),
+    leading: rowLeading(row),
     icon: rowIcon(row),
     iconTile: row.kind === 'category',
     drill: row.kind === 'category' || row.kind === 'dir',

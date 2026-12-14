@@ -40,7 +40,7 @@ fn ts_command_classes() -> BTreeMap<String, (String, Option<String>)> {
             let (kind, replay) = rest.trim_end_matches([',', ']']).split_once(", ")?;
             let unquote = |text: &str| text.trim_matches('\'').to_string();
             let replay = (replay != "null").then(|| unquote(replay));
-            Some((name.to_string(), (unquote(kind), replay)))
+            Some((unquote(name), (unquote(kind), replay)))
         })
         .collect()
 }
@@ -111,6 +111,9 @@ fn every_routed_request_type_has_a_class() {
         .collect();
     names.remove("panic_for_test");
     names.insert("send_prompt");
+    // SSH and remote access route by table (`t if SSH_WS_REQUESTS...`).
+    names.extend(crate::web::ws::SSH_WS_REQUESTS);
+    names.extend(crate::web::ws::LISTENERS_WS_REQUESTS);
 
     for name in &names {
         assert!(
@@ -156,6 +159,20 @@ fn only_creates_and_non_prompt_commands_enter_the_ledger() {
             "start_codex_account_login",
             "add_antigravity_account",
             "start_antigravity_account_login",
+            "check_antigravity_usage",
+            "ssh_delete_profile",
+            "ssh_duplicate_profile",
+            "ssh_import_config",
+            "ssh_session_open",
+            "ssh_session_respond_host_key",
+            "sftp_download",
+            "sftp_upload",
+            "sftp_delete",
+            "sftp_mkdir",
+            "sftp_rename",
+            "sftp_create_file",
+            "listeners_rotate_token",
+            "projects.ensure_repo",
         ])
     );
     assert!(
@@ -171,9 +188,46 @@ fn credential_bearing_kinds_are_receipt_only() {
         "respond_elicitation",
         "acp_deliver_auth_redirect",
         "finish_claude_link_login",
+        // A terminal claim and token-bearing share URLs.
+        "ssh_session_open",
+        "listeners_rotate_token",
     ] {
         assert!(!class_of(name).unwrap().1.stores_payload(), "{name}");
     }
+}
+
+#[test]
+fn an_ssh_fingerprint_never_derives_from_a_password_or_file_contents() {
+    let open = |secret: &str| {
+        Fingerprint::of(
+            "ssh_session_open",
+            &json!({"request": {"sessionId": "s1", "profileId": "p1", "cols": 80,
+                    "rows": 24, "secret": secret, "saveSecret": true}}),
+        )
+    };
+    assert_eq!(open("hunter2"), open("other"));
+    let other_session = Fingerprint::of(
+        "ssh_session_open",
+        &json!({"request": {"sessionId": "s2", "profileId": "p1"}}),
+    );
+    assert_ne!(open("hunter2"), other_session);
+
+    let answer = |trust: bool, fingerprint: &str| {
+        Fingerprint::of(
+            "ssh_session_respond_host_key",
+            &json!({"sessionId": "s1", "trust": trust, "fingerprint": fingerprint}),
+        )
+    };
+    assert_ne!(answer(true, "SHA256:a"), answer(false, "SHA256:a"));
+    assert_ne!(answer(true, "SHA256:a"), answer(true, "SHA256:b"));
+
+    let rename = |to: &str| {
+        Fingerprint::of(
+            "sftp_rename",
+            &json!({"request": {"connectionId": "s1", "oldPath": "/a", "newPath": to}}),
+        )
+    };
+    assert_ne!(rename("/b"), rename("/c"));
 }
 
 #[test]
@@ -305,5 +359,77 @@ fn the_mcp_install_commit_is_a_command_kept_out_of_the_ledger() {
             class.stores_payload()
         ),
         (ClassKind::Command, Some(Replay::Never), false, false)
+    );
+}
+
+#[test]
+fn projects_ensure_repo_fingerprint_keeps_clone_target_but_not_the_token() {
+    let fp_with_token = |tok: &str, url: &str| {
+        Fingerprint::of(
+            "projects.ensure_repo",
+            &json!({
+                "repoFullName": "gnoviawan/troupe",
+                "baseBranch": "dev",
+                "createWorktree": true,
+                "ephemeralCloneToken": { "token": tok, "expiresAtMs": 123456 },
+                "cloneBaseUrl": url
+            }),
+        )
+    };
+    assert_eq!(
+        fp_with_token("ghs_secret_1", "https://github.com"),
+        fp_with_token("ghs_refreshed_secret_2", "https://github.com"),
+        "a refreshed ephemeralCloneToken is the same command"
+    );
+    assert_ne!(
+        fp_with_token("ghs_secret_1", "https://github.com"),
+        fp_with_token("ghs_secret_1", "https://git.example.com"),
+        "a different clone host is a different repository"
+    );
+
+    let fp_no_wt = Fingerprint::of(
+        "projects.ensure_repo",
+        &json!({
+            "repoFullName": "gnoviawan/troupe",
+            "baseBranch": "dev",
+            "createWorktree": false,
+            "cloneBaseUrl": "https://github.com"
+        }),
+    );
+    assert_ne!(
+        fp_with_token("ghs_secret_1", "https://github.com"),
+        fp_no_wt,
+        "createWorktree is an identifying field"
+    );
+}
+
+#[test]
+fn store_migrate_legacy_device_is_an_idempotent_write_kept_out_of_the_ledger() {
+    let (_, class) = class_of("store_migrate_legacy_device").unwrap();
+    assert_eq!(
+        (class.kind, class.replay, class.ledgered()),
+        (ClassKind::Idempotent, None, false)
+    );
+}
+
+#[test]
+fn the_handwritten_ensure_repo_request_carries_a_valid_command_id() {
+    let fixtures: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+        "../../../../crates/troupe-protocol/fixtures/handwritten.json"
+    ))
+    .expect("handwritten.json");
+    let frame = fixtures
+        .iter()
+        .find(|e| e["file"] == "ws-request.json" && e["name"] == "projects.ensure_repo")
+        .map(|e| &e["frame"])
+        .expect("projects.ensure_repo request fixture");
+    assert!(class_of("projects.ensure_repo").unwrap().1.ledgered());
+    let command_id = frame["command_id"].as_str().expect("a ledgered request needs command_id");
+    assert!(
+        (1..=128).contains(&command_id.len())
+            && command_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+        "{command_id:?}"
     );
 }

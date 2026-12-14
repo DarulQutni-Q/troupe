@@ -67,7 +67,9 @@ mod driver;
 mod gates;
 
 mod activity;
+pub(crate) use activity::{ParentActivity, ParentActivitySource};
 mod close;
+mod discard_empty;
 mod exit;
 pub(crate) use gates::{
     gate_mcp_servers, ApiKey, AuthCredential, ConfigOptionValue, GatewayAuthInput,
@@ -78,10 +80,13 @@ mod launch;
 pub use launch::{AgentLaunch, LaunchRecipe};
 mod import_steps;
 mod native_subagents;
+mod npx_missing_bin;
+mod npx_selfheal;
 mod project_binding;
 mod reopen;
 mod reopen_gate;
 pub use reopen_gate::HostMove;
+pub use discard_empty::EmptyChatDiscard;
 mod sign_in;
 mod spawn_error;
 pub(crate) mod stderr_ring;
@@ -109,6 +114,8 @@ mod agent_tools_loop_tests;
 #[cfg(test)]
 mod background_commands_tests;
 #[cfg(test)]
+mod legacy_model_switch_tests;
+#[cfg(test)]
 mod native_subagents_loop_tests;
 #[cfg(test)]
 mod native_subagents_tests;
@@ -126,7 +133,8 @@ pub use timeouts::*;
 pub(crate) use worktree_branch::*;
 
 /// How long to wait for the agent to answer `initialize` before treating the
-/// spawn as failed (and tearing the child down).
+/// spawn as failed (and tearing the child down). Slow-starting agents get
+/// more; see [`initialize_timeout`].
 const INIT_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long to wait for `session/new` before returning an error to the caller.
 ///
@@ -169,6 +177,8 @@ pub struct NewSessionOutcome {
     /// Canonical quick-chat folder. Absent for a project chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    #[serde(skip)]
+    pub antigravity_tier: Option<String>,
 }
 
 /// Trusted server-side context attached to durable session registration.
@@ -227,6 +237,10 @@ pub struct ChildOrigin {
     pub dispatch_id: String,
     /// 1 = the chat's agent spawned the run directly.
     pub depth: u8,
+    /// The user's profile for this run allows every tool: the host answers
+    /// the child's own permission requests with their allow-once option
+    /// instead of asking in the chat. Never set from an agent's input.
+    pub auto_approve: bool,
 }
 
 /// Commands sent from Tauri command handlers to an agent's driver thread.
@@ -263,6 +277,10 @@ enum AcpCommand {
         /// Record the replayed history as durable records of the session
         /// instead of dropping it (see `import_session_history`).
         import_history: bool,
+        /// Set when reloading an orchestrated subagent's private session so the
+        /// driver marks it ephemeral and seeds its child route once `session/load`
+        /// succeeds (after replayed history is dropped).
+        child_origin: Option<ChildOrigin>,
         reply: oneshot::Sender<Result<SessionReopenOutcome, String>>,
     },
     ResumeSession {
@@ -323,13 +341,17 @@ enum AcpCommand {
         >,
     },
     /// Upsert an orchestrated subagent's record into the chat it renders in
-    /// and deliver its card (announce, change or settle + result). Sent by
-    /// the orchestrator engine to the chat's agent driver; registers no
-    /// route.
+    /// and deliver its card (announce, change, resume, or settle + result).
+    /// Sent by the orchestrator engine to the chat's agent driver; registers
+    /// no route.
     UpsertSubagent {
         record: crate::acp::subagents::Subagent,
         /// The settle result text, when this is the settle card.
         content: Option<String>,
+        /// True only for an explicit resume (`subagent_send` on an idle run),
+        /// which intentionally transitions `Idle -> Running`. Normal change
+        /// cards leave this false so a late pre-settle card cannot undo settle.
+        allow_resume: bool,
         reply: oneshot::Sender<Result<(), String>>,
     },
     /// Session ids whose workspace roots are registered on this agent's
@@ -463,6 +485,34 @@ pub struct SpawnOutcome {
     pub host_auth_ready: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stable_namespace: Option<String>,
+}
+
+/// Internal failure payload from a single [`AcpManager::spawn_attempt`] run.
+struct SpawnAttemptError {
+    message: String,
+    diagnostic: String,
+    stderr_tail: String,
+    shutdown_refused: bool,
+}
+
+impl SpawnAttemptError {
+    fn plain(message: String) -> Self {
+        Self {
+            message,
+            diagnostic: String::new(),
+            stderr_tail: String::new(),
+            shutdown_refused: false,
+        }
+    }
+
+    fn shutdown_refused(message: String) -> Self {
+        Self {
+            message,
+            diagnostic: String::new(),
+            stderr_tail: String::new(),
+            shutdown_refused: true,
+        }
+    }
 }
 
 /// What a spawn opens: the Project selects the Claude and Codex Account, and
@@ -604,6 +654,9 @@ pub struct AcpManager {
     codex_limit: std::sync::OnceLock<crate::acp::codex_limit::CodexLimitHandle>,
     antigravity_limit: std::sync::OnceLock<crate::acp::antigravity_limit::AntigravityLimitHandle>,
     reopen_gates: Arc<reopen_gate::ReopenGates>,
+    /// The orchestrator's view of the runs each agent parents (issue #2222).
+    /// Weak: the engine owns an `Arc` of this manager.
+    parent_activity: Mutex<Option<std::sync::Weak<dyn ParentActivitySource>>>,
 }
 
 impl AcpManager {
@@ -657,6 +710,7 @@ impl AcpManager {
             codex_limit: std::sync::OnceLock::new(),
             antigravity_limit: std::sync::OnceLock::new(),
             reopen_gates: Arc::default(),
+            parent_activity: Mutex::new(None),
         }
     }
 
@@ -721,6 +775,7 @@ impl AcpManager {
             codex_limit: std::sync::OnceLock::new(),
             antigravity_limit: std::sync::OnceLock::new(),
             reopen_gates: Arc::default(),
+            parent_activity: Mutex::new(None),
         }
     }
 
@@ -1080,6 +1135,12 @@ impl AcpManager {
     /// Same as [`spawn`](Self::spawn) but lets the caller supply the sink list
     /// the background driver threads into. The public [`spawn`](Self::spawn)
     /// forwards `self.sinks` unchanged.
+    ///
+    /// When an `npx`-launched agent fails on the first attempt because its
+    /// `_npx/<hash>` cache entry is damaged (missing `package.json` or broken
+    /// `node_modules`, or a `.bin` shim the shell reported missing),
+    /// [`npx_selfheal::heal_npx_cache`] validates and deletes
+    /// that single entry and retries the spawn once.
     async fn spawn_with_sinks(
         &self,
         config: AgentConfig,
@@ -1087,6 +1148,86 @@ impl AcpManager {
         sinks: Vec<Arc<dyn EventSink>>,
         command_id: Option<String>,
     ) -> Result<SpawnOutcome, String> {
+        let first_attempt_started = std::time::Instant::now();
+        let first_err = match self
+            .spawn_attempt(
+                config.clone(),
+                host_auth_ready,
+                sinks.clone(),
+                command_id.clone(),
+            )
+            .await
+        {
+            Ok(outcome) => return Ok(outcome),
+            Err(err) => err,
+        };
+
+        if !first_err.shutdown_refused && npx_selfheal::is_npx_command(&config.command) {
+            let probe_config = config.clone();
+            let probe_diagnostic = first_err.diagnostic.clone();
+            let candidate_path = match tokio::task::spawn_blocking(move || {
+                npx_selfheal::find_valid_candidate_path(&probe_config, &probe_diagnostic)
+            })
+            .await
+            {
+                Ok(path) => path,
+                Err(error) => {
+                    log::warn!("[acp] npx self-heal probe task failed: {error}");
+                    None
+                }
+            };
+
+            if let Some(canonical_target) = candidate_path {
+                // Serialize the full heal + retry sequence for this cache entry
+                // so a stale concurrent failure cannot delete an entry repaired
+                // by another spawn.
+                let _repair_gate = npx_selfheal::acquire_entry_gate(&canonical_target).await;
+                let heal_config = config.clone();
+                let heal_diagnostic = first_err.diagnostic;
+                let held_key = canonical_target.clone();
+                let disposition = match tokio::task::spawn_blocking(move || {
+                    npx_selfheal::heal_npx_cache_for_attempt(
+                        &heal_config,
+                        &heal_diagnostic,
+                        first_attempt_started,
+                        Some(&held_key),
+                    )
+                })
+                .await
+                {
+                    Ok(outcome) => outcome,
+                    Err(error) => {
+                        log::warn!("[acp] npx self-heal task failed: {error}");
+                        None
+                    }
+                };
+
+                if disposition.is_some() {
+                    return match self
+                        .spawn_attempt(config, host_auth_ready, sinks, command_id)
+                        .await
+                    {
+                        Ok(outcome) => Ok(outcome),
+                        Err(retry_err) => Err(npx_selfheal::preserve_first_stderr_tail(
+                            retry_err.message,
+                            &retry_err.stderr_tail,
+                            &first_err.stderr_tail,
+                        )),
+                    };
+                }
+            }
+        }
+
+        Err(first_err.message)
+    }
+
+    async fn spawn_attempt(
+        &self,
+        config: AgentConfig,
+        host_auth_ready: bool,
+        sinks: Vec<Arc<dyn EventSink>>,
+        command_id: Option<String>,
+    ) -> Result<SpawnOutcome, SpawnAttemptError> {
         // Fail fast once process shutdown began: the agent would register
         // (or worse, miss registration ordering) after `kill_all_checked`
         // already drained the map, leaving a driver nobody stops or joins.
@@ -1095,7 +1236,9 @@ impl AcpManager {
         // insert.
         if self.process_shutdown.load(Ordering::Acquire) {
             log::warn!("[acp] spawn refused at admission: process is shutting down");
-            return Err("agent spawn refused: process is shutting down".to_string());
+            return Err(SpawnAttemptError::shutdown_refused(
+                "agent spawn refused: process is shutting down".to_string(),
+            ));
         }
 
         let spawn_sinks = sinks.clone();
@@ -1151,7 +1294,7 @@ impl AcpManager {
                     thread_persistence,
                 );
             })
-            .map_err(|e| format!("failed to spawn agent thread: {e}"))?;
+            .map_err(|e| SpawnAttemptError::plain(format!("failed to spawn agent thread: {e}")))?;
 
         // Wait for the handshake to complete (or fail) on the driver thread.
         let (capabilities, auth_methods) = match init_rx.await {
@@ -1160,12 +1303,24 @@ impl AcpManager {
                 // Initialize failed; the driver thread is exiting. Join it off
                 // the async runtime so we never block a Tauri worker.
                 join_thread_bounded(join_handle).await;
+                let raw_tail = stderr_ring.tail();
+                let diagnostic = if raw_tail.is_empty() {
+                    e.clone()
+                } else {
+                    format!("{e}\n{raw_tail}")
+                };
                 if crate::acp::factory_key::is_factory_droid(&config) {
                     // The renderer gets the generic message (agents may echo
                     // env values); the host log keeps the specific detail.
                     log::warn!("[acp] Factory Droid initialize failed: {e}");
-                    return Err("Factory Droid initialize failed".to_string());
+                    return Err(SpawnAttemptError {
+                        message: "Factory Droid initialize failed".to_string(),
+                        diagnostic,
+                        stderr_tail: String::new(),
+                        shutdown_refused: false,
+                    });
                 }
+                let stderr_tail = stderr_ring.tail_within(DETAIL_TAIL_BYTES);
                 log_agent_failure(
                     "spawn failed",
                     agent_kind(&config),
@@ -1173,10 +1328,15 @@ impl AcpManager {
                     &format!("agent initialize failed: {e}"),
                     &stderr_ring,
                 );
-                return Err(with_stderr_tail(
-                    format!("agent initialize failed: {e}"),
-                    &stderr_ring,
-                ));
+                return Err(SpawnAttemptError {
+                    message: with_stderr_tail(
+                        format!("agent initialize failed: {e}"),
+                        &stderr_ring,
+                    ),
+                    diagnostic,
+                    stderr_tail,
+                    shutdown_refused: false,
+                });
             }
             Err(_) => {
                 // Driver thread dropped the sender without initializing (e.g.
@@ -1189,6 +1349,13 @@ impl AcpManager {
                 // program) is a definite rejection; any other start failure
                 // may be transient and stays untagged so it can be retried.
                 let definite = reason.as_deref().is_some_and(is_launch_refusal);
+                let raw_tail = stderr_ring.tail();
+                let diagnostic = match (&reason, raw_tail.is_empty()) {
+                    (Some(detail), false) => format!("{detail}\n{raw_tail}"),
+                    (Some(detail), true) => detail.clone(),
+                    (None, false) => raw_tail,
+                    (None, true) => String::new(),
+                };
                 let message = match reason {
                     Some(detail) => format!("agent failed to start: {detail}"),
                     None => "agent failed to start (process did not initialize)".to_string(),
@@ -1198,12 +1365,18 @@ impl AcpManager {
                     // toward the renderer, specific detail in the host log.
                     log::warn!("[acp] Factory Droid start failed: {message}");
                     let generic = "Factory Droid start failed";
-                    return Err(if definite {
-                        agent_unavailable(generic)
-                    } else {
-                        generic.to_string()
+                    return Err(SpawnAttemptError {
+                        message: if definite {
+                            agent_unavailable(generic)
+                        } else {
+                            generic.to_string()
+                        },
+                        diagnostic,
+                        stderr_tail: String::new(),
+                        shutdown_refused: false,
                     });
                 }
+                let stderr_tail = stderr_ring.tail_within(DETAIL_TAIL_BYTES);
                 log_agent_failure(
                     "spawn failed",
                     agent_kind(&config),
@@ -1212,10 +1385,15 @@ impl AcpManager {
                     &stderr_ring,
                 );
                 let message = with_stderr_tail(message, &stderr_ring);
-                return Err(if definite {
-                    agent_unavailable(message)
-                } else {
-                    message
+                return Err(SpawnAttemptError {
+                    message: if definite {
+                        agent_unavailable(message)
+                    } else {
+                        message
+                    },
+                    diagnostic,
+                    stderr_tail,
+                    shutdown_refused: false,
                 });
             }
         };
@@ -1241,12 +1419,16 @@ impl AcpManager {
                     "[acp] spawn refused for agent {agent_id}: process is shutting down; driver shut down without registration"
                 );
                 join_thread_bounded(join_handle).await;
-                return Err("agent spawn refused: process is shutting down".to_string());
+                return Err(SpawnAttemptError::shutdown_refused(
+                    "agent spawn refused: process is shutting down".to_string(),
+                ));
             }
             if reaped.load(Ordering::Acquire) {
                 drop(agents);
                 join_thread_bounded(join_handle).await;
                 let reason = "agent exited before it could be registered";
+                let diagnostic = stderr_ring.tail();
+                let stderr_tail = stderr_ring.tail_within(DETAIL_TAIL_BYTES);
                 log_agent_failure(
                     "spawn failed",
                     agent_kind(&config),
@@ -1254,7 +1436,12 @@ impl AcpManager {
                     reason,
                     &stderr_ring,
                 );
-                return Err(with_stderr_tail(reason.to_string(), &stderr_ring));
+                return Err(SpawnAttemptError {
+                    message: with_stderr_tail(reason.to_string(), &stderr_ring),
+                    diagnostic,
+                    stderr_tail,
+                    shutdown_refused: false,
+                });
             }
             self.host_plan_server.name_agent(&agent_id.0, &config.name);
             agents.insert(
@@ -1533,6 +1720,10 @@ impl AcpManager {
                     self.host_plan_server
                         .bind_session(&token, &outcome.session_id.0);
                 }
+                self.antigravity_agent.record_session_tier(
+                    self.agent_launch(agent_id).map(|launch| launch.antigravity),
+                    outcome.antigravity_tier.clone(),
+                );
                 self.record_launch_recipe(
                     agent_id,
                     &outcome.session_id.0,
@@ -1630,15 +1821,72 @@ impl AcpManager {
             additional_directories: directories,
             mcp_servers,
             import_history,
+            child_origin: None,
             reply,
         })
         .await;
         self.settle_reopen_plan_token(&session_key, plan_token.as_deref(), reached_agent(&outcome));
-        if outcome.is_ok() {
-            let (cwd, mcp_servers, directories) = recipe;
-            self.record_launch_recipe(agent_id, &session_key, cwd, mcp_servers, directories);
+        if let Ok(reopen) = &outcome {
+            let (orig_cwd, mcp_servers, directories) = recipe;
+            let effective_cwd = reopen.recovered_cwd.clone().unwrap_or(orig_cwd);
+            self.record_launch_recipe(
+                agent_id,
+                &session_key,
+                effective_cwd,
+                mcp_servers,
+                directories,
+            );
         }
         outcome
+    }
+
+    /// Reload an orchestrated subagent's private session on a newly spawned
+    /// child agent (`session/load`), injecting the host `troupe` MCP server
+    /// routed to the child's chat and seeding its child route once the load
+    /// succeeds.
+    pub(crate) async fn load_child_session(
+        &self,
+        agent_id: &AgentId,
+        session_id: SessionId,
+        cwd: String,
+        origin: ChildOrigin,
+    ) -> Result<SessionReopenOutcome, String> {
+        self.reject_session_owned_by_other_mid_turn(agent_id, &session_id)
+            .await?;
+        let caps = self.capabilities(agent_id)?;
+        gate_load_session(&caps)?;
+        let tx = self.command_tx(agent_id)?;
+        let (port, token, provisional_sid) = self.host_plan_server.register_session(&agent_id.0);
+        self.host_plan_server
+            .route_cards_to_chat(&token, &origin.root_session_id);
+        self.host_plan_server
+            .bind_reopen_session(&token, &session_id.0);
+        let combined = build_internal_plan_stdio(&agent_id.0, port, &token, &provisional_sid);
+        if let Err(error) = gate_mcp_servers(&caps, &combined) {
+            self.settle_reopen_plan_token(&session_id.0, Some(&token), false);
+            return Err(error);
+        }
+        let session_key = session_id.0.clone();
+        let outcome = send_command(&tx, |reply| AcpCommand::LoadSession {
+            session_id,
+            cwd,
+            additional_directories: Vec::new(),
+            mcp_servers: Some(combined),
+            import_history: false,
+            child_origin: Some(origin),
+            reply,
+        })
+        .await;
+        self.settle_reopen_plan_token(&session_key, Some(&token), reached_agent(&outcome));
+        outcome
+    }
+
+    /// Display name of a live agent, if registered.
+    pub(crate) fn agent_name(&self, agent_id: &AgentId) -> Option<String> {
+        self.agents
+            .lock()
+            .get(agent_id)
+            .map(|entry| entry.name.clone())
     }
 
     /// Resume a session. Gated on the agent's `sessionCapabilities.resume`.
@@ -1723,9 +1971,16 @@ impl AcpManager {
         })
         .await;
         self.settle_reopen_plan_token(&session_key, plan_token.as_deref(), reached_agent(&outcome));
-        if outcome.is_ok() {
-            let (cwd, mcp_servers, directories) = recipe;
-            self.record_launch_recipe(agent_id, &session_key, cwd, mcp_servers, directories);
+        if let Ok(reopen) = &outcome {
+            let (orig_cwd, mcp_servers, directories) = recipe;
+            let effective_cwd = reopen.recovered_cwd.clone().unwrap_or(orig_cwd);
+            self.record_launch_recipe(
+                agent_id,
+                &session_key,
+                effective_cwd,
+                mcp_servers,
+                directories,
+            );
         }
         outcome
     }
@@ -2103,10 +2358,33 @@ impl AcpManager {
         record: crate::acp::subagents::Subagent,
         content: Option<String>,
     ) -> Result<(), String> {
+        self.upsert_subagent_record_with(agent_id, record, content, false)
+            .await
+    }
+
+    /// Deliver an orchestrated subagent card that explicitly transitions an
+    /// idle run back to running (`subagent_send` resume).
+    pub(crate) async fn resume_subagent_record(
+        &self,
+        agent_id: &AgentId,
+        record: crate::acp::subagents::Subagent,
+    ) -> Result<(), String> {
+        self.upsert_subagent_record_with(agent_id, record, None, true)
+            .await
+    }
+
+    async fn upsert_subagent_record_with(
+        &self,
+        agent_id: &AgentId,
+        record: crate::acp::subagents::Subagent,
+        content: Option<String>,
+        allow_resume: bool,
+    ) -> Result<(), String> {
         let tx = self.command_tx(agent_id)?;
         send_command(&tx, |reply| AcpCommand::UpsertSubagent {
             record,
             content,
+            allow_resume,
             reply,
         })
         .await
@@ -2288,9 +2566,12 @@ impl AcpManager {
     }
 
     #[cfg(test)]
-    pub fn host_plan_server_for_tests(
-        &self,
-    ) -> Arc<crate::acp::host_mcp::parent::HostPlanServer> {
+    pub fn host_plan_server_for_tests(&self) -> Arc<crate::acp::host_mcp::parent::HostPlanServer> {
+        Arc::clone(&self.host_plan_server)
+    }
+
+    /// The shared host tool server, for wiring the orchestrator at install.
+    pub(crate) fn host_plan_server(&self) -> Arc<crate::acp::host_mcp::parent::HostPlanServer> {
         Arc::clone(&self.host_plan_server)
     }
 
@@ -2725,6 +3006,7 @@ impl AcpManager {
                 reopens_in_flight: 0,
                 unprompted_sessions: 0,
                 running_background_commands: 0,
+                running_orchestrated_runs: 0,
                 last_active_at: std::time::Instant::now(),
             }),
             probes: Mutex::new(0),
@@ -2820,6 +3102,7 @@ impl AcpManager {
                             models: None,
                             config_options: None,
                             cwd: None,
+                            antigravity_tier: None,
                         }));
                     }
                     AcpCommand::OwnsSession { session_id, reply } => {
@@ -2843,6 +3126,7 @@ impl AcpManager {
                             models: None,
                             config_options: None,
                             answered_by_host: false,
+                            recovered_cwd: None,
                         }));
                     }
                     _ => {}

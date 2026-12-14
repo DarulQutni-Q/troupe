@@ -182,6 +182,10 @@ pub const WS_COMMAND_CLASSES: &[(&str, CommandClass)] = &[
     ("list_antigravity_accounts", CommandClass::read()),
     ("list_antigravity_usage", CommandClass::read()),
     (
+        "check_antigravity_usage",
+        CommandClass::command(Replay::Payload),
+    ),
+    (
         "set_default_antigravity_account",
         CommandClass::idempotent(),
     ),
@@ -208,6 +212,21 @@ pub const WS_COMMAND_CLASSES: &[(&str, CommandClass)] = &[
     ("kill_agent", CommandClass::idempotent()),
     ("list_agents", CommandClass::read()),
     ("authenticate", CommandClass::read()),
+    ("get_auth_status", CommandClass::read()),
+    // The reply carries the one-time plaintext pairing code, so not even a
+    // receipt may retain it; the redemption itself remains single-use.
+    ("pairing.create", CommandClass::command(Replay::Never)),
+    ("push.config", CommandClass::read()),
+    ("push.subscribe", CommandClass::idempotent()),
+    ("push.unsubscribe", CommandClass::idempotent()),
+    ("devices.list", CommandClass::read()),
+    ("devices.revoke", CommandClass::idempotent()),
+    // The approval comparison code must not be retained even in a receipt.
+    ("devices.approve", CommandClass::command(Replay::Never)),
+    ("devices.reject", CommandClass::idempotent()),
+    ("devices.set_access", CommandClass::idempotent()),
+    // The reply carries the comparison code, so not even a receipt keeps it.
+    ("devices.request_changes", CommandClass::command(Replay::Never)),
     (
         "authenticate_agent",
         CommandClass::command(Replay::ReceiptOnly),
@@ -228,6 +247,7 @@ pub const WS_COMMAND_CLASSES: &[(&str, CommandClass)] = &[
     ("recover_session_snapshot", CommandClass::read()),
     ("get_session_cursor", CommandClass::read()),
     ("get_session_payload_tail", CommandClass::read()),
+    ("get_session_payload_before", CommandClass::read()),
     ("list_acp_catalog", CommandClass::read()),
     ("set_catalog_opt_in", CommandClass::idempotent()),
     ("fetch_acp_registry_snapshot", CommandClass::read()),
@@ -250,6 +270,10 @@ pub const WS_COMMAND_CLASSES: &[(&str, CommandClass)] = &[
     ("store_read", CommandClass::read()),
     ("store_write", CommandClass::idempotent()),
     ("store_delete", CommandClass::idempotent()),
+    // Write operation (Requirement::Write in capabilities.rs); naturally
+    // idempotent via the host's single-claim marker, and kept out of the ledger
+    // because the payload carries `legacyToken`.
+    ("store_migrate_legacy_device", CommandClass::idempotent()),
     ("add_project", CommandClass::idempotent()),
     ("update_project", CommandClass::idempotent()),
     ("remove_project", CommandClass::idempotent()),
@@ -266,6 +290,45 @@ pub const WS_COMMAND_CLASSES: &[(&str, CommandClass)] = &[
     ("canvas_mount", CommandClass::idempotent()),
     ("canvas_unmount", CommandClass::idempotent()),
     ("canvas_reply", CommandClass::idempotent()),
+    // SSH for the host-local desktop client. A command that fails on a
+    // repeat (delete, mkdir, rename, create, a transfer) replays its first
+    // answer. `ssh_session_open` and `listeners_rotate_token` answer a
+    // terminal claim or token-bearing URLs, so their resends get a receipt.
+    ("ssh_list_profiles", CommandClass::read()),
+    ("ssh_save_profile", CommandClass::idempotent()),
+    ("ssh_delete_profile", CommandClass::command(Replay::Payload)),
+    ("ssh_duplicate_profile", CommandClass::command(Replay::Payload)),
+    ("ssh_import_config", CommandClass::command(Replay::Payload)),
+    ("ssh_inspect_key", CommandClass::read()),
+    ("ssh_list_keys", CommandClass::read()),
+    ("ssh_session_open", CommandClass::command(Replay::ReceiptOnly)),
+    ("ssh_session_respond_host_key", CommandClass::command(Replay::Payload)),
+    ("ssh_session_cancel", CommandClass::idempotent()),
+    ("ssh_session_close", CommandClass::idempotent()),
+    ("ssh_session_list", CommandClass::read()),
+    ("sftp_list_dir", CommandClass::read()),
+    ("sftp_realpath", CommandClass::read()),
+    ("sftp_download", CommandClass::command(Replay::Payload)),
+    ("sftp_upload", CommandClass::command(Replay::Payload)),
+    ("sftp_delete", CommandClass::command(Replay::Payload)),
+    ("sftp_mkdir", CommandClass::command(Replay::Payload)),
+    ("sftp_rename", CommandClass::command(Replay::Payload)),
+    ("sftp_read_file", CommandClass::read()),
+    ("sftp_write_file", CommandClass::idempotent()),
+    ("sftp_create_file", CommandClass::command(Replay::Payload)),
+    ("listeners_status", CommandClass::read()),
+    ("listeners_set_lan", CommandClass::idempotent()),
+    ("listeners_set_tunnel", CommandClass::idempotent()),
+    ("listeners_rotate_token", CommandClass::command(Replay::ReceiptOnly)),
+    ("connect.status", CommandClass::read()),
+    ("connect.link", CommandClass::idempotent()),
+    ("connect.unlink", CommandClass::idempotent()),
+    ("connect.settings", CommandClass::idempotent()),
+    ("connect.github_repos", CommandClass::read()),
+    ("projects.ensure_repo", CommandClass::command(Replay::Payload)),
+    // Not ledgered on the socket: a replayed write carries its own
+    // `X-Command-Id`, which the HTTP command ledger serves inside the router.
+    ("http.invoke", CommandClass::read()),
 ];
 
 /// The class of a `/ws` request type; `None` for a type the host does not
@@ -285,7 +348,9 @@ pub fn class_of(request_type: &str) -> Option<(&'static str, CommandClass)> {
 /// The payload fields that identify WHAT a request of this type acts on:
 /// entity names only (dotted paths reach into objects). Never args, env, text,
 /// urls, tokens or any other content, so a fingerprint derives from nothing
-/// secret.
+/// secret. The one url is `projects.ensure_repo`'s `cloneBaseUrl`: it names
+/// which Git host the repository lives on, and a url carrying credentials is
+/// refused before any clone.
 fn identifying_fields(request_type: &str) -> &'static [&'static str] {
     match request_type {
         "create_session" => &["agentId", "cwd", "projectId", "kind"],
@@ -317,12 +382,24 @@ fn identifying_fields(request_type: &str) -> &'static [&'static str] {
         "add_claude_account" => &["name"],
         "finish_claude_link_login" => &["accountId"],
         "add_codex_account" | "add_antigravity_account" => &["name"],
+        "check_antigravity_usage" => &["accountId", "config.configId"],
         "start_codex_account_login" | "start_antigravity_account_login" => &[
             "accountId",
             "config.name",
             "config.command",
             "config.configId",
         ],
+        "ssh_delete_profile" | "ssh_duplicate_profile" => &["profileId"],
+        "ssh_session_open" => &["request.sessionId", "request.profileId"],
+        "ssh_session_respond_host_key" => &["sessionId", "trust", "fingerprint"],
+        "sftp_download" | "sftp_upload" => {
+            &["request.connectionId", "request.remotePath", "request.localPath"]
+        }
+        "sftp_delete" | "sftp_mkdir" | "sftp_create_file" => {
+            &["request.connectionId", "request.remotePath"]
+        }
+        "sftp_rename" => &["request.connectionId", "request.oldPath", "request.newPath"],
+        "projects.ensure_repo" => &["repoFullName", "baseBranch", "createWorktree", "cloneBaseUrl"],
         _ => &[],
     }
 }

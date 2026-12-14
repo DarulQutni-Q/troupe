@@ -34,6 +34,7 @@ vi.mock('@/stores/acp-store', () => ({
   useAcpStore: (selector: (s: Record<string, unknown>) => unknown) =>
     selector({
       sessions: {} as Record<string, unknown>,
+      messages: {} as Record<string, unknown>,
       mcpServers: Array.from({ length: mockMcpCount.current }, (_, i) => ({
         id: `mcp-${i}`,
         type: 'stdio',
@@ -112,7 +113,8 @@ function installResizeMocks(width: number): void {
       observedElements = observedElements.filter((entry) => entry.el !== el)
     }
     disconnect(): void {
-      observedElements = []
+      // Only this observer's targets: the composer runs more than one observer.
+      observedElements = observedElements.filter((entry) => entry.cb !== this.cb)
     }
   } as unknown as typeof ResizeObserver
 }

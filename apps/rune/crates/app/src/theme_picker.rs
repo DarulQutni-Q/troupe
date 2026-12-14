@@ -3,6 +3,8 @@
 //! window; Return or a press applies it to `settings/app` (`colorTheme`, `appearanceMode`);
 //! Escape, the ✕ or a press outside put the saved theme back.
 
+use ui::overlay::FieldMenu as _;
+use ui::overlay::ModalSurface;
 use rune::{El, TextEdit, col, el, icon, row, text, text_input};
 use serde_json::Value;
 use theme::Tokens;
@@ -106,7 +108,7 @@ pub fn build(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) {
                 .grow(1.0)
                 .min_w(0.0)
                 .child(
-                    text("Color Themes")
+                    text("Color themes")
                         .font(sans(14.0, 500.0, 14.0))
                         .color(c.foreground)
                         .role("heading"),
@@ -136,6 +138,7 @@ pub fn build(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) {
         );
     let field = text_input(&s.picker.query, sans(14.0, 400.0, 20.0))
         .single_line()
+        .align_y(rune::Align::Center)
         .key("picker-search")
         .label("Search themes")
         .placeholder("Search themes…".to_owned(), c.muted_foreground)
@@ -147,7 +150,7 @@ pub fn build(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) {
         .radius(6.0)
         .fill(c.secondary.alpha(0.5))
         .border(1.0, c.border)
-        .focus_ring(1.0, 0.0, c.focus_ring)
+        .focus_within_ring(1.0, -1.0, c.focus_ring)
         .autofocus()
         .on_submit(|s: &mut State, _tx: &mut rune::Tx| s.picker_key(None))
         .on_input_key(|s: &mut State, key: &rune::KeyEvent, _tx: &mut rune::Tx| {
@@ -159,7 +162,7 @@ pub fn build(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) {
             s.picker_key(step);
             true
         })
-        .on_edit(|s: &mut State| &mut s.picker.query);
+        .on_edit_menu(|s: &mut State| &mut s.picker.query);
     let search_band = col()
         .key("picker-search-band")
         .w_full()
@@ -277,7 +280,7 @@ pub fn build(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) {
         );
     }
     let panel = ui::paint::shadows(panel, &t.shadows.elevation_2xl)
-        .modal(true, |s: &mut State| s.close(KEY));
+        .modal_surface(true, |s: &mut State| s.close(KEY));
     let left = if s.layout.record.rail_expanded {
         s.width(Edge::Rail) as f32
     } else {
@@ -340,36 +343,39 @@ impl State {
         self.theme = tokens.family.as_str();
         self.dark = tokens.dark;
         self.close(KEY);
-        let settings = &mut self.sync.app_settings;
-        settings.insert("colorTheme".into(), Value::from(tokens.family.clone()));
-        settings.insert(
+        let mut updates = serde_json::Map::new();
+        updates.insert("colorTheme".into(), Value::from(tokens.family.clone()));
+        updates.insert(
             "appearanceMode".into(),
             Value::from(if tokens.dark { "dark" } else { "light" }),
         );
-        let data = Value::Object(settings.clone());
-        self.write_shared(Shared::AppSettings, data);
+        self.settings_step(model::settings::Event::UpdateSettings(updates));
     }
 
     /// A shared key was read: the theme from `settings/app`, the bindings from
     /// `settings/keyboard-shortcuts`.
     pub(crate) fn shared_loaded(&mut self, shared: Shared, value: Option<Value>) {
         match shared {
-            Shared::AppSettings => {
-                let map = match value {
-                    Some(Value::Object(map)) => map,
-                    _ => serde_json::Map::new(),
-                };
-                if let Some(family) = map.get("colorTheme").and_then(Value::as_str) {
-                    let tokens = theme::tokens(family, true);
-                    self.theme = tokens.family.as_str();
-                }
-                self.dark = map.get("appearanceMode").and_then(Value::as_str) != Some("light");
-                if let Some(k) = map.get("uiZoomLevel").and_then(Value::as_f64) {
-                    self.zoom = ui::Zoom::new(k as f32);
-                }
-                self.sync.app_settings = map;
-            }
+            Shared::AppSettings => self.settings_loaded(Ok(value)),
             Shared::Shortcuts => self.shortcuts_loaded(value),
+            Shared::PinnedCommands => self.pinned_commands_loaded(value),
+            Shared::AcpAgents => self.agents_loaded(value),
+            Shared::AcpAuthMethods => self.auth_methods_loaded(value, false),
+        }
+    }
+
+    /// A shared key holds something this client did not write: another device's fields the
+    /// host merged into ours.
+    pub(crate) fn shared_changed(&mut self, shared: Shared, value: Value) {
+        match shared {
+            Shared::AppSettings => self.settings_step(model::settings::Event::SharedChange {
+                data: Some(value),
+                system_dark: crate::settings::system_dark(),
+            }),
+            Shared::Shortcuts => self.shortcuts_loaded(Some(value)),
+            Shared::PinnedCommands => self.pinned_commands_changed(value),
+            Shared::AcpAgents => self.agents_loaded(Some(value)),
+            Shared::AcpAuthMethods => self.auth_methods_loaded(Some(value), true),
         }
     }
 }

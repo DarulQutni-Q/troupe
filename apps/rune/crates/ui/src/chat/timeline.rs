@@ -1,5 +1,5 @@
-//! The transcript's rows (`components/chat/chat-timeline.ts`): messages and tool calls merged
-//! in arrival order (`buildTimeline`), runs of thoughts joined (`consolidateThoughtGroups`),
+//! The transcript's rows (`components/chat/chat-timeline.ts`): messages, tool calls and agent
+//! switch markers merged in arrival order (`buildTimeline`), runs of thoughts joined (`consolidateThoughtGroups`),
 //! then each user turn split into the user's message, one activity row for the agent's work,
 //! and the replies that stay visible (`groupTurnActivity`).
 //!
@@ -20,6 +20,8 @@ pub enum Item {
     Tool(usize),
     /// Adjacent thoughts, by index, oldest first.
     Thoughts(Vec<usize>),
+    /// An agent switch marker; it never stays inside a turn.
+    Switch(usize),
 }
 
 /// The disclosure that folds a turn's work: thoughts, tools and narration.
@@ -33,14 +35,66 @@ pub struct Activity {
     pub attention: bool,
     /// A reply stays visible after the disclosure.
     pub has_final: bool,
+    /// Where the turn stands (`activityParentTurn`).
+    pub parent_turn: ParentTurn,
+}
+
+/// `ParentTurn`: a turn still running, ended with no user message after it, or followed by a
+/// newer user turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParentTurn {
+    Active,
+    Ended,
+    Superseded,
+}
+
+/// `activityParentTurn` for the activity row at `at`: `Active` while its turn runs, `Ended` for
+/// the latest turn (no user message after it), else `Superseded`.
+pub fn parent_turn(rows: &[Row], at: usize) -> ParentTurn {
+    let Some(RowKind::Activity(group)) = rows.get(at).map(|r| &r.kind) else { return ParentTurn::Superseded };
+    if group.active {
+        return ParentTurn::Active;
+    }
+    for (n, row) in rows.iter().enumerate().rev() {
+        match row.kind {
+            RowKind::Activity(_) => return if n == at { ParentTurn::Ended } else { ParentTurn::Superseded },
+            RowKind::User(_) => return ParentTurn::Superseded,
+            _ => {}
+        }
+    }
+    ParentTurn::Superseded
+}
+
+/// Each subagent dispatch in `rows`: its index in the session's tool calls, its parent turn
+/// and the index of the activity row holding it.
+pub fn dispatch_turns(rows: &[Row], tools: &[Object]) -> Vec<(usize, ParentTurn, usize)> {
+    let mut out = Vec::new();
+    for (n, row) in rows.iter().enumerate() {
+        let RowKind::Activity(a) = &row.kind else { continue };
+        for item in &a.items {
+            if let Item::Tool(i) = item
+                && tools.get(*i).is_some_and(is_subagent)
+            {
+                out.push((*i, a.parent_turn, n));
+            }
+        }
+    }
+    out
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum RowKind {
     User(usize),
     Activity(Activity),
-    /// A visible agent reply; `tail` ends the turn and carries its copy action.
-    Reply { index: usize, tail: bool },
+    /// A visible agent reply; `tail` ends the turn and carries its copy action. `turn` lists
+    /// the turn's agent messages (only on the tail), whose text its Copy joins (`turnText`).
+    Reply { index: usize, tail: bool, turn: Vec<usize> },
+    /// An agent switch marker, by its index in the session's switches: a row of its own
+    /// between turns.
+    Switch(usize),
+    /// The `WorktreeCreationCard` of a chat launched into a new worktree, right after the
+    /// first user message.
+    Worktree,
 }
 
 /// One transcript row with the key that names it across commits.
@@ -58,6 +112,62 @@ pub fn message_text(message: &ChatMessage) -> String {
         .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
         .filter_map(|b| b.get("text").and_then(Value::as_str))
         .collect()
+}
+
+/// `joinedTurnText`: the turn's agent text, plan fences stripped, the non-empty parts joined
+/// by a blank line; None when the turn has no text (Copy then takes the row's own text).
+#[must_use]
+pub fn turn_text(messages: &[ChatMessage], turn: &[usize]) -> Option<String> {
+    let parts: Vec<String> = turn
+        .iter()
+        .filter_map(|&i| messages.get(i))
+        .map(|m| strip_plan_fences(&message_text(m)))
+        .filter(|part| !part.is_empty())
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
+
+fn tool_ids(tools: &[Object]) -> std::collections::HashSet<&str> {
+    tools.iter().map(tool_id).collect()
+}
+
+/// Whether the timeline leaves `tool` out: a restored summary, a plan tool, a child of a call
+/// it holds (shown in its parent), or the agent's `subagent_start` whose run has its own card.
+fn hidden_tool(tool: &Object, ids: &std::collections::HashSet<&str>) -> bool {
+    tool.get("restoredSummary") == Some(&Value::Bool(true))
+        || model::acp::is_plan_tool(tool)
+        || str_field(tool, "parentToolCallId").is_some_and(|p| ids.contains(p))
+        || super::tool_results::subagent_start_run_id(tool).is_some_and(|run| ids.contains(super::tool_results::subagent_dispatch_id(&run).as_str()))
+}
+
+/// Whether `tools` alone give the timeline a row: any call it does not leave out shows in its
+/// turn's activity.
+pub fn has_visible_tool(tools: &[Object]) -> bool {
+    let ids = tool_ids(tools);
+    tools.iter().any(|tool| !hidden_tool(tool, &ids))
+}
+
+/// Whether `messages` alone give the timeline a row, without building it: a user prompt, a
+/// thought, or an agent message with text or media always shows (as its bubble, as its turn's
+/// final text, or inside the turn's activity).
+pub fn has_visible_message(messages: &[ChatMessage]) -> bool {
+    messages.iter().any(|m| match m.role {
+        Role::User | Role::Thought => true,
+        Role::Agent => has_substantive_text(m) || has_media(m),
+    })
+}
+
+/// Whether an idle session's timeline has no row, mostly without building it: a visible
+/// message, a kept tool call or a switch always makes one. Only a streaming message (a live
+/// tail keeps its row only at the end of its turn) needs the full build to tell.
+pub fn idle_rows_empty(messages: &[ChatMessage], tools: &[Object], switches: &[Value]) -> bool {
+    if !switches.is_empty() || has_visible_message(messages) || has_visible_tool(tools) {
+        return false;
+    }
+    if messages.iter().any(|m| m.streaming) {
+        return rows(messages, tools, switches, false).is_empty();
+    }
+    true
 }
 
 fn has_substantive_text(message: &ChatMessage) -> bool {
@@ -84,6 +194,10 @@ pub fn tool_id(tool: &Object) -> &str {
     str_field(tool, "toolCallId").unwrap_or("")
 }
 
+fn switch_key(record: &Value) -> String {
+    record.get("id").and_then(Value::as_str).unwrap_or("switch").to_owned()
+}
+
 fn is_subagent(tool: &Object) -> bool {
     tool.get("subagent").is_some_and(|v| !v.is_null())
 }
@@ -91,27 +205,25 @@ fn is_subagent(tool: &Object) -> bool {
 enum Entry {
     Message(usize),
     Tool(usize),
+    Switch(usize),
 }
 
 /// `buildTimeline`: seqless history first by timestamp, then by seq; source order breaks ties.
-fn build(messages: &[ChatMessage], tools: &[Object]) -> Vec<Entry> {
+fn build(messages: &[ChatMessage], tools: &[Object], switches: &[Value]) -> Vec<Entry> {
     struct Stamped {
         entry: Entry,
         seq: Option<f64>,
         ts: f64,
         order: usize,
     }
-    let ids: std::collections::HashSet<&str> = tools.iter().map(tool_id).collect();
+    let ids = tool_ids(tools);
     let mut stamped: Vec<Stamped> = messages
         .iter()
         .enumerate()
         .map(|(i, m)| Stamped { entry: Entry::Message(i), seq: m.seq, ts: m.timestamp, order: i })
         .collect();
     for (i, tool) in tools.iter().enumerate() {
-        if tool.get("restoredSummary") == Some(&Value::Bool(true)) || model::acp::is_plan_tool(tool) {
-            continue;
-        }
-        if str_field(tool, "parentToolCallId").is_some_and(|p| ids.contains(p)) {
+        if hidden_tool(tool, &ids) {
             continue;
         }
         stamped.push(Stamped {
@@ -119,6 +231,14 @@ fn build(messages: &[ChatMessage], tools: &[Object]) -> Vec<Entry> {
             seq: num(tool, "seq"),
             ts: num(tool, "timestamp").unwrap_or(0.0),
             order: 1000 + i,
+        });
+    }
+    for (i, record) in switches.iter().enumerate() {
+        stamped.push(Stamped {
+            entry: Entry::Switch(i),
+            seq: record.get("seq").and_then(Value::as_f64),
+            ts: record.get("timestamp").and_then(Value::as_f64).unwrap_or(0.0),
+            order: 2000 + i,
         });
     }
     stamped.sort_by(|a, b| match (a.seq, b.seq) {
@@ -131,9 +251,9 @@ fn build(messages: &[ChatMessage], tools: &[Object]) -> Vec<Entry> {
 }
 
 /// The rows of a session: `active_turn` while the agent's turn runs.
-pub fn rows(messages: &[ChatMessage], tools: &[Object], active_turn: bool) -> Vec<Row> {
+pub fn rows(messages: &[ChatMessage], tools: &[Object], switches: &[Value], active_turn: bool) -> Vec<Row> {
     let mut items: Vec<Item> = Vec::new();
-    for entry in build(messages, tools) {
+    for entry in build(messages, tools, switches) {
         match entry {
             Entry::Message(i) if messages[i].role == Role::Thought => match items.last_mut() {
                 Some(Item::Thoughts(run)) => run.push(i),
@@ -141,14 +261,23 @@ pub fn rows(messages: &[ChatMessage], tools: &[Object], active_turn: bool) -> Ve
             },
             Entry::Message(i) => items.push(Item::Message(i)),
             Entry::Tool(i) => items.push(Item::Tool(i)),
+            Entry::Switch(i) => items.push(Item::Switch(i)),
         }
     }
-    Grouper { messages, tools, out: Vec::new() }.group(items, active_turn)
+    let mut out = Grouper { messages, tools, switches, out: Vec::new() }.group(items, active_turn);
+    for n in 0..out.len() {
+        let turn = parent_turn(&out, n);
+        if let RowKind::Activity(a) = &mut out[n].kind {
+            a.parent_turn = turn;
+        }
+    }
+    out
 }
 
 struct Grouper<'a> {
     messages: &'a [ChatMessage],
     tools: &'a [Object],
+    switches: &'a [Value],
     out: Vec<Row>,
 }
 
@@ -158,6 +287,7 @@ impl Grouper<'_> {
             Item::Message(i) => self.messages[*i].id.clone(),
             Item::Tool(i) => tool_id(&self.tools[*i]).to_owned(),
             Item::Thoughts(run) => self.messages[run[0]].id.clone(),
+            Item::Switch(i) => switch_key(&self.switches[*i]),
         }
     }
 
@@ -173,6 +303,7 @@ impl Grouper<'_> {
             Item::Message(i) => Some(self.messages[*i].timestamp),
             Item::Tool(i) => num(&self.tools[*i], "timestamp"),
             Item::Thoughts(run) => run.iter().map(|&i| self.messages[i].timestamp).reduce(f64::max),
+            Item::Switch(_) => None,
         };
         ts.filter(|&t| t > 0.0)
     }
@@ -199,6 +330,11 @@ impl Grouper<'_> {
                         self.flush(&mut user, &mut turn, &mut turn_index, false);
                     }
                     user = Some(i);
+                }
+                // A switch flushes the open turn, as a user message does, and is its own row.
+                Item::Switch(i) => {
+                    self.flush(&mut user, &mut turn, &mut turn_index, false);
+                    self.out.push(Row { key: switch_key(&self.switches[i]), kind: RowKind::Switch(i) });
                 }
                 other => turn.push(other),
             }
@@ -263,16 +399,29 @@ impl Grouper<'_> {
             let attention = self.needs_attention(&activity);
             self.out.push(Row {
                 key,
-                kind: RowKind::Activity(Activity { items: activity, active, duration_ms, attention, has_final: !visible.is_empty() }),
+                kind: RowKind::Activity(Activity {
+                    items: activity,
+                    active,
+                    duration_ms,
+                    attention,
+                    has_final: !visible.is_empty(),
+                    parent_turn: if active { ParentTurn::Active } else { ParentTurn::Superseded },
+                }),
             });
         }
         let tail = visible
             .iter()
             .rposition(|&i| self.agent(&turn[i]).is_some_and(has_substantive_text))
             .or(visible.len().checked_sub(1));
+        let agents: Vec<usize> = turn.iter().filter_map(|item| match item {
+            Item::Message(i) if self.messages[*i].role == Role::Agent => Some(*i),
+            _ => None,
+        }).collect();
         for (n, &i) in visible.iter().enumerate() {
             let Item::Message(index) = turn[i] else { continue };
-            self.out.push(Row { key: self.messages[index].id.clone(), kind: RowKind::Reply { index, tail: Some(n) == tail } });
+            let is_tail = Some(n) == tail;
+            let turn_agents = if is_tail { agents.clone() } else { Vec::new() };
+            self.out.push(Row { key: self.messages[index].id.clone(), kind: RowKind::Reply { index, tail: is_tail, turn: turn_agents } });
         }
         turn.clear();
         *turn_index += 1;

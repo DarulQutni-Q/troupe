@@ -37,6 +37,26 @@ wire_enum! {
         // WS connection token-gate handshake (pre-auth). Distinct from
         // `authenticate_agent` (the ACP agent method).
         Authenticate = "authenticate",
+        // A signed device polls its own approval state while it is pending.
+        GetAuthStatus = "get_auth_status",
+        // A trusted full-control device or host-local operator mints a
+        // short-lived single-use pairing URL.
+        PairingCreate = "pairing.create",
+        // Trust administration for paired devices. Only an approved
+        // full-control device or the host-local operator may use these.
+        PushConfig = "push.config",
+        PushSubscribe = "push.subscribe",
+        PushUnsubscribe = "push.unsubscribe",
+        DevicesList = "devices.list",
+        DevicesRevoke = "devices.revoke",
+        DevicesApprove = "devices.approve",
+        DevicesReject = "devices.reject",
+        // Change an approved device's access (view-only <-> full-control).
+        DevicesSetAccess = "devices.set_access",
+        // An approved view-only Troupe Connect device asks to make changes and
+        // gets a fresh six-digit code to show; the owner approves it with
+        // `devices.approve`.
+        DevicesRequestChanges = "devices.request_changes",
         // ACP agent-advertised `authenticate` method (e.g. `pi_terminal_login`).
         // Post-auth request routed to `AcpManager::authenticate` on the host.
         AuthenticateAgent = "authenticate_agent",
@@ -67,6 +87,11 @@ wire_enum! {
         // messages + matching tool calls so the renderer can install the recent
         // transcript immediately and lazy-load the full payload on scroll-up.
         GetSessionPayloadTail = "get_session_payload_tail",
+        // The next older page of a transcript: `{ sessionId, beforeSeq, limit? }`.
+        // Messages at or before `beforeSeq`, at most `limit` older than the
+        // anchor. The client prepends them on scroll-up. It does not read the
+        // whole log.
+        GetSessionPayloadBefore = "get_session_payload_before",
         // CAP-6 / Story 8: host-owned ACP catalog resolution. The web client
         // resolves the catalog through `list_acp_catalog` (the host's OS/arch/
         // runtime + per-agent `SupportedAcpAgentStatus`) + `set_catalog_opt_in`
@@ -123,6 +148,7 @@ wire_enum! {
         StoreRead = "store_read",
         StoreWrite = "store_write",
         StoreDelete = "store_delete",
+        StoreMigrateLegacyDevice = "store_migrate_legacy_device",
         // Project registry commands (one host command service shared with the HTTP
         // routes `POST /projects`, `PUT /projects/{id}`, `DELETE /projects/{id}`).
         // They persist to the host's durable registry, then publish the new state to
@@ -237,9 +263,12 @@ wire_enum! {
         // Accounts with `AntigravityAccountsSnapshot` and `AntigravityAccountUsage`
         // (one `model` window per quota bucket). `list` → the snapshot.
         ListAntigravityAccounts = "list_antigravity_accounts",
-        // `{ force? }` → `{ usage: AntigravityAccountUsage[] }`. Cached 5 min on
-        // the host. A forced read still reuses one younger than 60 s.
+        // `{ force? }` → `{ usage: AntigravityAccountUsage[] }`: the last check of
+        // each Account. Never starts a check.
         ListAntigravityUsage = "list_antigravity_usage",
+        // `{ accountId, config }` → `{ usage: AntigravityAccountUsage }`: runs the
+        // agent's own `/usage` for that Account, or joins the check running now.
+        CheckAntigravityUsage = "check_antigravity_usage",
         SetDefaultAntigravityAccount = "set_default_antigravity_account",
         SetProjectAntigravityAccount = "set_project_antigravity_account",
         // `{ projectId, sessionId, accountId | null, expectedAccountId? }` →
@@ -271,14 +300,61 @@ wire_enum! {
         CanvasMount = "canvas_mount",
         CanvasUnmount = "canvas_unmount",
         CanvasReply = "canvas_reply",
+        // SSH for the host-local client of `troupe-server --desktop` (the
+        // Rune desktop app), named after the Tauri commands, with their
+        // arguments as the payload (`{ request }`, `{ profileId }`,
+        // `{ sessionId, trust, fingerprint? }`, ...). Only a `host_local`
+        // connection may send them. Session progress, host-key questions and
+        // transfer progress arrive on the `ssh` watch. A payload can carry a
+        // password or passphrase.
+        SshListProfiles = "ssh_list_profiles",
+        SshSaveProfile = "ssh_save_profile",
+        SshDeleteProfile = "ssh_delete_profile",
+        SshDuplicateProfile = "ssh_duplicate_profile",
+        SshImportConfig = "ssh_import_config",
+        SshInspectKey = "ssh_inspect_key",
+        SshListKeys = "ssh_list_keys",
+        SshSessionOpen = "ssh_session_open",
+        SshSessionRespondHostKey = "ssh_session_respond_host_key",
+        SshSessionCancel = "ssh_session_cancel",
+        SshSessionClose = "ssh_session_close",
+        SshSessionList = "ssh_session_list",
+        SftpListDir = "sftp_list_dir",
+        SftpRealpath = "sftp_realpath",
+        SftpDownload = "sftp_download",
+        SftpUpload = "sftp_upload",
+        SftpDelete = "sftp_delete",
+        SftpMkdir = "sftp_mkdir",
+        SftpRename = "sftp_rename",
+        SftpReadFile = "sftp_read_file",
+        SftpWriteFile = "sftp_write_file",
+        SftpCreateFile = "sftp_create_file",
+        // Remote access controls for the host-local client: the LAN
+        // listener, the tunnel and the remote token. Each answers the
+        // listeners' status, whose URLs carry the remote token.
+        ListenersStatus = "listeners_status",
+        ListenersSetLan = "listeners_set_lan",
+        ListenersSetTunnel = "listeners_set_tunnel",
+        ListenersRotateToken = "listeners_rotate_token",
+        // Troupe Connect host administration and remote GitHub repo cloning.
+        ConnectStatus = "connect.status",
+        ConnectLink = "connect.link",
+        ConnectUnlink = "connect.unlink",
+        ConnectSettings = "connect.settings",
+        ConnectGithubRepos = "connect.github_repos",
+        ProjectsEnsureRepo = "projects.ensure_repo",
+        // One workspace HTTP request (files, git, worktrees, projects,
+        // search) carried inside the socket, for an end-to-end encrypted
+        // Troupe Connect relay that refuses plaintext HTTP.
+        HttpInvoke = "http.invoke",
     }
 }
 
 wire_enum! {
-    /// The `type` of a `/ws` session log event. `gap` and `heartbeat` name the
+    /// The `type` of a `/ws` session log or host control event. `gap` and `heartbeat` name the
     /// top-level delivery frames. The host publishes every session-scoped ACP
-    /// event, so this list also holds the nine types after `heartbeat` that the
-    /// hand-written `WS_EVENT_TYPES` lacks.
+    /// event; the suffix after `heartbeat` holds the remaining session-scoped
+    /// and relay-level types that the hand-written `WS_EVENT_TYPES` lacks.
     pub enum WsEventType {
         AgentSpawned = "agent_spawned",
         SessionCreated = "session_created",
@@ -288,6 +364,7 @@ wire_enum! {
         ToolCall = "tool_call",
         ModeUpdate = "mode_update",
         ConfigOptionsUpdate = "config_options_update",
+        ModelsUpdate = "models_update",
         SessionInfoUpdate = "session_info_update",
         UsageUpdate = "usage_update",
         PermissionRequest = "permission_request",
@@ -306,6 +383,7 @@ wire_enum! {
         Heartbeat = "heartbeat",
         QuestionRequest = "question_request",
         QuestionCancelled = "question_cancelled",
+        PermissionResolved = "permission_resolved",
         ElicitationRequest = "elicitation_request",
         McpInstallRequest = "mcp_install_request",
         McpInstallResolved = "mcp_install_resolved",
@@ -314,13 +392,21 @@ wire_enum! {
         ClaudeLimitAction = "claude_limit_action",
         CodexLimitAction = "codex_limit_action",
         AntigravityLimitAction = "antigravity_limit_action",
+        AuthChallenge = "authChallenge",
+        RoutesChanged = "routes.changed",
+        DevicePaired = "device.paired",
+        DeviceApproved = "device.approved",
+        DeviceRevoked = "device.revoked",
+        DeviceEnrolled = "device.enrolled",
     }
 }
 
 wire_enum! {
-    /// A watch a connection can hold. `projects`, `chat_history`, `agents` and
-    /// `chat_activity` have the empty scope; `fs` and `terminals` are scoped
-    /// to a project id, `store` to a store key.
+    /// A watch a connection can hold. `projects`, `chat_history`, `agents`,
+    /// `chat_activity` and `ssh` have the empty scope; `fs` and `terminals`
+    /// are scoped to a project id, `store` to a store key,
+    /// `browser_screencast` to a tab id. Only a `host_local` connection may
+    /// watch `ssh`.
     pub enum WsWatchName {
         Projects = "projects",
         ChatHistory = "chat_history",
@@ -328,6 +414,8 @@ wire_enum! {
         Fs = "fs",
         Store = "store",
         Terminals = "terminals",
+        Ssh = "ssh",
+        BrowserScreencast = "browser_screencast",
         ChatActivity = "chat_activity",
     }
 }

@@ -1,4 +1,4 @@
-import type { CodexAccountView } from '@shared/types/codex-accounts.types'
+import { CODEX_AGENT_CONFIG_ID, type CodexAccountView } from '@shared/types/codex-accounts.types'
 import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
@@ -9,11 +9,14 @@ import { useServerAdmitsRemoteWrites } from '@/hooks/use-server-admits-remote-wr
 import { codexAccountsApi } from '@/lib/codex-accounts-api'
 import { planLabel } from '@/lib/codex-usage-format'
 import { getColorClasses } from '@/lib/colors'
+import { logFrontendError } from '@/lib/log-api'
 import { cn } from '@/lib/utils'
 import { READ_ONLY_SERVER_REASON } from '@/lib/write-gate'
-import { applyRemovedCodexAccount } from '@/stores/codex-account-switch'
+import { renewAgentCredentials } from '@/stores/acp-store'
+import { applyProjectCodexAccount, applyRemovedCodexAccount } from '@/stores/codex-account-switch'
 import { useProjectStore } from '@/stores/project-store'
 import type { ProjectColor } from '@/types/project'
+import { SETTINGS_CARD_CLASS } from '../SettingsGroup'
 import { AccountGroupFooter } from './AccountGroupFooter'
 import { AccountNameDialog } from './AccountNameDialog'
 import { toastAccountChoiceError } from './account-choice-error'
@@ -28,7 +31,7 @@ import {
   CODEX_STATUS_TONE,
   codexAccountReadiness
 } from './codex-account-status'
-import { ProviderGroupHeader } from './ProviderGroupHeader'
+import { ProviderGroup } from './ProviderGroupHeader'
 
 const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error)
@@ -67,12 +70,34 @@ export function CodexProviderSettings(): React.JSX.Element {
   const defaultAccount = accounts.find((a) => a.id === snapshot?.defaultAccountId) ?? null
   const failed = !loading && (error !== null || !snapshot)
 
+  const setDefaultAccount = async (accountId: string): Promise<void> => {
+    const followers =
+      snapshot && accountId !== snapshot.defaultAccountId
+        ? projects.filter((p) => !snapshot.projectAccounts[p.id]).map((p) => p.id)
+        : []
+    for (const projectId of followers) renewAgentCredentials(CODEX_AGENT_CONFIG_ID, projectId)
+    await codexAccountsApi.setDefault(accountId)
+    void logFrontendError({
+      level: 'info',
+      source: 'CodexProviderSettings.makeDefault',
+      message: `Default Codex account changed; restarting chats of ${followers.length} follower project${followers.length === 1 ? '' : 's'}`
+    })
+    for (const projectId of followers) {
+      void applyProjectCodexAccount(projectId, { credentialsRenewed: true })
+    }
+  }
+
   const makeDefault = async (account: CodexAccountView): Promise<void> => {
     try {
-      await codexAccountsApi.setDefault(account.id)
+      await setDefaultAccount(account.id)
       await reload()
       toast.success(`${account.name} is now the default account`)
     } catch (err) {
+      void logFrontendError({
+        level: 'warn',
+        source: 'CodexProviderSettings.makeDefault',
+        message: `Could not change the default Codex account: ${errorText(err)}`
+      })
       toastAccountChoiceError(err, 'Could not change the default account')
       await reload()
     }
@@ -114,30 +139,29 @@ export function CodexProviderSettings(): React.JSX.Element {
   const removingProjects = removing ? (projectsByAccount[removing.id] ?? []) : []
 
   return (
-    <div className="mt-8 flex flex-col gap-1" data-testid="codex-provider-settings">
-      <ProviderGroupHeader
-        iconKey="acp:codex-acp"
-        name="Codex"
-        count={
-          snapshot && !failed
-            ? accounts.length === 1
-              ? '1 account'
-              : `${accounts.length} accounts`
-            : undefined
-        }
-        lastChecked={null}
-        refreshing={refreshingUsage}
-        action={
-          canManage &&
-          !failed && (
-            <Button type="button" size="xs" variant="outline" onClick={() => setAddOpen(true)}>
-              <Plus />
-              Add account
-            </Button>
-          )
-        }
-      />
-
+    <ProviderGroup
+      data-testid="codex-provider-settings"
+      iconKey="acp:codex-acp"
+      name="Codex"
+      count={
+        snapshot && !failed
+          ? accounts.length === 1
+            ? '1 account'
+            : `${accounts.length} accounts`
+          : undefined
+      }
+      lastChecked={null}
+      refreshing={refreshingUsage}
+      action={
+        canManage &&
+        !failed && (
+          <Button type="button" size="xs" variant="outline" onClick={() => setAddOpen(true)}>
+            <Plus />
+            Add account
+          </Button>
+        )
+      }
+    >
       {loading && (
         <div className="py-4 text-xs text-muted-foreground" aria-busy="true">
           Loading Codex accounts…
@@ -163,7 +187,7 @@ export function CodexProviderSettings(): React.JSX.Element {
       )}
 
       {!loading && !failed && snapshot && (
-        <div>
+        <div className={cn(SETTINGS_CARD_CLASS, 'px-4')}>
           {accounts.map((account) => {
             const read = usage[account.id]
             const readiness = codexAccountReadiness(account, read)
@@ -221,7 +245,7 @@ export function CodexProviderSettings(): React.JSX.Element {
 
       {!loading && !failed && snapshot && (
         <AccountGroupFooter
-          id="codex"
+          provider="codex"
           accountCount={accounts.length}
           canManage={canManage}
           autoSwitch={snapshot.autoSwitch}
@@ -248,9 +272,13 @@ export function CodexProviderSettings(): React.JSX.Element {
             onOpenChange={setAddOpen}
             existingNames={accounts.map((a) => a.name)}
             defaultAccountName={defaultAccount?.name ?? null}
+            hasSignedInAccount={accounts.some(
+              (a) => codexAccountReadiness(a, usage[a.id]) === 'ready'
+            )}
             usage={usage}
             onChanged={reload}
             onSignedIn={() => refreshUsage(true)}
+            onSetDefault={setDefaultAccount}
           />
           <CodexSignInDialog
             account={signingIn}
@@ -311,6 +339,6 @@ export function CodexProviderSettings(): React.JSX.Element {
           </div>
         )}
       </ConfirmDialog>
-    </div>
+    </ProviderGroup>
   )
 }

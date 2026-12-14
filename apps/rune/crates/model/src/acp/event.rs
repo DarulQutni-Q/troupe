@@ -7,11 +7,12 @@ use super::agents::{
     AgentDisconnectedEvent, AgentFailureEvent, AgentSignInRequestEvent, AgentSignInResolvedEvent,
     AgentSpawnedEvent, BrowserOpenRequestEvent,
 };
+use super::answer::Answer;
 use super::approvals::{
     BrowserTicketClosedEvent, ElicitationRequestEvent, PermissionRequestEvent,
-    QuestionCancelledEvent, QuestionRequestEvent,
+    PermissionResolvedEvent, QuestionCancelledEvent, QuestionRequestEvent,
 };
-use super::controls::{ConfigOptionsUpdateEvent, ModeUpdateEvent};
+use super::controls::{ConfigOptionsUpdateEvent, ModeUpdateEvent, ModelsUpdateEvent};
 use super::mcp::McpError;
 use super::picks::PickOptions;
 use super::prompt::{PromptSettled, SendOptions};
@@ -24,8 +25,7 @@ use super::transcript::{
 use super::turn::{AgentWorkingEvent, BackgroundCommandsEvent, PromptCompleteEvent, TurnEnd};
 use super::types::{LogPoint, Object};
 use super::window::PayloadReadOutcome;
-use super::answer::Answer;
-use super::{Effect, RunId, import, launch};
+use super::{Effect, RunId, import, launch, launch_failed};
 
 /// One store action. The variant names are the TypeScript action names; an
 /// optional trailing argument is the event's host seq or log point.
@@ -49,6 +49,8 @@ pub enum Event {
     UsageUpdate(UsageUpdateEvent),
     #[serde(rename = "_onPermissionRequest")]
     PermissionRequest(PermissionRequestEvent, #[serde(default)] Option<f64>),
+    #[serde(rename = "_onPermissionResolved")]
+    PermissionResolved(PermissionResolvedEvent),
     #[serde(rename = "_onQuestionRequest")]
     QuestionRequest(QuestionRequestEvent, #[serde(default)] Option<f64>),
     #[serde(rename = "_onQuestionCancelled")]
@@ -59,6 +61,8 @@ pub enum Event {
     BrowserTicketClosed(BrowserTicketClosedEvent),
     #[serde(rename = "_onModeUpdate")]
     ModeUpdate(ModeUpdateEvent),
+    #[serde(rename = "_onModelsUpdate")]
+    ModelsUpdate(ModelsUpdateEvent),
     #[serde(rename = "_onConfigOptionsUpdate")]
     ConfigOptionsUpdate(ConfigOptionsUpdateEvent),
     #[serde(rename = "_onPromptComplete")]
@@ -128,13 +132,89 @@ pub enum Event {
     ReadvertiseWaitOver(RunId),
     #[serde(rename = "spawnAgent")]
     SpawnAgent(Value, Value, #[serde(default)] Option<String>),
+    #[serde(rename = "generateCommitMessage")]
+    GenerateCommitMessage(String, String, #[serde(default)] super::import::RequestId),
+    #[serde(rename = "assistTerminal")]
+    AssistTerminal(
+        String,
+        String,
+        String,
+        #[serde(default)] Value,
+        #[serde(default)] super::import::RequestId,
+    ),
+    #[serde(rename = "draftBugReport")]
+    DraftBugReport(
+        super::oneshot::BugReportInput,
+        #[serde(default)] super::import::RequestId,
+    ),
+    /// A timer an [`Effect::StartOneShotTimer`] started ran out.
+    #[serde(skip_deserializing)]
+    OneShotTimerDue(Effect),
+    /// The caller no longer wants the answer of the one-shot run it started as this request
+    /// (a terminal assist card closed or asked again): its session is cancelled and disposed.
+    #[serde(skip_deserializing)]
+    AbandonOneShot(super::import::RequestId),
+    #[serde(rename = "openHistorySession")]
+    OpenHistorySession(super::history::OpenHistoryRequest),
+    /// The replay window an [`Effect::EndReplay`] asked to close.
+    #[serde(skip_deserializing)]
+    ReplayEnd(Effect),
+    #[serde(rename = "_onAgentSwitch")]
+    AgentSwitch(
+        super::switch::AgentSwitchEvent,
+        #[serde(default)] Option<f64>,
+    ),
+    #[serde(rename = "cancelAgentSwitch")]
+    CancelAgentSwitch(String),
+    /// Answered by `actionResolved` once every pick was tried.
+    #[serde(rename = "applyPendingLauncherOptions")]
+    ApplyPendingLauncherOptions(
+        String,
+        #[serde(default)] Option<super::switch::LauncherPicks>,
+        #[serde(default)] super::import::RequestId,
+    ),
+    /// Answered by `actionResolved` with the new session id, or null.
+    #[serde(rename = "switchAgent")]
+    SwitchAgent(super::switch_run::SwitchRequest),
+    /// `respondBrowserConsent`: the request id, then the option the user
+    /// chose.
+    #[serde(rename = "respondBrowserConsent")]
+    RespondBrowserConsent(String, String),
+    #[serde(rename = "setSelectedAgentConfigId")]
+    SetSelectedAgentConfigId(Option<String>),
+    #[serde(rename = "retargetWarmPool")]
+    RetargetWarmPool(String, String, String),
+    #[serde(rename = "_onBrowserStopChanged")]
+    BrowserStopChanged(Value),
+    #[serde(rename = "setSwitchPendingOption")]
+    SetSwitchPendingOption(String, super::switch::LauncherPicks),
+    /// Answered by `actionResolved` with whether the switch armed.
+    #[serde(rename = "armAgentSwitch")]
+    ArmAgentSwitch(String, String, #[serde(default)] super::import::RequestId),
+    #[serde(rename = "prepareChat")]
+    PrepareChat(super::warm::PrepareRequest),
+    #[serde(rename = "cancelPreparedChat")]
+    CancelPreparedChat(String),
+    /// Answered by `actionResolved` with the claimed session id, or null.
+    #[serde(rename = "claimPreparedChat")]
+    ClaimPreparedChat(String, String, #[serde(default)] super::import::RequestId),
+    #[serde(rename = "createSession")]
+    CreateSession(super::create::CreateRequest),
     #[serde(rename = "killAgent")]
     KillAgent(String),
     #[serde(rename = "discoverSessions")]
     DiscoverSessions(String, String),
-    /// Answered by `actionResolved` with `{ status, agentId?, sessions? }`.
+    /// Answered by `actionResolved` with `{ status, agentId?, sessions? }`
+    /// and the trailing request id. The last field names sessions the caller
+    /// already has that the chat index may not hold yet; they are not offered.
     #[serde(rename = "listImportableSessions")]
-    ListImportableSessions(String, String, #[serde(default)] Option<String>),
+    ListImportableSessions(
+        String,
+        String,
+        #[serde(default)] Option<String>,
+        #[serde(default)] import::RequestId,
+        #[serde(default)] Vec<String>,
+    ),
     /// Each session's outcome is an `importProgress`; the outcomes are
     /// answered once the reloaded index arrives.
     #[serde(rename = "importAgentSessions")]
@@ -153,6 +233,10 @@ pub enum Event {
     /// `renewAgentCredentials`: the Project's account for the config changed.
     #[serde(rename = "renewAgentCredentials")]
     RenewAgentCredentials(String, String),
+    /// The chats with an Account of their own changed (the Claude, Codex and Antigravity
+    /// account lists' `chatAccounts`).
+    #[serde(rename = "setOwnAccountChats")]
+    SetOwnAccountChats(Vec<String>),
     /// The user's Projects changed (`useProjectStore`).
     #[serde(rename = "setProjects")]
     SetProjects(Vec<Value>),
@@ -160,6 +244,13 @@ pub enum Event {
     /// until it is ported (PR 8).
     #[serde(rename = "agentConfigsChanged")]
     AgentConfigsChanged(Vec<Object>),
+    /// An agent update saved its config (`applyAgentUpdate`'s tail): the config's warm
+    /// state goes and the version waits for the next chat.
+    #[serde(rename = "agentUpdateApplied")]
+    AgentUpdateApplied(String, String),
+    /// A saved config was removed (`deleteAgentConfig` after its write).
+    #[serde(rename = "agentConfigDeleted")]
+    AgentConfigDeleted(String),
     #[serde(rename = "authenticateAgent")]
     AuthenticateAgent(String, String, #[serde(default)] Option<Value>),
     #[serde(rename = "logoutAgent")]
@@ -187,6 +278,14 @@ pub enum Event {
     SetActiveSession(Option<String>),
     #[serde(rename = "markResumeFailed")]
     MarkResumeFailed(String, String),
+    /// "Reload this chat": move it onto a new agent process (`reloadAgentChat`).
+    #[serde(rename = "reloadChat")]
+    ReloadChat(String),
+    /// Retry of a crashed, stopped or retired chat: reopen it on a new process and send its
+    /// last prompt again. The client may pass the wire it built for that prompt
+    /// (`retryWireBlocks`); without one, or when the last prompt changed, its blocks go as they are.
+    #[serde(rename = "retryCrashedSession")]
+    RetryCrashedSession(String, #[serde(default)] Option<super::RetryWire>),
     #[serde(rename = "sendPrompt")]
     SendPrompt(String, String),
     #[serde(rename = "sendPromptBlocks")]
@@ -207,6 +306,23 @@ pub enum Event {
     /// The timer an [`Effect::RetryQueueAfter`] started ran out.
     #[serde(rename = "queueRetryDue")]
     QueueRetryDue(String, u64),
+    /// The reader scrolled up past the window's head: page in `count` older
+    /// messages.
+    #[serde(rename = "loadOlderMessages")]
+    LoadOlderMessages(String, usize),
+    /// The user asked whether a prompt waiting to be confirmed went through.
+    #[serde(rename = "recheckPromptCommand")]
+    RecheckPromptCommand(String),
+    /// The timer an [`Effect::PromptResendAfter`] started ran out.
+    #[serde(rename = "promptResendDue")]
+    PromptResendDue(String, u64),
+    /// The transport started (`true`) or ended a reconnect.
+    #[serde(rename = "transportReconnecting")]
+    TransportReconnecting(bool),
+    /// The transport recovered: the waiting prompts, or one session's, go
+    /// out again.
+    #[serde(rename = "resendPendingPrompts")]
+    ResendPendingPrompts(#[serde(default)] Option<String>),
     /// The deferred close an [`Effect::EndTurn`] asked for.
     #[serde(rename = "turnEnd")]
     TurnEnd(TurnEnd),
@@ -232,6 +348,15 @@ pub enum Event {
     CreateLaunchPlaceholder(launch::LaunchPlaceholder),
     #[serde(rename = "discardLaunchPlaceholder")]
     DiscardLaunchPlaceholder(String),
+    /// A launch failed to start its chat: the placeholder stays, stamped `error`.
+    #[serde(rename = "failChatLaunch")]
+    FailChatLaunch(launch_failed::FailedLaunch),
+    /// `retryFailedLaunch`'s first step; the app runs the launch.
+    #[serde(rename = "retryFailedLaunch")]
+    RetryFailedLaunch(String),
+    /// A retried launch ended with no verdict from the host: the chat is failed again.
+    #[serde(rename = "restampFailedLaunch")]
+    RestampFailedLaunch(String, String),
     #[serde(rename = "seedLaunchUserMessage")]
     SeedLaunchUserMessage(String, Vec<Value>),
     #[serde(rename = "clearLaunchingSession")]

@@ -24,11 +24,10 @@ export const FOCUS_RING_OVERLAY_CLASS =
   "focus-visible:outline-hidden after:pointer-events-none after:absolute after:inset-0 after:z-[2] after:rounded-[inherit] after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-focus-ring"
 
 /**
- * Focus for a bordered (or underlined) text field or select: the hairline
- * turns `--focus-ring` and a 1px ring outside it brings the edge to 2px.
+ * Focus for a bordered (or underlined) text field or select: the 1px hairline
+ * turns `--focus-ring` (4:1 on card, background and popover). No ring around it.
  */
-export const FIELD_FOCUS_CLASS =
-  'focus-visible:outline-hidden focus-visible:border-focus-ring focus-visible:ring-1 focus-visible:ring-focus-ring'
+export const FIELD_FOCUS_CLASS = 'focus-visible:outline-hidden focus-visible:border-focus-ring'
 
 /**
  * Text field or select at rest, the composer's look: a quiet hairline on the
@@ -49,8 +48,8 @@ export const INNER_FIELD_FOCUS_CLASS = 'focus-visible:outline-hidden'
 /** Search band whose bottom hairline is the field edge: it turns `--focus-ring` while the field has focus. */
 export const BAND_FOCUS_CLASS = 'focus-within:border-focus-ring'
 
-/** Quiet icon button: muted glyph, foreground wash on hover. No size. */
-export const QUIET_ICON_BUTTON_CLASS = `inline-flex items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-foreground/[0.03] hover:text-foreground ${FOCUS_RING_CLASS}`
+/** Quiet icon button: muted glyph, foreground wash on hover and press. No size. */
+export const QUIET_ICON_BUTTON_CLASS = `inline-flex items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-foreground/[0.03] hover:text-foreground active:bg-foreground/[0.08] active:text-foreground ${FOCUS_RING_CLASS}`
 
 /** 28px panel-header icon button. */
 export const PANEL_ICON_BUTTON_CLASS = `${QUIET_ICON_BUTTON_CLASS} size-7`
@@ -72,7 +71,9 @@ export const SEGMENTED_TRACK_CLASS =
 /** One segment in a {@link SEGMENTED_TRACK_CLASS} track. Active = keycap. */
 export function segmentClass(active: boolean): string {
   return `flex items-center rounded-md px-2 text-xs font-medium transition-colors duration-150 ease-out ${FOCUS_RING_CLASS} ${
-    active ? 'keycap text-foreground' : 'text-muted-foreground hover:text-foreground'
+    active
+      ? 'keycap text-foreground'
+      : 'text-muted-foreground hover:text-foreground active:bg-foreground/[0.06] active:text-foreground'
   }`
 }
 
@@ -84,5 +85,5 @@ export function segmentClass(active: boolean): string {
 export function pressedToggleClass(pressed: boolean): string {
   return pressed
     ? 'border-border bg-foreground/10 text-foreground'
-    : 'border-border text-muted-foreground hover:bg-foreground/[0.03]'
+    : 'border-border text-muted-foreground hover:bg-foreground/[0.03] active:bg-foreground/[0.08]'
 }

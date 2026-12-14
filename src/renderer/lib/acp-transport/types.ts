@@ -25,6 +25,20 @@ import type {
   RemovedCodexAccount
 } from '@shared/types/codex-accounts.types'
 import type {
+  DeviceAccess,
+  DevicePublic,
+  DevicesListReply,
+  DevicesRejectReply,
+  DevicesRequestChangesReply,
+  DevicesRevokeReply,
+  PairingCreateReply,
+  PushConfigReply,
+  PushSubscribePayload,
+  PushSubscribeReply,
+  PushUnsubscribePayload,
+  PushUnsubscribeReply
+} from '@shared/types/generated/protocol'
+import type {
   McpCatalogIconPayload,
   McpCatalogPage,
   McpCatalogSearchRequest,
@@ -205,49 +219,77 @@ export interface AgentIdleWindowStatus {
   source: 'default' | 'setting' | 'env' | 'operator'
 }
 
-/** One launchable agent in the sub-agent orchestrator's settings view. */
-export interface SubagentSettingsAgentView {
+/**
+ * How the host treats a sub-agent's tool permission requests: `ask` waits
+ * for the user in the chat, `allowAll` picks the request's allow-once
+ * option (never allow-always).
+ */
+export type SubagentApprovals = 'ask' | 'allowAll'
+
+/**
+ * One sub-agent profile as stored: what `subagent_start`'s `agent` names.
+ * `id` is 1 to 64 characters of `[A-Za-z0-9._:-]`, unique ignoring case;
+ * an agent's default profile keeps the agent's key as its id. `agentId`
+ * is the listing key of the agent it launches. `mode` and `configOptions`
+ * (ACP session config option id to value) apply after the model at start.
+ */
+export interface SubagentProfile {
+  id: string
   agentId: string
-  name: string
-  allowed: boolean
-  /** The model a sub-agent of this agent starts with; `null` is the agent's own default. */
+  enabled: boolean
   model: string | null
-  /**
-   * The user's note on what this agent is good at, which
-   * `subagent_list_agents` hands to the calling agent; `null` is no note.
-   */
+  mode: string | null
+  configOptions: Record<string, string>
+  approvals: SubagentApprovals
+  /** Up to 1000 characters; `null` is no note. */
   description: string | null
 }
 
 /**
+ * A profile in the settings view. `agentName` is `null` when its agent is
+ * not installed. `implicit` marks an agent's synthesized default profile,
+ * which is stored only once upserted.
+ */
+export interface SubagentProfileView extends SubagentProfile {
+  agentName: string | null
+  implicit: boolean
+}
+
+/**
  * The orchestrator's settings view (`subagent_settings_get` reply):
- * `{ enabled, maxRunning, maxDepth, agents }`. `agents` lists the launchable
- * agents with their `allowed` switch.
+ * `{ enabled, maxRunning, maxDepth, profiles }`. `profiles` lists the
+ * stored profiles in the user's order, then each untouched agent's
+ * implicit default.
  */
 export interface SubagentSettingsView {
   enabled: boolean
   maxRunning: number
   maxDepth: number
-  agents: SubagentSettingsAgentView[]
+  profiles: SubagentProfileView[]
+  /** @deprecated Always empty, kept for 0.5.x clients; the host drops it in 0.7.0. */
+  agents?: readonly never[]
 }
 
 /**
  * A `subagent_settings_set` call: every field optional, an omitted field
- * keeps its value. `agents` carries allow toggles, `models` default models
- * (`null` clears) and `descriptions` notes of up to 1000 characters (`null`
- * or blank clears), all keyed by `agentId`; an omitted agent keeps its
- * setting. The reply is the new full view.
+ * keeps its value. Applied in order: `deleteProfiles` (idempotent), then
+ * `upsertProfiles` (`previousId` renames a stored or implicit profile and
+ * must exist). The reply is the new full view.
  */
 export interface SubagentSettingsInput {
   enabled?: boolean
   maxRunning?: number
   maxDepth?: number
-  agents?: Array<{ agentId: string; allowed: boolean }>
-  models?: Array<{ agentId: string; model: string | null }>
-  descriptions?: Array<{ agentId: string; description: string | null }>
+  upsertProfiles?: Array<{ previousId?: string; profile: SubagentProfile }>
+  deleteProfiles?: string[]
 }
 
+/** How the empty-chat discard ended on the host. */
+export type EmptySessionDelete = 'deleted' | 'kept' | 'absent'
+
 export interface AcpTransport {
+  /** Generic host `/ws` request bridge used by Troupe Connect and ensure-repo across desktop, LAN, and E2EE relay. */
+  callHostWs?<T>(type: string, payload?: Record<string, unknown>): Promise<T>
   installRegistryBinary(
     request: InstallAcpRegistryBinaryRequest
   ): Promise<InstallAcpRegistryBinaryOutcome>
@@ -444,11 +486,13 @@ export interface AcpTransport {
   ): Promise<SpawnAgentResult>
   /** Antigravity Accounts of the host; secret-free. Google logins only. */
   listAntigravityAccounts(): Promise<AntigravityAccountsSnapshot>
-  /**
-   * Per-model quotas of every Antigravity Account. Cached 5 minutes on the host.
-   * `force` still reuses a read younger than 60 seconds.
-   */
+  /** The last usage check of each Antigravity Account, in list order. Never starts a check. */
   listAntigravityUsage(force?: boolean): Promise<AntigravityAccountUsage[]>
+  checkAntigravityUsage(
+    accountId: string,
+    config: AgentConfig,
+    options?: CommandCallOptions
+  ): Promise<AntigravityAccountUsage>
   setDefaultAntigravityAccount(accountId: string): Promise<void>
   /**
    * `null` returns the Project to the Default Account. With
@@ -521,7 +565,14 @@ export interface AcpTransport {
    * the same idempotent success.
    */
   deleteSession?(sessionId: SessionId): Promise<boolean>
-  /** Quick-chat local rename. Sets the host `LocalAlias` title. */
+  /**
+   * The empty-chat discard (#2529): `delete_session` with `onlyIfEmpty`. The
+   * host deletes the record only while it has no messages. `'kept'` means
+   * another client sent to it first, so it stays; `'deleted'` and `'absent'`
+   * both leave no record.
+   */
+  deleteEmptySession?(sessionId: SessionId): Promise<EmptySessionDelete>
+  /** Chat rename (project or quick). Sets the host `LocalAlias` title. */
   renameSession?(sessionId: SessionId, title: string): Promise<{ title?: string | null }>
   newSession(
     agentId: AgentId,
@@ -743,6 +794,33 @@ export interface AcpTransport {
   removeProject(projectId: string, options?: { cascade?: boolean }): Promise<void>
   setDefaultProject(projectId: string): Promise<void>
   /**
+   * Device trust administration (`pairing.create`, `devices.*`), shared by
+   * both the browser WebSocket and the desktop IPC Channel carrier.
+   */
+  createPairing?(access: DeviceAccess): Promise<PairingCreateReply>
+  listDevices?(): Promise<DevicesListReply>
+  approveDevice?(
+    deviceId: string,
+    approvalCode: string,
+    access: DeviceAccess
+  ): Promise<DevicePublic>
+  rejectDevice?(deviceId: string): Promise<DevicesRejectReply>
+  revokeDevice?(deviceId: string): Promise<DevicesRevokeReply>
+  /** `devices.set_access`: change an approved device's access. */
+  setDeviceAccess?(deviceId: string, access: DeviceAccess): Promise<DevicePublic>
+  /**
+   * `devices.request_changes`: THIS approved view-only Troupe Connect device
+   * asks to make changes and gets the six-digit code to show (the open
+   * request's own code when it asks again).
+   */
+  requestDeviceChanges?(): Promise<DevicesRequestChangesReply>
+  /** Server-assigned id of this client's paired device when authenticated as one. */
+  getAuthenticatedDeviceId?(): string | null
+  /** Effective access granted to this authenticated device (`full-control` or `view-only`). */
+  getAuthenticatedDeviceAccess?(): DeviceAccess | null
+  /** Forget this browser's pending device credential and halt approval polling. */
+  cancelPendingDevice?(): Promise<void>
+  /**
    * The watches (projects, chat-history index, agent roster, project file
    * changes, store keys, terminal sets), on every carrier: the desktop speaks
    * `/ws` over its Channel too.
@@ -767,6 +845,15 @@ export interface AcpTransport {
   getSessionPayload?(sessionId: SessionId): Promise<SessionPayload | null>
   /** Tail-first variant of `getSessionPayload`: fetches only the last `limit` messages. */
   getSessionPayloadTail?(sessionId: SessionId, limit: number): Promise<SessionPayload | null>
+  /**
+   * The next older page of a transcript. Messages at or before `beforeSeq`,
+   * including that anchor and at most `limit` messages before it.
+   */
+  getSessionPayloadBefore?(
+    sessionId: SessionId,
+    beforeSeq: number,
+    limit: number
+  ): Promise<SessionPayload | null>
   /**
    * `eventSeq` is the server envelope seq of a per-session event (web only —
    * absent on Tauri IPC and on agent-level/relay frames). It lets store
@@ -855,5 +942,15 @@ export interface AcpTransport {
    * was answered or released).
    */
   setPendingPromptsHandler?(handler: PendingPromptsHandler): void
+  /** Web Push: fetch the host's VAPID public key for this approved device. WS only. */
+  pushConfig?(): Promise<PushConfigReply>
+  /** Web Push: register or update this device's push subscription on the host. WS only. */
+  pushSubscribe?(payload: PushSubscribePayload): Promise<PushSubscribeReply>
+  /** Web Push: remove one of this device's push subscriptions on the host. WS only. */
+  pushUnsubscribe?(payload: PushUnsubscribePayload): Promise<PushUnsubscribeReply>
+  /** Remote host id reported by the authenticated handshake, if known. WS only. */
+  getAuthenticatedHostId?(): string | null
+  /** Subscribe to authenticated host identity updates. WS only. */
+  onAuthenticatedHostChange?(listener: (hostId: string | null) => void): () => void
   dispose(): void
 }

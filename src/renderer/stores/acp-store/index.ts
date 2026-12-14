@@ -33,6 +33,10 @@
 import { toast } from 'sonner'
 import { create } from 'zustand'
 import { useShallow } from 'zustand/shallow'
+import {
+  alignSessionModelProjection,
+  withSessionModelOnIndex
+} from '@/components/chat/chat-input-bar-config'
 import { stripHandoffPreamble } from '@/components/chat/handoff-summary'
 import { applyTerminalStream } from '@/components/chat/terminal-output'
 import {
@@ -56,12 +60,16 @@ import {
   type BrowserTabClosedEvent,
   type BrowserTicketClosedEvent,
   type CommandsUpdateEvent,
+  type ComuSessionActiveEvent,
+  type ComuStopChangedEvent,
   type ConfigOptionsUpdateEvent,
   type ContentBlock,
   type ElicitationRequestEvent,
   type MessageChunkEvent,
+  type ModelsUpdateEvent,
   type ModeUpdateEvent,
   type PermissionRequestEvent,
+  type PermissionResolvedEvent,
   type PlanUpdateEvent,
   type PromptCompleteEvent,
   type QuestionCancelledEvent,
@@ -85,11 +93,14 @@ import { logFrontendError } from '@/lib/log-api'
 import type { McpInstallRequestEvent, McpInstallResolvedEvent } from '@/lib/mcp-install-request'
 import { foldRecoveredPlan, markPlanTool } from '@/lib/plan-session'
 import { wireBlocksToDisplay } from '@/lib/skills-wire-reverse'
+import { parseSubagentUpdate } from '@/lib/subagent-update'
 import { useChatActivityStore } from '@/stores/chat-activity-store'
 import { useChatStartPickStore } from '@/stores/chat-start-pick-store'
+import { useComuControlStore } from '@/stores/comu-control-store'
 import { getAgentChatSessionIdsInAllTrees, useWorkspaceStore } from '@/stores/workspace-store'
 import type { QueuedPrompt } from '../prompt-queue-orchestration'
 import { attachAgentRosterWatch } from './agent-roster-watch'
+import { persistComposerOptions } from './composer-options'
 import {
   dropHiddenToolCalls,
   dropPlanForSession,
@@ -101,7 +112,8 @@ import {
   selectAgentIdentity,
   selectConfigWarmState,
   trimLiveToolCalls,
-  withCommands
+  withCommands,
+  writeOptionsCacheFromSession
 } from './helpers'
 import { setLaunchPlaceholderNotedListener, setLiveLaunchSessionLookup } from './live-turn'
 import { syncPendingPrompts } from './pending-permission-sync'
@@ -142,6 +154,7 @@ export {
 } from '../acp-reuse-keys'
 export type { QueuedPrompt } from '../prompt-queue-orchestration'
 export * from './helpers'
+export { _resetHistoryHeadsForTesting, isHistoryHeadLoaded } from './history-head'
 export * from './live-turn'
 // Test + cross-module helpers living beside the slices (spec-04 PR B).
 export {
@@ -304,6 +317,8 @@ async function installTransportRecovery(
   // cards instead of blanking the session's tool-call list.
   const recoveredToolCalls: ToolCall[] = []
   let recoveredCommands: { list: AvailableCommand[]; seq: number } | null = null
+  // The newest legacy-only model switch in the snapshot (`models_update`).
+  let recoveredModels: ModelsUpdateEvent['models'] | null = null
   // Plan events in the snapshot. `null` means the snapshot never mentioned a plan.
   const recoveredPlan = foldRecoveredPlan(recovery.events)
   let openRole: 'agent' | 'thought' | 'user' | null = null
@@ -320,6 +335,7 @@ async function installTransportRecovery(
         Array.isArray(payload.content) ? (payload.content as ContentBlock[]) : []
       )
       const rawTurnBlocks = guarded.blocks
+      const subagentUpdate = parseSubagentUpdate(rawTurnBlocks)
       // spec-agent-switch-separator-redesign: a pre-fix handoff record stored
       // the wire framing (summary + `---` + draft); strip the preamble so the
       // replayed bubble shows only the draft. A summary-only record's first
@@ -354,23 +370,25 @@ async function installTransportRecovery(
         streaming: false,
         timestamp: Date.now(),
         seq: event.seq,
-        ...(guarded.guard ? { readOnlyGuard: guarded.guard } : {})
+        ...(guarded.guard ? { readOnlyGuard: guarded.guard } : {}),
+        ...(subagentUpdate ? { subagentUpdate } : {})
       }
       messages.push(message)
     } else if (event.type === 'message_chunk') {
       // Subagent text is transparent to the run (host fold parity) and
       // belongs to its dispatch card.
       if (typeof payload.parentToolCallId === 'string' && payload.parentToolCallId) {
-        const text = subagentChunkText(payload.role, payload.content)
+        const parsed = subagentChunkText(payload.role, payload.content, payload.sender)
         const idx = recoveredToolCalls.findIndex((t) => t.toolCallId === payload.parentToolCallId)
-        if (text !== null && idx !== -1) {
+        if (parsed !== null && idx !== -1) {
           recoveredToolCalls[idx] = withSubagentText(
             recoveredToolCalls[idx],
-            text,
+            parsed.text,
             {
               seq: event.seq,
               timestamp: Date.now(),
-              messageId: typeof payload.messageId === 'string' ? payload.messageId : undefined
+              messageId: typeof payload.messageId === 'string' ? payload.messageId : undefined,
+              sender: parsed.sender
             },
             recoveredToolCalls
           )
@@ -455,6 +473,9 @@ async function installTransportRecovery(
       if (Array.isArray(availableCommands)) {
         recoveredCommands = { list: availableCommands, seq: event.seq }
       }
+    } else if (event.type === 'models_update') {
+      const { models } = payload as Partial<ModelsUpdateEvent>
+      if (models && Array.isArray(models.availableModels)) recoveredModels = models
     }
   }
   // Single wire→display pass over the folded user bubbles (chip rendering on
@@ -488,6 +509,13 @@ async function installTransportRecovery(
     const splicedToolCalls = (current.toolCalls[recovery.sessionId] ?? []).filter((t) =>
       t.toolCallId.startsWith(SWITCH_SPLICE_ID_PREFIX)
     )
+    // A model switch made while this client was away: the live event is under
+    // the watermark and dropped, so the snapshot's copy is applied here, with
+    // the live `_onModelsUpdate` projection.
+    const recoveredSession =
+      session && recoveredModels
+        ? alignSessionModelProjection({ ...session, models: recoveredModels })
+        : session
     return {
       messages: replacing
         ? {
@@ -518,14 +546,39 @@ async function installTransportRecovery(
               : dropPlanForSession(current.plans, recovery.sessionId)
           }),
       degradedRecoverySessions: dropRecordKey(current.degradedRecoverySessions, recovery.sessionId),
-      sessions: session
+      ...(recoveredSession && recoveredModels
+        ? {
+            sessionIndex: withSessionModelOnIndex(
+              current.sessionIndex,
+              recovery.sessionId,
+              recoveredSession
+            )
+          }
+        : {}),
+      sessions: recoveredSession
         ? {
             ...current.sessions,
-            [recovery.sessionId]: { ...session, ...plainLastError(null) }
+            [recovery.sessionId]: { ...recoveredSession, ...plainLastError(null) }
           }
         : current.sessions
     }
   })
+  // Save the recovered switch on this device too, as `_onModelsUpdate` does:
+  // a later heal must not read the older saved model and switch back.
+  if (recoveredModels && recoveryIsCurrent()) {
+    const configId = writeOptionsCacheFromSession(
+      useAcpStore.setState,
+      useAcpStore.getState,
+      recovery.sessionId
+    )
+    if (configId) {
+      persistComposerOptions(
+        configId,
+        { modelId: recoveredModels.currentModelId },
+        recovery.sessionId
+      )
+    }
+  }
   // AD-6: a prompt that lost its reply resolves from the recovered log.
   reconcilePromptAfterRecovery(recovery.sessionId, recovery.events)
 }
@@ -602,8 +655,12 @@ export function initAcpEventListeners(): () => void {
       useAcpStore.setState({
         resyncingSessions: Object.fromEntries(sessionIds.map((sid) => [sid, true as const]))
       }),
-    installPendingPrompts: (sessionId, prompts) =>
-      syncPendingPrompts(useAcpStore.getState, useAcpStore.setState, sessionId, prompts),
+    installPendingPrompts: (sessionId, prompts) => {
+      syncPendingPrompts(useAcpStore.getState, useAcpStore.setState, sessionId, prompts)
+      if (prompts.comuState) {
+        useComuControlStore.getState().installSessionState(sessionId, prompts.comuState)
+      }
+    },
     setReconnecting: (reconnecting, recovered) => {
       useAcpStore.setState({ transportReconnecting: reconnecting })
       if (!reconnecting) {
@@ -664,6 +721,9 @@ export function initAcpEventListeners(): () => void {
     acpApi.onEvent<ModeUpdateEvent>(ACP_EVENTS.modeUpdate, (e) =>
       useAcpStore.getState()._onModeUpdate(e)
     ),
+    acpApi.onEvent<ModelsUpdateEvent>(ACP_EVENTS.modelsUpdate, (e) =>
+      useAcpStore.getState()._onModelsUpdate(e)
+    ),
     acpApi.onEvent<ConfigOptionsUpdateEvent>(ACP_EVENTS.configOptionsUpdate, (e) =>
       useAcpStore.getState()._onConfigOptionsUpdate(e)
     ),
@@ -681,6 +741,9 @@ export function initAcpEventListeners(): () => void {
     ),
     acpApi.onEvent<PermissionRequestEvent>(ACP_EVENTS.permissionRequest, (e, eventSeq) =>
       useAcpStore.getState()._onPermissionRequest(e, eventSeq)
+    ),
+    acpApi.onEvent<PermissionResolvedEvent>(ACP_EVENTS.permissionResolved, (e) =>
+      useAcpStore.getState()._onPermissionResolved(e)
     ),
     acpApi.onEvent<AskUserQuestionEvent>(ACP_EVENTS.questionRequest, (e, eventSeq) =>
       useAcpStore.getState()._onQuestionRequest(e, eventSeq)
@@ -714,9 +777,12 @@ export function initAcpEventListeners(): () => void {
     acpApi.onEvent<AgentDisconnectedEvent>(ACP_EVENTS.agentDisconnected, (e) =>
       useAcpStore.getState()._onAgentDisconnected(e)
     ),
-    acpApi.onEvent<SessionClosedEvent>(ACP_EVENTS.sessionClosed, (e) =>
+    acpApi.onEvent<SessionClosedEvent>(ACP_EVENTS.sessionClosed, (e) => {
       useAcpStore.getState()._onSessionClosed(e)
-    ),
+      if (typeof e.sessionId === 'string') {
+        useComuControlStore.getState().forgetSession(e.sessionId)
+      }
+    }),
     acpApi.onEvent<BrowserOpenRequestEvent>(ACP_EVENTS.browserOpenRequest, (e) =>
       useAcpStore.getState()._onBrowserOpenRequest(e)
     ),
@@ -737,7 +803,25 @@ export function initAcpEventListeners(): () => void {
     ),
     acpApi.onEvent<BrowserStopChangedEvent>(ACP_EVENTS.browserStopChanged, (e) =>
       useAcpStore.getState()._onBrowserStopChanged(e)
-    )
+    ),
+    acpApi.onEvent<ComuSessionActiveEvent>(ACP_EVENTS.comuSessionActive, (e) => {
+      if (typeof e.sessionId === 'string' && e.sessionId.length > 0) {
+        useComuControlStore
+          .getState()
+          .setActive(e.sessionId, e.active === true, typeof e.seq === 'number' ? e.seq : undefined)
+      }
+    }),
+    acpApi.onEvent<ComuStopChangedEvent>(ACP_EVENTS.comuStopChanged, (e) => {
+      if (typeof e.sessionId === 'string' && e.sessionId.length > 0) {
+        useComuControlStore
+          .getState()
+          .setStopped(
+            e.sessionId,
+            e.stopped === true,
+            typeof e.seq === 'number' ? e.seq : undefined
+          )
+      }
+    })
   ]
   return () => {
     historyTornDown = true

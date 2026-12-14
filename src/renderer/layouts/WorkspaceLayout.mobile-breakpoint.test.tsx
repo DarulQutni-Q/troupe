@@ -233,7 +233,7 @@ vi.mock('@/hooks/use-command-history', () => ({
 
 // The stub exposes which optional commands the layout wired so the desktop
 // row can prove "New Project" stays off the desktop palette while "Open
-// Shortcut Menu" stays on it.
+// Shortcut menu" stays on it.
 vi.mock('@/components/CommandPalette', () => ({
   CommandPalette: ({
     isOpen,
@@ -468,8 +468,27 @@ function installMatchMediaStub(): void {
   })
 }
 
+/**
+ * jsdom keeps one `window.history` for the whole file. The overlay back
+ * handler (`installOverlayBackHandler`) pushes `termulOverlay` sentinels while
+ * a sheet or the palette is open, and consumes them with `history.back()`,
+ * whose popstate jsdom fires a few tasks later. A test that ends with an
+ * overlay open (or right after closing one) leaves a sentinel as the current
+ * entry, or a traversal still queued, and the next test's handler then
+ * "consumes" it: the stray popstate closes that test's ⋯ sheet or palette
+ * mid-assertion. Let any queued traversal land, then start each test on a
+ * plain entry, as a fresh page load would.
+ */
+async function resetOverlayHistory(): Promise<void> {
+  // jsdom queues a traversal through three chained 0 ms timers.
+  for (let i = 0; i < 5; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+  window.history.replaceState(null, '')
+}
+
 describe('WorkspaceLayout mobile breakpoint (real useMobileWebShell hook)', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks()
     tauriRef.current = false
     projectRef.current = { id: 'p1', name: 'Demo', path: '/demo', color: 'blue', gitBranch: 'main' }
@@ -477,6 +496,7 @@ describe('WorkspaceLayout mobile breakpoint (real useMobileWebShell hook)', () =
     gitState.selectedFile = null
     gitState.commitContexts = {}
     installMatchMediaStub()
+    await resetOverlayHistory()
   })
 
   afterEach(() => {
@@ -615,7 +635,7 @@ describe('WorkspaceLayout mobile breakpoint (real useMobileWebShell hook)', () =
 // The mobile shell fixes (split collapse, palette New Project) are gated on
 // the mobile shell. At desktop width the layout must behave exactly as before:
 // a split goes to PaneRenderer whole, a fullscreen leaf keeps its own path, and
-// the palette keeps "Open Shortcut Menu" and does not gain "New Project".
+// the palette keeps "Open shortcut menu" and does not gain "New Project".
 describe('WorkspaceLayout desktop parity for the mobile shell fixes', () => {
   const leafA: LeafNode = {
     type: 'leaf',
@@ -648,7 +668,7 @@ describe('WorkspaceLayout desktop parity for the mobile shell fixes', () => {
     )
   }
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks()
     tauriRef.current = false
     projectRef.current = { id: 'p1', name: 'Demo', path: '/demo', color: 'blue', gitBranch: 'main' }
@@ -656,6 +676,7 @@ describe('WorkspaceLayout desktop parity for the mobile shell fixes', () => {
     gitState.selectedFile = null
     gitState.commitContexts = {}
     installMatchMediaStub()
+    await resetOverlayHistory()
   })
 
   afterEach(() => {
@@ -707,7 +728,7 @@ describe('WorkspaceLayout desktop parity for the mobile shell fixes', () => {
     expect(switchToSpy).not.toHaveBeenCalled()
   })
 
-  it('keeps Open Shortcut Menu wired and New Project off the desktop palette', async () => {
+  it('keeps Open shortcut menu wired and New Project off the desktop palette', async () => {
     renderDesktop()
 
     fireEvent.click(await screen.findByLabelText('Open projects'))

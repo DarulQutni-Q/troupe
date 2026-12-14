@@ -63,6 +63,11 @@ pub struct BrowserOpenRequestEvent {
     pub agent_id: Value,
     #[serde(default)]
     pub url: Value,
+    /// The agent opened `url` itself (Windows stderr sign-in links).
+    #[serde(default)]
+    pub agent_opened: Value,
+    #[serde(default)]
+    pub agent_name: Value,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -107,6 +112,19 @@ const PROVIDER_FAILURES: [(&str, &str); 3] = [
         "The provider rejected the request. Check the model and account settings, then try again.",
     ),
 ];
+
+/// `describeProviderFailure` for a known provider code, else `None`.
+pub(crate) fn describe_provider_failure(provider: Option<&str>, own: &str) -> Option<String> {
+    let (code, plain) = PROVIDER_FAILURES
+        .iter()
+        .find(|(code, _)| Some(*code) == provider)?;
+    let trimmed = own.trim();
+    Some(if trimmed.is_empty() || trimmed == *code {
+        (*plain).to_owned()
+    } else {
+        format!("{plain} ({trimmed})")
+    })
+}
 
 impl ErrorDetail {
     fn of(event: &AgentFailureEvent) -> Self {
@@ -262,9 +280,8 @@ impl State {
         }
         self.agents.insert(id.clone(), Value::Object(agent));
         self.agent_status.insert(id.clone(), json!("connected"));
-        if let Some(url) = self.take_early_browser_open(&id) {
-            self.pending_sign_in
-                .insert(id, json!({ "kind": "browser", "url": url }));
+        if let Some(early) = self.take_early_browser_open(&id) {
+            self.pending_sign_in.insert(id, browser_prompt(&early));
         }
     }
 
@@ -283,7 +300,7 @@ impl State {
             );
         }
         for id in ended {
-            self.book.active_wire_turns.remove(&id);
+            self.forget_prompt_turn(&id);
         }
     }
 
@@ -330,6 +347,9 @@ impl State {
         fx: &mut Vec<Effect>,
     ) {
         let session_id = event.session_id.as_deref().filter(|id| !id.is_empty());
+        if self.collector_failed(session_id, &event, "The ACP agent reported an error") {
+            return;
+        }
         self.end_prompt_tracking(&event.agent_id, session_id);
         let detail = ErrorDetail::of(&event);
         let Some(id) = session_id else {
@@ -388,6 +408,9 @@ impl State {
     ) {
         let agent_id = event.agent_id.as_str();
         let session_id = event.session_id.as_deref().filter(|id| !id.is_empty());
+        if self.collector_failed(session_id, &event, "The ACP agent crashed") {
+            return;
+        }
         self.end_prompt_tracking(agent_id, session_id);
         let detail = ErrorDetail::of(&event);
         self.agent_status
@@ -429,6 +452,10 @@ impl State {
         fx: &mut Vec<Effect>,
     ) {
         let agent_id = event.agent_id.as_str();
+        for session_id in self.oneshot_sessions_of(agent_id) {
+            let gone = Err("Error: The ACP agent disconnected".to_owned());
+            self.settle_collector(&session_id, gone);
+        }
         self.forget_agent_auth(agent_id);
         let gone = self.agent_session_ids(agent_id);
         if event.reason == "crashed" {
@@ -443,6 +470,32 @@ impl State {
         self.drop_agent_launch_state(agent_id);
         let mut retired = Vec::new();
         let mut emptied = Vec::new();
+        // A one-shot's temporary session, or a warm one with no transcript,
+        // goes, transcript and all; a warm one that held a chat stays.
+        let dropped: Vec<String> = self
+            .sessions
+            .values()
+            .filter(|s| s.agent_id == agent_id && s.status != SessionStatus::Closed)
+            .filter(|s| {
+                self.is_oneshot_session(&s.id)
+                    || (self.book.ephemeral_sessions.contains(&s.id)
+                        && self.messages.get(&s.id).is_none_or(Vec::is_empty))
+            })
+            .map(|s| s.id.clone())
+            .collect();
+        for id in &dropped {
+            self.sessions.remove(id);
+            emptied.push(id.clone());
+        }
+        let gone_ephemeral: Vec<String> = self
+            .sessions
+            .values()
+            .filter(|s| s.agent_id == agent_id && s.status != SessionStatus::Closed)
+            .map(|s| s.id.clone())
+            .collect();
+        for id in gone_ephemeral.iter().chain(&dropped) {
+            self.book.ephemeral_sessions.remove(id);
+        }
         for (id, session) in &mut self.sessions {
             if session.agent_id != agent_id || session.status == SessionStatus::Closed {
                 continue;
@@ -475,6 +528,25 @@ impl State {
         for id in emptied {
             fx.push(Effect::DropSessionTranscript { session_id: id });
         }
+    }
+
+    /// A one-shot's session failed: its collector takes the error, and
+    /// nothing else happens to the chat.
+    fn collector_failed(
+        &mut self,
+        session_id: Option<&str>,
+        event: &AgentFailureEvent,
+        fallback: &str,
+    ) -> bool {
+        let Some(session_id) = session_id else {
+            return false;
+        };
+        let message = event
+            .message
+            .as_deref()
+            .filter(|message| !message.is_empty())
+            .unwrap_or(fallback);
+        self.settle_collector(session_id, Err(format!("Error: {message}")))
     }
 
     /// The agent's sessions, closed ones included.
@@ -527,6 +599,18 @@ impl State {
         let Some(url) = web_url(&event.url, false) else {
             return;
         };
+        let agent_opened = event.agent_opened == Value::Bool(true);
+        // Without bidi or zero-width marks, so the dialog title cannot pose as another agent.
+        let agent_name = event
+            .agent_name
+            .as_str()
+            .map(super::asking::shown)
+            .filter(|name| !name.is_empty());
+        let capture = EarlyBrowserOpen {
+            url: url.to_owned(),
+            agent_opened,
+            agent_name,
+        };
         if !self.agents.contains_key(agent_id) {
             let early = &mut self.book.early_browser_opens;
             while early.len() >= MAX_EARLY_BROWSER_OPENS {
@@ -542,8 +626,8 @@ impl State {
                 ));
             }
             match early.iter_mut().find(|(id, _)| id == agent_id) {
-                Some(entry) => entry.1 = url.to_owned(),
-                None => early.push_back((agent_id.to_owned(), url.to_owned())),
+                Some(entry) => entry.1 = capture,
+                None => early.push_back((agent_id.to_owned(), capture)),
             }
             fx.push(Effect::info(
                 "acp-store:_onBrowserOpenRequest",
@@ -555,10 +639,12 @@ impl State {
         }
         // Only the first capture of the agent's own sign-in flight may open
         // by itself. A later, different capture in the same flight revokes
-        // it, and a capture outside a flight waits for a click.
+        // it, and a capture outside a flight waits for a click. A URL the
+        // agent already opened itself is never auto-opened again.
         let flight = self.current_auth_flight(agent_id);
-        let first =
-            flight.is_some() && self.book.auto_open_granted.get(agent_id) != flight.as_ref();
+        let first = !agent_opened
+            && flight.is_some()
+            && self.book.auto_open_granted.get(agent_id) != flight.as_ref();
         match flight {
             Some(flight) if first => {
                 self.book
@@ -571,20 +657,19 @@ impl State {
                 if flight.is_none() {
                     self.book.auto_open_granted.remove(agent_id);
                 }
-                if self
-                    .auto_open_browser_url
-                    .get(agent_id)
-                    .and_then(Value::as_str)
-                    != Some(url)
+                if agent_opened
+                    || self
+                        .auto_open_browser_url
+                        .get(agent_id)
+                        .and_then(Value::as_str)
+                        != Some(url)
                 {
                     self.auto_open_browser_url.remove(agent_id);
                 }
             }
         }
-        self.pending_sign_in.insert(
-            agent_id.to_owned(),
-            json!({ "kind": "browser", "url": url }),
-        );
+        self.pending_sign_in
+            .insert(agent_id.to_owned(), browser_prompt(&capture));
     }
 
     /// `_onAgentSignInRequest`: the agent asks the user to sign in at an
@@ -627,10 +712,31 @@ impl State {
         }
     }
 
-    fn take_early_browser_open(&mut self, agent_id: &str) -> Option<String> {
+    fn take_early_browser_open(&mut self, agent_id: &str) -> Option<EarlyBrowserOpen> {
         let early = &mut self.book.early_browser_opens;
         let index = early.iter().position(|(id, _)| id == agent_id)?;
-        early.remove(index).map(|(_, url)| url)
+        early.remove(index).map(|(_, capture)| capture)
+    }
+
+    /// `BrowserAuthDialogHost`'s `agentNames`: the configured name of the config that runs
+    /// `agent_id`, or "Factory Droid" for that inline-key agent before its config is saved.
+    pub fn agent_display_name(&self, agent_id: &str) -> Option<String> {
+        self.config_to_live_agent
+            .iter()
+            .filter(|(_, live)| live.as_str() == Some(agent_id))
+            .find_map(|(key, _)| {
+                let config_id = super::reuse_key::parse_reuse_key(key).config_id;
+                let name = self
+                    .agent_configs
+                    .iter()
+                    .find(|c| c.get("id").and_then(Value::as_str) == Some(config_id))
+                    .and_then(|c| c.get("name").and_then(Value::as_str))
+                    .map(super::asking::shown)
+                    .filter(|name| !name.is_empty());
+                // A registry config id carries the `acp-registry:` prefix.
+                let bare = config_id.strip_prefix("acp-registry:").unwrap_or(config_id);
+                name.or_else(|| (bare == super::auth_retry::FACTORY_DROID).then(|| "Factory Droid".to_owned()))
+            })
     }
 
     /// `clearPendingSignIn`.
@@ -639,4 +745,24 @@ impl State {
         self.pending_sign_in.remove(agent_id);
         self.auto_open_browser_url.remove(agent_id);
     }
+}
+
+/// A captured browser-open URL, as `earlyBrowserOpen` buffers it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EarlyBrowserOpen {
+    pub url: String,
+    pub agent_opened: bool,
+    pub agent_name: Option<String>,
+}
+
+/// The `pendingSignIn` browser prompt: `agentOpened` and `agentName` only when set.
+fn browser_prompt(capture: &EarlyBrowserOpen) -> Value {
+    let mut prompt = json!({ "kind": "browser", "url": capture.url });
+    if capture.agent_opened {
+        prompt["agentOpened"] = json!(true);
+    }
+    if let Some(name) = &capture.agent_name {
+        prompt["agentName"] = json!(name);
+    }
+    prompt
 }

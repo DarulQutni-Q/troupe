@@ -15,18 +15,35 @@
 
 #![forbid(unsafe_code)]
 
+pub mod agent_icon;
+pub mod automations;
 pub mod base;
+pub mod browser;
+pub mod canvas;
 pub mod chat;
 pub mod composer;
+pub mod editor;
+pub mod explorer;
+pub mod git;
+pub mod github;
+pub mod glow;
 pub mod mobile;
 pub mod overlay;
 pub mod markdown;
 pub mod paint;
+pub mod settings;
 pub mod shell;
+pub mod terminal;
 pub mod type_;
+pub mod viewers;
 pub mod workspace;
 pub mod zoom;
 
 pub use base::*;
 pub use theme::Tokens;
 pub use zoom::Zoom;
+
+#[cfg(test)]
+mod flex_wrap_tests;
+#[cfg(test)]
+mod test_image;

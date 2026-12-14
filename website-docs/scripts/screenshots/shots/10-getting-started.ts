@@ -65,8 +65,8 @@ async function openNewProjectDialog(page: Page): Promise<Locator> {
   await page.getByRole('menuitem', { name: 'New project' }).click()
   const dialog = page
     .locator('div')
-    .filter({ has: page.getByText('Create New Project', { exact: true }) })
-  await page.getByText('Create New Project', { exact: true }).waitFor()
+    .filter({ has: page.getByText('Create new project', { exact: true }) })
+  await page.getByText('Create new project', { exact: true }).waitFor()
   return dialog.last()
 }
 
@@ -147,7 +147,7 @@ export const shots: Shot[] = [
       await page.getByPlaceholder('No directory selected').fill(`${DEMO_WORKSPACE_ROOT}/storefront`)
       await page.getByText('Advanced options').click()
       await page.waitForTimeout(400)
-      return panelWithHeading(page, 'Create New Project')
+      return panelWithHeading(page, 'Create new project')
     }
   },
   {
@@ -226,16 +226,19 @@ export const shots: Shot[] = [
   },
   {
     id: 'getting-started-shortcuts-settings',
+    viewport: { width: 1280, height: 1200 },
     run: async (page) => {
       await openApp(page)
       await page.locator('body').click({ position: { x: 640, y: 790 } })
       await page.keyboard.press('Alt+Comma')
-      await page
-        .locator('[data-category-button="true"]')
-        .filter({ hasText: 'Keyboard Shortcuts' })
+      const dialog = page.getByRole('dialog', { name: 'Preferences' })
+      await dialog.waitFor()
+      await dialog
+        .getByRole('navigation', { name: 'Settings pages' })
+        .getByRole('button', { name: 'Keyboard shortcuts', exact: true })
         .click()
       await page.waitForTimeout(600)
-      return panelWithHeading(page, 'Application Preferences')
+      return dialog
     }
   },
   {

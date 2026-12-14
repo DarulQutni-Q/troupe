@@ -61,6 +61,8 @@ const TAIL_DEEPEN_MAX_LINES: usize = 16_384;
 const STALE_TEMP_AGE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 mod controls;
+mod cursor_replay;
+mod cwd;
 mod diff_stat;
 mod imported;
 mod jsonl;
@@ -68,11 +70,14 @@ mod model;
 mod normalize;
 mod session_cache;
 mod sweep;
+mod before_page;
+mod tail_scan;
 mod types;
 mod worktree_branch;
 mod writer;
 
 use jsonl::*;
+use tail_scan::BoundedTail;
 use writer::*;
 
 pub(crate) use model::snapshot_from_model_state;
@@ -1382,15 +1387,18 @@ impl SessionPersistence {
     /// one is still live, delete the on-disk session directory, drop the
     /// catalog entry, and refresh the index. Unknown ids surface as
     /// [`SessionPersistenceError::SessionNotFound`].
-    /// Set a user-chosen title on a quick chat. Project chats are refused.
-    /// The source is [`TitleSource::LocalAlias`], which later agent titles cannot replace.
+    /// Set a user-chosen title on a chat: a project chat or a quick chat.
+    /// The source is [`TitleSource::LocalAlias`], which later agent and
+    /// background-generated titles cannot replace.
     pub async fn set_local_alias(
         &self,
         session_id: &str,
         raw_title: &str,
     ) -> Result<SessionMetadata> {
-        let title = normalize_title(raw_title);
-        if title == "Untitled Chat" {
+        // Taken as typed: a user's "Title: Q4" or "What should we do?" is
+        // the title they chose, not an agent preamble to strip.
+        let title = normalize_alias(raw_title);
+        if title.is_empty() {
             return Err(SessionPersistenceError::Io(io::Error::other(
                 "title must not be empty",
             )));
@@ -1405,18 +1413,16 @@ impl SessionPersistence {
         };
         let previous = {
             let mut metadata = entry.lock();
-            if metadata.kind != SessionKind::Quick {
-                return Err(SessionPersistenceError::Io(io::Error::other(
-                    "local rename is only available for quick chats",
-                )));
-            }
             let previous = (metadata.title.clone(), metadata.title_source.clone());
             metadata.title = Some(title);
             metadata.title_source = Some(TitleSource::LocalAlias);
             metadata.last_activity_at = now_millis();
             previous
         };
-        drop(registration);
+        // Held until the alias is on disk: `reopen_writer` installs a new
+        // catalog entry under this lock, and `persist_mark_inline` skips an
+        // entry that is no longer the catalog's. Released earlier, a resume in
+        // between would drop the write while the rename still reported success.
         let write_error = match self.runtime(session_id) {
             Ok(runtime) => {
                 if self
@@ -1447,9 +1453,18 @@ impl SessionPersistence {
             metadata.title_source = previous.1;
             return Err(error);
         }
-        self.persist_index().await?;
+        drop(registration);
+        // The session's own metadata now holds the alias, and `recover()`
+        // rebuilds `sessions.json` from it. A failed index write must not
+        // report a rename that is already durable as refused.
+        if let Err(error) = self.persist_index().await {
+            log::warn!(
+                "[chat-rename] index refresh failed after a durable rename session_id={} error={error}",
+                crate::logging::redact_session_id(session_id)
+            );
+        }
         log::info!(
-            "[quick-chat] renamed session_id={}",
+            "[chat-rename] renamed session_id={}",
             crate::logging::redact_session_id(session_id)
         );
         self.metadata(session_id)
@@ -1572,8 +1587,31 @@ impl SessionPersistence {
             });
         }
         let dir = self.session_dir(&metadata.storage_key)?;
-        let mut records = load_jsonl(&dir.join(MESSAGES_FILE), session_id, false)?;
-        records.extend(load_jsonl(&dir.join(TOOL_CALLS_FILE), session_id, false)?);
+        let messages = dir.join(MESSAGES_FILE);
+        let tool_calls = dir.join(TOOL_CALLS_FILE);
+        // A cursor read only needs the records after the cursor: read each
+        // log backward to it instead of parsing the whole file (a 100 MB
+        // session took 5-7 s per reconnect for a 13-event catch-up). Cursor 0
+        // is a full read either way; it keeps the forward full parse.
+        let mut records = if cursor == 0 {
+            let mut records = load_jsonl(&messages, session_id, false)?;
+            records.extend(load_jsonl(&tool_calls, session_id, false)?);
+            for path in [&messages, &tool_calls] {
+                cursor_replay::note_replay_read(
+                    session_id,
+                    fs::metadata(path).map_or(0, |meta| meta.len()),
+                );
+            }
+            records
+        } else {
+            let mut records = cursor_replay::load_jsonl_after(&messages, session_id, cursor)?;
+            records.extend(cursor_replay::load_jsonl_after(
+                &tool_calls,
+                session_id,
+                cursor,
+            )?);
+            records
+        };
         validate_and_sort(&mut records)?;
         Ok(records
             .into_iter()
@@ -1993,6 +2031,66 @@ impl SessionPersistence {
     /// fallback keeps every summary of the full payload (never trimmed to the
     /// kept message slice, unlike `switches`).
     pub async fn session_payload_tail_async(
+        self: &Arc<Self>,
+        session_id: &str,
+        limit: usize,
+    ) -> Result<crate::acp::session_payload::MaterializedSessionPayload> {
+        self.flush_session(session_id).await?;
+        let metadata = self.metadata(session_id)?;
+        let persistence = Arc::clone(self);
+        let id = session_id.to_string();
+        let tail = tokio::task::spawn_blocking(move || {
+            let tail = persistence.read_with_salvage(&id, "bounded_tail", |persistence| {
+                persistence.bounded_tail(&id, limit)
+            });
+            #[cfg(test)]
+            if let Some(hook) = persistence.replay_hook.lock().clone() {
+                hook.wait();
+            }
+            tail
+        })
+        .await
+        .map_err(|error| SessionPersistenceError::PersistenceUnhealthy(error.to_string()))??;
+        let (payload, source) = match tail {
+            BoundedTail::Legacy => {
+                log::info!(
+                    "[acp-history] session_payload_tail session_id={} limit={} \
+                     source=legacy (tool log out of seq order)",
+                    crate::logging::redact_session_id(session_id),
+                    limit
+                );
+                return self.session_payload_tail_legacy_async(session_id, limit).await;
+            }
+            BoundedTail::Full(payload) => (payload, "full"),
+            BoundedTail::Window(mut payload) => {
+                payload.commands = self.last_commands_async(session_id).await?;
+                payload.controls = self.last_controls_async(session_id).await?;
+                (payload, "tail")
+            }
+            BoundedTail::Ceiling(mut payload) => {
+                payload.commands = self.last_commands_async(session_id).await?;
+                payload.controls = self.last_controls_async(session_id).await?;
+                (payload, "ceiling")
+            }
+        };
+        log::info!(
+            "[acp-history] session_payload_tail session_id={} limit={} \
+             messages={} tool_summaries={} source={source} on_disk={}",
+            crate::logging::redact_session_id(session_id),
+            limit,
+            payload.messages.len(),
+            payload.tool_calls.len(),
+            metadata.message_count
+        );
+        controls::log_payload_controls(session_id, payload.controls.as_ref());
+        Ok(payload)
+    }
+
+    /// The tail payload as computed before #2251: it parses the whole tool
+    /// log (and, on its fallbacks, the whole transcript). Kept for a tool
+    /// log out of seq order, which [`Self::bounded_tail`] does not handle,
+    /// and as the oracle the bounded path is tested against.
+    pub(crate) async fn session_payload_tail_legacy_async(
         self: &Arc<Self>,
         session_id: &str,
         limit: usize,
@@ -2746,6 +2844,12 @@ fn continuation_in_scope(
 #[cfg(test)]
 mod continued_from_tests;
 #[cfg(test)]
+pub(crate) use cursor_replay::replay_reads;
+#[cfg(test)]
+mod cursor_replay_tests;
+#[cfg(test)]
+mod cwd_tests;
+#[cfg(test)]
 mod diff_stat_tests;
 #[cfg(test)]
 mod model_tests;
@@ -2763,3 +2867,9 @@ mod jsonl_tests;
 mod log_scan_tests;
 #[cfg(test)]
 mod store_hygiene_tests;
+#[cfg(test)]
+mod before_page_tests;
+#[cfg(test)]
+mod tail_scan_tests;
+#[cfg(test)]
+mod rename_tests;

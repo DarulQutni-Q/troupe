@@ -10,6 +10,7 @@ use super::types::{
     ChatMessage, Compaction, LogPoint, Object, OpencodeNotice, PlanEntry, Replaying, Role, Session,
     SessionStatus, Usage, UsageCost, nullable,
 };
+use super::wire_display::wire_blocks_to_display_with_skills;
 use super::{Effect, Env, State, clamp, js, subagent};
 
 /// Id prefix of records spliced in from the session a chat switched away
@@ -41,6 +42,9 @@ pub struct MessageChunkEvent {
     /// The subagent dispatch that wrote this chunk.
     #[serde(default)]
     pub parent_tool_call_id: Option<String>,
+    /// The parent agent that sent a subagent this `user` chunk (`subagent_send`).
+    #[serde(default)]
+    pub sender: Option<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -134,6 +138,9 @@ pub struct HistoryPayload {
     pub messages: Vec<Value>,
     #[serde(default)]
     pub tool_calls: Option<Value>,
+    /// The durable agent switch markers, which share the timeline's seqs.
+    #[serde(default)]
+    pub switches: Option<Value>,
 }
 
 impl HistoryPayload {
@@ -159,7 +166,21 @@ impl HistoryPayload {
             .iter()
             .filter_map(|m| js::finite(m.get("seq")));
         let calls = self.tool_calls().filter_map(|c| js::finite(c.get("seq")));
-        messages.chain(calls).fold(0.0, f64::max)
+        // `normalizedSwitches`: a record with a finite seq and an id.
+        let switches = self
+            .switches
+            .as_ref()
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|record| {
+                record
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| !id.is_empty())
+            })
+            .filter_map(|record| js::finite(record.get("seq")));
+        messages.chain(calls).chain(switches).fold(0.0, f64::max)
     }
 
     /// `payloadSeqFloor`: above every timeline seq and subagent message seq.
@@ -330,11 +351,25 @@ impl State {
         env: &mut Env<'_>,
     ) {
         let session_id = event.session_id;
+        // An echo citing a turn id proves the host accepted that command,
+        // even one the installed history already covers.
+        if let Some(turn_id) = event.turn_id.as_deref().filter(|id| !id.is_empty()) {
+            self.on_prompt_echo(&session_id, turn_id);
+        }
         if self.book.history_covered(&session_id, event_seq) {
             return;
         }
+        // The echo of a summary-only handoff shows no user bubble.
+        if let Some(turn_id) = event.turn_id.as_deref()
+            && self.book.handoff_only_turns.remove(turn_id)
+        {
+            return;
+        }
         let (guard, blocks) = split_read_only_guard(event.content.unwrap_or_default());
-        let mut content: Vec<Value> = blocks.into_iter().map(clamp::content_block).collect();
+        // The echo carries the WIRE blocks; the display blocks are what the dedup below
+        // compares and what the bubble draws as chips.
+        let (display, wire_skills) = wire_blocks_to_display_with_skills(blocks);
+        let mut content: Vec<Value> = display.into_iter().map(clamp::content_block).collect();
         if let Some(first) = content
             .first()
             .filter(|first| is_text(first) && first.get("text").is_some_and(Value::is_string))
@@ -373,7 +408,7 @@ impl State {
             && !session.turn_busy()
             && session.replaying().is_none()
             && session.status != SessionStatus::Closed;
-        let message = ChatMessage {
+        let mut message = ChatMessage {
             id: turn_message_id.clone().unwrap_or_else(|| env.new_id("msg")),
             role: Role::User,
             blocks: content,
@@ -385,6 +420,7 @@ impl State {
             read_only_guard: guard,
             rest: Object::new(),
         };
+        super::turn::keep_wire_skills(&mut message.rest, wire_skills);
         if duplicate {
             return;
         }
@@ -407,6 +443,10 @@ impl State {
         env: &mut Env<'_>,
         fx: &mut Vec<Effect>,
     ) {
+        let agent = event.role == Role::Agent;
+        if self.collect_chunk(&event.session_id, agent, &event.content) {
+            return;
+        }
         if event
             .parent_tool_call_id
             .as_deref()
@@ -535,7 +575,7 @@ impl State {
         if session.status == SessionStatus::Closed && session.replaying().is_none() {
             return;
         }
-        let Some(text) = subagent::chunk_text(event.role == Role::Agent, &event.content) else {
+        let Some((text, sender)) = subagent::chunk_text(event.role == Role::Agent, &event.content, event.sender.as_ref()) else {
             return;
         };
         let calls = self
@@ -552,7 +592,7 @@ impl State {
         let seq = replay_seq.unwrap_or_else(|| self.book.next_seq());
         let mut call = calls[idx].clone();
         let message_id = event.message_id.map(Value::String);
-        subagent::with_text(&mut call, text, (seq, env.now, message_id.as_ref()), calls);
+        subagent::with_text(&mut call, text, (seq, env.now, message_id.as_ref(), sender), calls);
         if let Some(calls) = self.tool_calls.get_mut(&session_id) {
             calls[idx] = call;
         }

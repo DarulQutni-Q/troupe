@@ -54,7 +54,7 @@ const KINDS: [Syntax; 17] = [
     Syntax::Variable,
 ];
 
-fn syntax_theme(t: &Tokens) -> SyntaxTheme {
+pub fn syntax_theme(t: &Tokens) -> SyntaxTheme {
     let mut theme = SyntaxTheme::neutral(true);
     for kind in KINDS {
         theme = theme.with(kind, syntax_colour(t, kind));
@@ -83,6 +83,10 @@ pub fn markdown_style(t: &Tokens) -> MarkdownStyle {
         .code_block_text(c.foreground)
         .code_margin(0.0, 0.0)
         .syntax_theme(syntax_theme(t))
+        // GFM task boxes draw on the chat card, not rune-kit's own neutral palette: checked
+        // fills primary with a background-coloured tick; unchecked keeps an empty field with
+        // the card's border, so the box is visible at rest (#2525 item 14).
+        .task_checkbox(16.0, 4.0, 8.0, None, c.primary, c.background, Color::TRANSPARENT, c.border)
         .quote(c.border, 4.0, 16.0, c.muted_foreground)
         .rule(c.border)
         .table(c.border, Color::TRANSPARENT)

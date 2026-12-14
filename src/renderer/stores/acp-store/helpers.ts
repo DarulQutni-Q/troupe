@@ -67,6 +67,7 @@ import {
   SKILL_PAD_START
 } from '@/lib/skill-tokens'
 import { wireBlocksToDisplay, wireTextToDisplay } from '@/lib/skills-wire-reverse'
+import { parseSubagentUpdate } from '@/lib/subagent-update'
 import { randomUUID } from '@/lib/uuid'
 import {
   configIdFromReuseKey,
@@ -264,10 +265,13 @@ export function normalizeUserMessageBlocks(input: ChatMessage): ChatMessage {
       blocks = [{ ...first, text: stripped }, ...message.blocks.slice(1)]
     }
   }
+  const subagentUpdate = parseSubagentUpdate(guarded.blocks)
   const display = wireBlocksToDisplay(blocks as Array<{ type: string; text?: string }>)
-  return (display as ChatMessage['blocks']) === message.blocks && !boundary
-    ? message
-    : { ...message, blocks: display as ChatMessage['blocks'], handoffBoundary: boundary }
+  const normalized =
+    (display as ChatMessage['blocks']) === message.blocks && !boundary
+      ? message
+      : { ...message, blocks: display as ChatMessage['blocks'], handoffBoundary: boundary }
+  return subagentUpdate ? { ...normalized, subagentUpdate } : normalized
 }
 /** `normalizeUserMessageBlocks` over a list. */
 export function normalizeUserMessages(list: ChatMessage[]): ChatMessage[] {
@@ -1138,7 +1142,9 @@ export function mergeSessionIndexEntries(
             // title on every refetch. Keep the host title when ours is a
             // placeholder and theirs is real; a real local rename still wins.
             title:
-              isUntitledTitle(entry.title) && !isUntitledTitle(hostEntry.title)
+              isUntitledTitle(entry.title) &&
+              entry.localAlias !== true &&
+              !isUntitledTitle(hostEntry.title)
                 ? hostEntry.title
                 : entry.title
           }
@@ -1148,7 +1154,9 @@ export function mergeSessionIndexEntries(
         // and the host cannot know yet: the host titles a chat only once its
         // first prompt is durable (a promoted warm session registers
         // untitled), and its index omits `turnActive`.
-        const keepTitle = isUntitledTitle(hostEntry.title)
+        // A title the user chose (`localAlias`) is never a placeholder, even
+        // when it reads "Untitled Chat 2": the host row's title wins then.
+        const keepTitle = isUntitledTitle(hostEntry.title) && hostEntry.localAlias !== true
         const keepTurn = entry.turnActive === true && hostEntry.turnActive === undefined
         // A locally-stamped/healed chain edge (switch just ran, or the
         // payload-install backfill covered a pre-feature chain) survives a
@@ -1590,16 +1598,8 @@ export function mergeAgentConfigOptions(
 }
 
 export function cacheOptionsFromSession(set: AcpSet, get: AcpGet, sessionId: SessionId): void {
-  const state = get()
-  const session = state.sessions[sessionId]
-  if (!session) return
-  const configId = configIdForAgentId(state, session.agentId)
+  const configId = writeOptionsCacheFromSession(set, get, sessionId)
   if (!configId) return
-  writeAgentOptionsCache(set, configId, {
-    models: session.models ?? null,
-    modes: session.modes ?? null,
-    configOptions: session.configOptions ?? []
-  })
   // #1486/#1479: advertised options landing on a live session (fresh
   // session/new after a branch-checkout re-prepare, or the first
   // config_option_update after an idle reopen) is exactly the moment a
@@ -1607,6 +1607,29 @@ export function cacheOptionsFromSession(set: AcpSet, get: AcpGet, sessionId: Ses
   // Idempotent: values equal to the session's current ones are no-ops, and
   // picks no longer advertised are dropped.
   void reapplyPersistedComposerOptions(get, sessionId, configId)
+}
+
+/**
+ * Write a live session's controls to its agent's options cache, without the
+ * persisted-pick heal `cacheOptionsFromSession` runs after it. Returns the
+ * agent's config id, or `null` when the session or its config is unknown.
+ */
+export function writeOptionsCacheFromSession(
+  set: AcpSet,
+  get: AcpGet,
+  sessionId: SessionId
+): string | null {
+  const state = get()
+  const session = state.sessions[sessionId]
+  if (!session) return null
+  const configId = configIdForAgentId(state, session.agentId)
+  if (!configId) return null
+  writeAgentOptionsCache(set, configId, {
+    models: session.models ?? null,
+    modes: session.modes ?? null,
+    configOptions: session.configOptions ?? []
+  })
+  return configId
 }
 
 /** Sessions with a reapply currently in flight (dedupes event storms). */
@@ -1797,7 +1820,7 @@ export async function reapplyPersistedComposerOptions(
         if (live?.models || !modelOption) {
           const before = live?.configOptions ?? []
           await get().setModel(sessionId, target, { persist: false })
-          if (Object.keys(savedModelValues(saved, target)).length > 0) {
+          if (Object.keys(savedModelValues(saved, target, before)).length > 0) {
             await waitForReadvertisedOptions(get, sessionId, before)
           }
         } else {
@@ -1819,8 +1842,12 @@ export async function reapplyPersistedComposerOptions(
       // The switch re-advertised the options; compare later changes to that.
       baseline = optionValueBaseline(get().sessions[sessionId])
     }
-    const model = currentSessionModel(get().sessions[sessionId])
-    await applyValues({ ...agentWide, ...savedModelValues(saved, model) }, model)
+    const after = get().sessions[sessionId]
+    const model = currentSessionModel(after)
+    await applyValues(
+      { ...agentWide, ...savedModelValues(saved, model, after?.configOptions ?? []) },
+      model
+    )
   } finally {
     reapplyInFlight.delete(sessionId)
     if (reapplyRerun.delete(sessionId)) {
@@ -2235,7 +2262,11 @@ export const SWITCH_SPLICE_ID_PREFIX = 'switch-splice:'
  */
 export function lastOwnUserPromptBlocks(messages: ChatMessage[]): ContentBlock[] | null {
   for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i].role === 'user' && !messages[i].id.startsWith(SWITCH_SPLICE_ID_PREFIX)) {
+    if (
+      messages[i].role === 'user' &&
+      !messages[i].subagentUpdate &&
+      !messages[i].id.startsWith(SWITCH_SPLICE_ID_PREFIX)
+    ) {
       return messages[i].blocks
     }
   }

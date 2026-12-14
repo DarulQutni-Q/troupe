@@ -239,7 +239,7 @@ describe('CommandPalette', () => {
         callback: 'onOpenCommandHistory'
       },
       {
-        label: 'Open Shortcut Menu',
+        label: 'Open shortcut menu',
         commandId: 'open-shortcut-menu',
         callback: 'onOpenShortcutMenu'
       },
@@ -286,7 +286,7 @@ describe('CommandPalette', () => {
     expect(screen.queryByText('Project Settings')).not.toBeInTheDocument()
     expect(screen.queryByText('App Preferences')).not.toBeInTheDocument()
     expect(screen.queryByText('Command History')).not.toBeInTheDocument()
-    expect(screen.queryByText('Open Shortcut Menu')).not.toBeInTheDocument()
+    expect(screen.queryByText('Open shortcut menu')).not.toBeInTheDocument()
     expect(screen.queryByText('Change Color Theme')).not.toBeInTheDocument()
     expect(screen.getByText('Alpha')).toBeInTheDocument()
   })
@@ -347,14 +347,14 @@ describe('CommandPalette', () => {
     }
   })
 
-  it('lists Open Shortcut Menu and omits New Project on the desktop palette', async () => {
+  it('lists Open shortcut menu and omits New Project on the desktop palette', async () => {
     mobileRef.current = false
     const { props } = renderPalette()
 
-    expect(screen.getByText('Open Shortcut Menu')).toBeInTheDocument()
+    expect(screen.getByText('Open shortcut menu')).toBeInTheDocument()
     expect(screen.queryByText('New Project')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByText('Open Shortcut Menu'))
+    fireEvent.click(screen.getByText('Open shortcut menu'))
     await waitFor(() => {
       expect(props.onOpenShortcutMenu).toHaveBeenCalledTimes(1)
     })
@@ -465,14 +465,15 @@ describe('CommandPalette', () => {
       mobileRef.current = false
     })
 
-    it('anchors the palette in the lower third (thumb zone), not top-anchored', () => {
+    it('anchors the palette in the lower third (thumb zone), lifting above the OSK and safe area', () => {
       const { container } = renderPalette()
 
       const backdrop = container.querySelector('.fixed.inset-0')
       expect(backdrop).not.toBeNull()
-      // Bottom-anchored with safe-area padding replaces the desktop pt-[7vh].
+      // Bottom-anchored with safe-area + OSK keyboard padding replaces the desktop pt-[7vh].
       expect(backdrop?.className).toContain('justify-end')
-      expect(backdrop?.className).toContain('pb-[max(2rem,env(safe-area-inset-bottom))]')
+      expect(backdrop?.className).toContain('env(safe-area-inset-bottom')
+      expect(backdrop?.className).toContain('--termul-keyboard-height')
       expect(backdrop?.className).not.toContain('pt-[7vh]')
     })
 
@@ -502,13 +503,13 @@ describe('CommandPalette', () => {
       })
     })
 
-    it('does not list Open Shortcut Menu, including under Pinned and Recent', () => {
+    it('does not list Open shortcut menu, including under Pinned and Recent', () => {
       pinnedCommandIds = ['open-shortcut-menu', 'new-terminal']
       recentCommandIds = ['open-shortcut-menu']
 
       const { props } = renderPalette({ onNewProject: vi.fn() })
 
-      expect(screen.queryByText('Open Shortcut Menu')).not.toBeInTheDocument()
+      expect(screen.queryByText('Open shortcut menu')).not.toBeInTheDocument()
       expect(screen.queryByText('View and edit common keyboard shortcuts')).not.toBeInTheDocument()
       // The pinned id that still resolves keeps its group; the unresolved
       // shortcut id and the recent-only entry produce no rows.
