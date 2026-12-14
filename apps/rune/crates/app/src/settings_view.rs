@@ -385,7 +385,7 @@ fn rail(s: &State, t: &'static Tokens, w: Window) -> El {
         rail_row(t, "settings-back".into(), "Back to app", "ArrowLeft", false).on_press(move |s: &mut State| s.close_window(w)),
     );
     if w == Window::App {
-        back = back.children(computer_picker(s, t));
+        back = back.children(computer_picker(s, t, false));
     }
     if let Some(subtitle) = subtitle(s, w) {
         back = back.child(
@@ -412,14 +412,37 @@ fn rail(s: &State, t: &'static Tokens, w: Window) -> El {
 }
 
 /// With more than one computer connected, the computers Settings can edit, This computer
-/// first. The one it edits is marked; pressing another edits that one.
-fn computer_picker(s: &State, t: &'static Tokens) -> Option<El> {
+/// first. The one it edits is marked; pressing another edits that one. `compact`: the narrow
+/// layout's scrolling strip under the title, instead of the rail's list.
+fn computer_picker(s: &State, t: &'static Tokens, compact: bool) -> Option<El> {
     if s.fleet.parked.is_empty() {
         return None;
     }
     let c = &t.colors;
     let shown = s.host_switcher.active_host_id.clone();
-    let mut list = col()
+    let rows = crate::rail_hosts_view::computers(s).into_iter().map(|(id, _)| {
+        let name = crate::rail_hosts_view::computer_label(s, &id);
+        let glyph_name = if id == model::remote_cache::LOCAL_HOST_ID { "Monitor" } else { "Server" };
+        let editing = id == shown;
+        let item = rail_item(t, format!("settings-computer-{id}"), &name, glyph_name, editing);
+        let mut r = if compact { item.h(44.0) } else { item.w_full() }.role("radio").checked(editing);
+        if !editing {
+            r = r.on_press(move |s: &mut State| s.settings_edit_computer(&id));
+        }
+        r
+    });
+    if compact {
+        let strip = row()
+            .key("settings-computers")
+            .role("radiogroup")
+            .label("Computer to edit")
+            .gap(1.0)
+            .px(12.0)
+            .pb(8.0)
+            .children(rows);
+        return Some(row().key("computers-scroll").w_full().scroll_x().child(strip));
+    }
+    let list = col()
         .key("settings-computers")
         .role("radiogroup")
         .label("Computer to edit")
@@ -433,19 +456,8 @@ fn computer_picker(s: &State, t: &'static Tokens) -> Option<El> {
                 .pt(8.0)
                 .pb(4.0)
                 .child(text("Computer").font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground)),
-        );
-    for (id, _) in crate::rail_hosts_view::computers(s) {
-        let name = crate::rail_hosts_view::computer_label(s, &id);
-        let glyph_name = if id == model::remote_cache::LOCAL_HOST_ID { "Monitor" } else { "Server" };
-        let editing = id == shown;
-        let mut r = rail_row(t, format!("settings-computer-{id}"), &name, glyph_name, editing)
-            .role("radio")
-            .checked(editing);
-        if !editing {
-            r = r.on_press(move |s: &mut State| s.settings_edit_computer(&id));
-        }
-        list = list.child(r);
-    }
+        )
+        .children(rows);
     Some(list)
 }
 
@@ -504,6 +516,7 @@ fn phone_bar(s: &State, t: &'static Tokens, w: Window) -> El {
                         .on_press(move |s: &mut State| s.close_window(w)),
                 ),
         )
+        .children(if w == Window::App { computer_picker(s, t, true) } else { None })
         .child(crate::settings_search::field(s, t, true))
         .child(row().key("strip-scroll").w_full().scroll_x().child(strip))
 }

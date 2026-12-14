@@ -141,3 +141,23 @@ fn one_computer_has_no_picker() {
     assert!(present(&rt, "settings-back"));
     assert!(!present(&rt, "settings-computers"));
 }
+
+/// The narrow layout has no rail: its picker is a strip under the title, so a computer
+/// Settings switched away from can be picked again.
+#[test]
+fn a_narrow_window_offers_the_computers_too() {
+    let mut rt = runtime_with(window("host-b", &[LOCAL_HOST_ID]), (390.0, 844.0));
+    rt.update_if(|s, _| {
+        s.open_settings(None);
+        true
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.host_switcher.active_host_id, LOCAL_HOST_ID, "This computer by default");
+    assert!(present(&rt, "settings-phone-bar"), "the narrow layout");
+    assert!(!present(&rt, "settings-rail"));
+
+    tap(&mut rt, "settings-computer-host-b");
+
+    assert_eq!(rt.state.host_switcher.active_host_id, "host-b");
+    assert!(rt.state.overlays.is_open(APP));
+}
