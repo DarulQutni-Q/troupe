@@ -4359,6 +4359,75 @@ describe('WsAcpTransport resubscribe on a socket that keeps delivering frames', 
   })
 })
 
+describe('WsAcpTransport resubscribe progress counts only the subscribing session', () => {
+  class OneHeldSubscribeSocket extends FakeWebSocket {
+    static instances: OneHeldSubscribeSocket[] = []
+
+    constructor(url: string) {
+      super(url)
+      // The reconnected socket never answers sess-A's subscribe or any ping.
+      if (OneHeldSubscribeSocket.instances.push(this) === 2) this.holdPing = true
+    }
+
+    send(data: string): void {
+      const req = JSON.parse(data) as { type: string; payload: { sessionId?: string } }
+      if (
+        OneHeldSubscribeSocket.instances.length === 2 &&
+        req.type === 'subscribe' &&
+        req.payload.sessionId === 'sess-A'
+      ) {
+        this.sent.push(data)
+        return
+      }
+      super.send(data)
+    }
+
+    subscribesFor(sessionId: string): number {
+      return this.sent.filter((raw) => {
+        const req = JSON.parse(raw) as { type: string; payload: { sessionId?: string } }
+        return req.type === 'subscribe' && req.payload.sessionId === sessionId
+      }).length
+    }
+  }
+
+  afterEach(() => {
+    OneHeldSubscribeSocket.instances = []
+    _resetAcpTransportForTests(null)
+    vi.useRealTimers()
+  })
+
+  it("times out sess-A's resubscribe after 15 s with no sess-A frames while sess-B streams, and moves on", async () => {
+    vi.useFakeTimers()
+    const transport = new WsAcpTransport({
+      url: 'ws://test/ws',
+      WebSocketImpl: OneHeldSubscribeSocket as unknown as typeof WebSocket
+    })
+    await transport.connect()
+    await transport.subscribeSession('sess-A')
+    await transport.subscribeSession('sess-B')
+    const internals = transport as unknown as TransportInternals
+    internals.socket.close()
+    await vi.advanceTimersByTimeAsync(700)
+    expect(OneHeldSubscribeSocket.instances).toHaveLength(2)
+    const socket = OneHeldSubscribeSocket.instances[1]
+    expect(socket.subscribesFor('sess-A')).toBe(1)
+    expect(socket.subscribesFor('sess-B')).toBe(0)
+
+    // sess-B streams one event every 250 ms for 24 s; sess-A gets nothing.
+    for (let seq = 1; seq <= 96; seq += 1) {
+      socket.emit({ sid: 'sess-B', seq, type: 'tool_call', payload: { n: seq } })
+      await vi.advanceTimersByTimeAsync(250)
+    }
+
+    // 15 s without sess-A progress, then a 5 s probe the sess-B frames pass.
+    expect(socket.subscribesFor('sess-B')).toBe(1)
+    expect(socket.readyState).toBe(FakeWebSocket.OPEN)
+    expect(internals.socket).toBe(socket)
+    expect(OneHeldSubscribeSocket.instances).toHaveLength(2)
+    transport.dispose()
+  })
+})
+
 describe('WsAcpTransport reconnect resubscribes the priority sessions first', () => {
   class HeldSubscribeSocket extends FakeWebSocket {
     static instances: HeldSubscribeSocket[] = []
