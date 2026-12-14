@@ -451,7 +451,11 @@ export async function fetchServerWithAuth(
   path: string,
   buildInit: (headers: Record<string, string> | undefined) => RequestInit,
   signal?: AbortSignal | null,
-  opts?: { requireSecureTransport?: boolean }
+  opts?: {
+    requireSecureTransport?: boolean
+    ensureDeviceSession?: boolean
+    refreshAuthOn401?: boolean
+  }
 ): Promise<Response> {
   const remote = getActiveRemoteRoute()
   const base = serverBase()
@@ -459,7 +463,9 @@ export async function fetchServerWithAuth(
     throw new InsecureTransportError()
   }
   if (!remote) {
-    return deviceFetch(`${base}${path}`, buildInit, signal)
+    return deviceFetch(`${base}${path}`, buildInit, signal, {
+      refreshOn401: opts?.refreshAuthOn401
+    })
   }
   const admission = await relayPlaintextAdmission(remote, signal)
   if (admission !== 'allowed') {
@@ -474,6 +480,10 @@ export async function fetchServerWithAuth(
       : relayAdmissionUnknownResponse()
   }
   if (!isActiveRemoteRoute(remote)) return routeChangedResponse()
+  if (opts?.ensureDeviceSession && !getActiveRemoteAuthHeaders().Authorization) {
+    await mintActiveRemoteDeviceSession(signal, remote)
+    if (!isActiveRemoteRoute(remote)) return routeChangedResponse()
+  }
   let res = await fetch(`${base}${path}`, buildInit(currentHttpAuthHeaders()))
   if (await noteE2eeOnlyRefusal(remote, res)) {
     // E2EE-only was turned on since the last check; the edge refused this
@@ -482,7 +492,7 @@ export async function fetchServerWithAuth(
     return (await invokeOverRelaySocket(remote, path, buildInit, signal)) ?? res
   }
   if (await noteDeviceTrustRefusal(remote, res, 'remote-http')) return res
-  if (res.status === 401) {
+  if (res.status === 401 && opts?.refreshAuthOn401 !== false) {
     if (!isActiveRemoteRoute(remote)) return routeChangedResponse()
     clearActiveRemoteDeviceSession()
     if (await mintActiveRemoteDeviceSession(signal, remote)) {
@@ -614,7 +624,8 @@ export async function postJsonOnce<T>(
         body: JSON.stringify(body),
         signal
       }),
-      signal
+      signal,
+      isFrontendLog ? { ensureDeviceSession: true, refreshAuthOn401: false } : undefined
     )
     return await parseBody<T>(res, { suppressPolicyFlag: isFrontendLog })
   } catch (err) {

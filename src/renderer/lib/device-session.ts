@@ -749,7 +749,8 @@ export function getDeviceSession(options?: {
 async function fetchWithDeviceSession(
   url: string,
   buildInit: (auth: Record<string, string> | undefined) => RequestInit,
-  signal?: AbortSignal | null
+  signal?: AbortSignal | null,
+  options?: { refreshOn401?: boolean }
 ): Promise<Response> {
   const effectiveSignal = signal ?? buildInit(undefined).signal ?? null
   if (effectiveSignal?.aborted) {
@@ -801,7 +802,7 @@ async function fetchWithDeviceSession(
     }
     return res
   }
-  if (res.status !== 401) return res
+  if (res.status !== 401 || options?.refreshOn401 === false) return res
 
   const { code } = await readErrorBody(res)
   if (isDeviceTrustErrorCode(code)) {
@@ -848,12 +849,13 @@ async function fetchWithDeviceSession(
 export function deviceFetch(
   url: string,
   buildInit: (auth: Record<string, string> | undefined) => RequestInit,
-  signal?: AbortSignal | null
+  signal?: AbortSignal | null,
+  options?: { refreshOn401?: boolean }
 ): Promise<Response> {
   if (!canUseDeviceSession() || handlingRefusal) {
     return fetch(url, buildInit(authHeader(normalizeHttpOrigin(url))))
   }
-  return fetchWithDeviceSession(url, buildInit, signal)
+  return fetchWithDeviceSession(url, buildInit, signal, options)
 }
 
 /**
