@@ -66,13 +66,22 @@ fn repaired_since(canonical_entry: &Path, attempt_started: Instant) -> bool {
     guard.is_some_and(|repaired_at| repaired_at >= attempt_started)
 }
 
-fn record_repaired(canonical_entry: &Path, when: Instant) {
+/// Set the entry's repair marker and return the one it replaces.
+fn record_repaired(canonical_entry: &Path, when: Option<Instant>) -> Option<Instant> {
     let state = entry_repair_state(canonical_entry);
     let mut guard = state
         .last_repaired
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    *guard = Some(when);
+    std::mem::replace(&mut *guard, when)
+}
+
+/// Test hook run right after an entry is removed, to interleave another
+/// spawn's heal at that point.
+#[cfg(test)]
+thread_local! {
+    pub(super) static AFTER_REMOVE_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Why a damaged `_npx/<hash>` cache entry was flagged for removal.
@@ -212,9 +221,20 @@ pub(super) fn heal_npx_cache_for_attempt(
             }
         });
         match validated {
-            Ok(canonical_target) => match std::fs::remove_dir_all(&canonical_target) {
+            // The marker goes in before the entry leaves the disk: a spawn
+            // that probes once the entry is gone (possibly under another
+            // root's gate) then always finds this repair and retries.
+            Ok(canonical_target) => match {
+                let previous = record_repaired(&canonical_target, Some(Instant::now()));
+                std::fs::remove_dir_all(&canonical_target).inspect_err(|_| {
+                    record_repaired(&canonical_target, previous);
+                })
+            } {
                 Ok(()) => {
-                    record_repaired(&canonical_target, Instant::now());
+                    #[cfg(test)]
+                    if let Some(hook) = AFTER_REMOVE_HOOK.with(|cell| cell.borrow_mut().take()) {
+                        hook();
+                    }
                     log::warn!(
                         "[acp] npx self-heal: removed corrupt cache entry {} (reason={}); retrying agent spawn once",
                         canonical_target.display(),

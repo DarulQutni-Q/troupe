@@ -414,6 +414,62 @@ fn a_concurrent_failure_sees_a_repair_under_another_roots_gate() {
     );
 }
 
+/// Review case: spawn A removes the only entry (second root) and spawn B
+/// probes in the instant right after the removal, before A returns. B gets
+/// the first root's gate and must still see A's repair.
+#[cfg(unix)]
+#[test]
+fn a_failure_right_after_another_spawns_removal_sees_that_repair() {
+    use crate::acp::manager::npx_selfheal::{
+        find_valid_candidate_path, heal_npx_cache_for_attempt, NpxHealDisposition,
+        AFTER_REMOVE_HOOK,
+    };
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::time::Instant;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cache_a = tmp.path().join("cache-a");
+    let home = tmp.path().join("home");
+    let damaged = codex_entry(&home.join(".npm"), false);
+    fs::create_dir_all(cache_a.join("_npx")).expect("root a");
+    let mut config = codex_config(&cache_a);
+    config
+        .env
+        .insert("HOME".to_string(), home.to_string_lossy().into_owned());
+    let spawn_b_started = Instant::now();
+
+    let seen_by_b: Rc<RefCell<Option<Option<NpxHealDisposition>>>> = Rc::default();
+    let hook_config = config.clone();
+    let hook_seen = Rc::clone(&seen_by_b);
+    AFTER_REMOVE_HOOK.with(|cell| {
+        *cell.borrow_mut() = Some(Box::new(move || {
+            let gate_b = find_valid_candidate_path(&hook_config, WINDOWS_REPORT).expect("gate b");
+            let outcome = heal_npx_cache_for_attempt(
+                &hook_config,
+                WINDOWS_REPORT,
+                spawn_b_started,
+                Some(&gate_b),
+            );
+            *hook_seen.borrow_mut() = Some(outcome);
+        }));
+    });
+
+    let gate_a = find_valid_candidate_path(&config, WINDOWS_REPORT).expect("gate a");
+    assert_eq!(gate_a, fs::canonicalize(&damaged).expect("canonical"));
+    let first = heal_npx_cache_for_attempt(&config, WINDOWS_REPORT, Instant::now(), Some(&gate_a));
+    assert!(matches!(first, Some(NpxHealDisposition::Removed(_))));
+
+    let seen = seen_by_b
+        .borrow_mut()
+        .take()
+        .expect("B ran inside A's heal");
+    assert!(
+        matches!(seen, Some(NpxHealDisposition::AlreadyRepaired(_))),
+        "B must see A's in-progress repair: {seen:?}"
+    );
+}
+
 #[cfg(unix)]
 fn write_fake_npx(bin_dir: &Path, python: &str, body: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
