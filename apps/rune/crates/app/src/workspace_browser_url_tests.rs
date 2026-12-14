@@ -28,7 +28,7 @@ fn reloaded(stored: Value) -> State {
 
 fn writes(s: &State) -> Vec<Value> {
     let key = model::persistence::key("p-a");
-    s.sync
+    s.session.sync
         .sent
         .iter()
         .filter_map(|c| match c {
@@ -162,7 +162,7 @@ fn a_saved_page_opens_when_the_restored_tab_is_shown() {
     rt.state.pump_browsers(&mut tx);
     let tab = rt.state.browser.session.tabs.get(USER).expect("the session has the tab");
     assert_eq!(tab.url, "https://example.com/saved");
-    let open = rt.state.sync.sent.iter().find_map(|c| match c {
+    let open = rt.state.session.sync.sent.iter().find_map(|c| match c {
         Command::RawCall { kind, payload, .. } if kind == "browser_tab_open" => Some(payload.clone()),
         _ => None,
     });

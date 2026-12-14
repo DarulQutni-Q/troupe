@@ -1470,12 +1470,12 @@ impl State {
 
     /// When a page change waiting out its debounce is due, for the poll's wake.
     pub(crate) fn pages_wake(&self) -> Option<f64> {
-        self.sync.pages_due.as_ref().map(|(_, at)| *at)
+        self.session.sync.pages_due.as_ref().map(|(_, at)| *at)
     }
 
     /// Writes a waiting page change now (the project is being left, as `persistState(leaving)`).
     fn flush_pages(&mut self) {
-        if let Some((_, at)) = self.sync.pages_due.as_mut() {
+        if let Some((_, at)) = self.session.sync.pages_due.as_mut() {
             *at = 0.0;
         }
         self.persist_workspace();

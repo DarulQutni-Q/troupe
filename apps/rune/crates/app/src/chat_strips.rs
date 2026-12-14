@@ -175,7 +175,7 @@ impl State {
     /// Whether the Stop of this chat session's agent browsing is in flight, for the chat strip
     /// and the browser tab's Stop alike.
     pub(crate) fn browser_stop_pending(&self, session_id: &str) -> bool {
-        self.strips.browser_stopping.contains(session_id)
+        self.session.strips.browser_stopping.contains(session_id)
     }
 
     /// `stopBrowserAgent`: the host ends the agent's browsing until the next message.
