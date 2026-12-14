@@ -199,6 +199,8 @@ mod first_run_view;
 mod first_run_fleet;
 #[cfg(test)]
 mod first_run_fleet_tests;
+#[cfg(test)]
+mod first_run_direct_tests;
 mod fs_watch;
 #[cfg(test)]
 mod fs_watch_tests;

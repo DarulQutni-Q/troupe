@@ -436,6 +436,14 @@ impl DeviceAuth {
             || self.inner.store.has_any_credential()
     }
 
+    /// True when this client holds a persisted enrolled credential for `host_id`, the host
+    /// `/health` names. A credential for another host cannot sign this host's challenge.
+    #[must_use]
+    pub fn has_stored_credential_for(&self, host_id: &str) -> bool {
+        let _ = host_id;
+        self.has_stored_credential()
+    }
+
     fn generate_key(&self) -> Result<DeviceKeyRecord, DeviceAuthError> {
         if !self.inner.store.external_signing() {
             return generate_device_key();

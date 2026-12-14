@@ -113,6 +113,9 @@ pub struct FirstRun {
     /// A submitted token waiting for its check.
     pending_token: Option<String>,
     pub(crate) config: Option<Config>,
+    /// This page's origin on web (`location.origin`); `None` natively. A base URL equal to it
+    /// is a server opened directly, not a saved host switched to.
+    pub(crate) page_origin: Option<String>,
     /// When the token screen next re-reads the Troupe Connect fleet (`first_run_fleet`).
     pub(crate) token_fleet_refresh_at: Option<f64>,
     /// The config the startup link was opened with, so a policy retry does not replace it.
