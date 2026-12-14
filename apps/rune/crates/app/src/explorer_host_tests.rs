@@ -525,7 +525,7 @@ fn count(_: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn install_openers() {
+pub(crate) fn install_openers() {
     crate::explorer_host::set_openers(crate::explorer_host::Openers { open_external: count, reveal: count });
 }
 

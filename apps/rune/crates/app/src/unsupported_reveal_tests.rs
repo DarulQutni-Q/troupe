@@ -9,12 +9,10 @@ use crate::tests::{present, read_reply, runtime_with, showing_alpha};
 
 const PATH: &str = "/w/alpha/blob.bin";
 
-fn noop(_: &str) -> Result<(), String> {
-    Ok(())
-}
-
 fn shown(local: bool, code: &str) -> bool {
-    crate::explorer_host::set_openers(crate::explorer_host::Openers { open_external: noop, reveal: noop });
+    // The openers are set once per process: install the counting ones the explorer's tests read,
+    // so test order cannot leave a no-op in their place.
+    crate::explorer_host_tests::install_openers();
     // Alpha shown with its workspace record and terminals read.
     let mut s: State = showing_alpha();
     s.apply(read_reply(8, serde_json::Value::Null));
