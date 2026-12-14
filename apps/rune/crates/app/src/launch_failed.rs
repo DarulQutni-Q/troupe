@@ -87,7 +87,7 @@ impl State {
         if retried.is_some() {
             self.session.composer.restart_shown.remove(&session_id);
             self.session.chat.reader.dismissed_error.remove(&session_id);
-            log::warn!("[launch] the retry of {session_id} failed; the chat keeps its Retry");
+            log::warn!("[launch] a failed-launch retry failed; the chat keeps its Retry");
             return;
         }
         self.open_failed_launch_chat(&session_id, &launch, &source_project);
@@ -96,7 +96,7 @@ impl State {
     /// The failed chat opens where the launch's chat would have: its tab, or the quick chat
     /// view. It holds the prompt now, so the launcher's draft is cleared.
     fn open_failed_launch_chat(&mut self, session_id: &str, launch: &Launch, source_project: &str) {
-        log::warn!("[launch] chat {session_id} stays as a failed launch with Retry");
+        log::warn!("[launch] the chat stays as a failed launch with Retry");
         // Nothing is read from the host for it: the model made the chat.
         self.session.chat.requested.insert(session_id.to_owned());
         self.session.chat.loaded.insert(session_id.to_owned());
@@ -149,7 +149,7 @@ impl State {
             return;
         }
         let Some(record) = self.session.chat.acp.failed_launch_record(session_id) else {
-            log::warn!("[launch] no failed launch is recorded for {session_id}");
+            log::warn!("[launch] no failed launch is recorded for this chat");
             return;
         };
         let Some(config) = self.session.composer.agents.iter().find(|a| a.id == record.config_id).map(|a| spawn_config(&a.raw)) else {
@@ -157,11 +157,11 @@ impl State {
             return;
         };
         let Some(send) = retry_send(&record) else {
-            log::warn!("[launch] the failed launch of {session_id} kept no prompt to send again");
+            log::warn!("[launch] the failed launch kept no prompt to send again");
             self.toast_error("Could not retry", "There is no message to send again.");
             return;
         };
-        log::info!("[launch] retrying the failed launch of {session_id}");
+        log::info!("[launch] retrying a failed launch");
         self.acp_step(Event::RetryFailedLaunch(session_id.to_owned()));
         self.session.chat.reader.dismissed_error.remove(session_id);
         if let Some(picks) = record.pending.clone() {
@@ -194,7 +194,7 @@ impl State {
     /// A retried launch's chat exists: it takes the failed chat's tab (or the quick chat view),
     /// the failed chat goes, the recorded picks apply and the first turn is sent again.
     pub(crate) fn launch_retried(&mut self, session_id: String, old: String, launch: Launch) {
-        log::info!("[launch] chat {session_id} replaces the failed launch {old}");
+        log::info!("[launch] a new chat replaces the failed launch");
         self.session.composer.namespaces.insert(session_id.clone(), format!("config:{}", launch.config_id));
         if launch.quick() {
             if self.new_chat.quick == Some(QuickView::Chat(old.clone())) {
