@@ -556,8 +556,17 @@ fn letter_weight(ch: char) -> Option<u32> {
     }
 }
 
+/// A combining mark: ignorable at primary strength, so `E` + U+0301 weighs as `É` does
+/// (canonically equivalent names compare equal, as `localeCompare` holds them).
+fn is_combining_mark(ch: char) -> bool {
+    matches!(u32::from(ch), 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
+}
+
 /// Appends one character's primary weights.
 fn push_weights(ch: char, out: &mut Vec<u32>) {
+    if is_combining_mark(ch) {
+        return;
+    }
     if let Some(expanded) = expansion(ch) {
         out.extend(expanded.chars().filter_map(letter_weight));
         return;

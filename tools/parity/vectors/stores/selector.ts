@@ -128,7 +128,9 @@ export const selectorRecorder: StoreRecorder = {
           args[2] as string | null
         )
       case 'stableAgentTabs': {
-        const res = stableAgentTabs(args[0] as Parameters<typeof stableAgentTabs>[0])
+        const res = withRecordLocale(() =>
+          stableAgentTabs(args[0] as Parameters<typeof stableAgentTabs>[0])
+        )
         return {
           visible: res.visible.map((t) => ({ configId: t.configId, name: t.name })),
           overflow: res.overflow.map((t) => ({ configId: t.configId, name: t.name }))
@@ -149,7 +151,7 @@ export const selectorRecorder: StoreRecorder = {
           capacity: number
         }
         const groupOf = (t: AgentTab) => agentGroup(t, configs, currentConfigId)
-        const ordered = orderAgentTabs(tabs, groupOf)
+        const ordered = withRecordLocale(() => orderAgentTabs(tabs, groupOf))
         const split = splitAgentTabs(ordered, capacity, groupOf)
         const grouped = groupAgentTabs(split.overflow, groupOf)
         return {
@@ -353,6 +355,31 @@ const contextOption: SessionConfigOption = {
 
 // Names that exercise ICU base-strength ordering: accents, case, expansions (Æ, ß),
 // letters ICU keeps separate (ı, Þ) and punctuation before digits before letters.
+/**
+ * `orderAgentTabs` calls `localeCompare` with the host's default locale. The vectors pin
+ * root-like English collation, so a host with another default (Swedish sorts `Ö` after `z`)
+ * records the same order the Rust port implements. The pin holds only while `run` orders
+ * tabs (directly, or through `stableAgentTabs`): the rest of the process keeps the host's
+ * own `localeCompare`.
+ */
+const RECORD_LOCALE = 'en'
+function withRecordLocale<T>(run: () => T): T {
+  const hostLocaleCompare = String.prototype.localeCompare
+  String.prototype.localeCompare = function (
+    this: string,
+    that: string,
+    locales?: string | string[],
+    options?: Intl.CollatorOptions
+  ): number {
+    return hostLocaleCompare.call(this, that, locales ?? RECORD_LOCALE, options)
+  }
+  try {
+    return run()
+  } finally {
+    String.prototype.localeCompare = hostLocaleCompare
+  }
+}
+
 const BASE_SORT_NAMES = [
   'Zed',
   'Øresund',

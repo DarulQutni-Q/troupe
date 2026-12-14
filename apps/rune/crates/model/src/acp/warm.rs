@@ -299,6 +299,7 @@ impl State {
             fx.push(Effect::Toast {
                 level: "error".into(),
                 message: js::string_of(classified.get("detail")),
+                detail: None,
             });
         }
         self.prepare_chat_errors
@@ -337,6 +338,11 @@ impl State {
             return;
         }
         self.reap_orphan_prepared_session(&session_id, None, fx);
+    }
+
+    /// The keys whose prepare is in flight (`inFlightPrepared`).
+    pub(crate) fn prepare_keys_in_flight(&self) -> Vec<String> {
+        self.book.warm.in_flight.keys().cloned().collect()
     }
 
     /// `cancelPreparedChatEntry`: the key forgets its task and its slot.
@@ -393,6 +399,9 @@ impl State {
             session_id: session_id.to_owned(),
         });
         self.cancel_prepared_entry(key);
+        // Claiming a prepared session is a chat the user opened: an applied update is
+        // live in it now.
+        self.clear_pending_restart(key.split('\0').next());
         let mut parts = key.split('\0');
         let (config_id, cwd, mcp) = (
             parts.next().unwrap_or_default(),
@@ -419,6 +428,7 @@ impl State {
         fx.push(Effect::Toast {
             level: "error".into(),
             message: "Chat history will not be saved for this session".into(),
+            detail: None,
         });
         self.book.ephemeral_sessions.insert(session_id.to_owned());
     }
@@ -475,16 +485,17 @@ impl State {
         if !self.runs_current_launch(&session.agent_id, config_id, cwd, project_id) {
             return false;
         }
-        let Some(recorded) = self.book.registry_mcp.get(session_id) else {
-            return true;
-        };
-        let capabilities = self
-            .agents
-            .get(&session.agent_id)
-            .and_then(|agent| agent.get("capabilities"))
-            .filter(|caps| !caps.is_null());
-        let (servers, _) = super::create::select_mcp_servers(&self.mcp_servers, capabilities);
-        mcp_fingerprint(&servers) == *recorded
+        self.registry_mcp_current(session_id).unwrap_or(true)
+    }
+
+    /// `registryMcpServersMatch`: whether a chat started from the MCP registry still runs
+    /// the servers the registry would give it now. None for a chat with no recorded list
+    /// (reopened from history, or not started from the registry).
+    pub fn registry_mcp_current(&self, session_id: &str) -> Option<bool> {
+        let session = self.sessions.get(session_id)?;
+        let recorded = self.book.registry_mcp.get(session_id)?;
+        let (servers, _) = self.registry_mcp_servers(&session.agent_id);
+        Some(mcp_fingerprint(&servers) == *recorded)
     }
 
     /// `reapOrphanPreparedSession`: dispose a warm session nobody claimed,
@@ -614,3 +625,7 @@ impl State {
         self.config_to_live_agent.get(&key).and_then(Value::as_str).map(str::to_owned)
     }
 }
+
+#[cfg(test)]
+#[path = "warm_tests.rs"]
+mod tests;

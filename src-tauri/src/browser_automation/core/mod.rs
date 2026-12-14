@@ -16,6 +16,7 @@ mod input_actions;
 mod link_hops;
 pub(crate) mod local_files;
 mod observe;
+mod overlay;
 mod page_events;
 pub mod ports;
 mod profile;
@@ -53,7 +54,7 @@ pub use teardown::session_dir;
 use super::budgets::Deadline;
 use super::engine::events::{DownloadSize, NavPolicy, NavVerdict, TabEvent, TabEvents, TabRole};
 use super::engine::{self, BrowserEngine, EngineFacts};
-use super::{BrowserCall, BrowserHost, HostFuture, TabCreateError};
+use super::{BrowserCall, BrowserHost, HostFuture, TabConsolePage, TabCreateError};
 use crate::acp::events as acp_events;
 use crate::browser_tab_manager::{BrowserBounds, BrowserTabManager};
 use crate::web::EventSink;
@@ -97,6 +98,7 @@ pub struct DesktopBrowserHost {
     registry: Arc<Mutex<TabRegistry>>,
     events: UnboundedSender<(String, TabEvent)>,
     nav_policy: Arc<dyn NavPolicy>,
+    overlay: Mutex<overlay::OverlayState>,
 }
 
 impl DesktopBrowserHost {
@@ -119,11 +121,7 @@ impl DesktopBrowserHost {
     }
 
     /// A host over a windowless tab surface and its engine: the server's
-    /// Chromium (`browser_automation::hosted`), which runs on Unix only.
-    #[cfg_attr(
-        not(unix),
-        allow(dead_code, reason = "the hosted surface is Unix only")
-    )]
+    /// Chromium (`browser_automation::hosted`).
     pub(crate) fn hosted(
         surface: Arc<dyn TabSurface>,
         engine: Arc<dyn BrowserEngine>,
@@ -159,6 +157,7 @@ impl DesktopBrowserHost {
             downloads: downloads::Downloads::default(),
             registry,
             events: tx,
+            overlay: Mutex::new(overlay::OverlayState::default()),
         });
         let (registry, surface, sinks) = consumer;
         spawn(events::consume(
@@ -399,6 +398,60 @@ impl DesktopBrowserHost {
     }
 }
 
+impl DesktopBrowserHost {
+    /// One admitted browser call: authorization, consent and the verb.
+    async fn execute_admitted(
+        &self,
+        token: stop::StopToken,
+        session_id: &str,
+        call: BrowserCall,
+        deadline: Deadline,
+    ) -> Result<Success, BrowserError> {
+        let mut call = call;
+        let spec = dispatch::admit(&call.action, &mut call.args, self.engine.facts())?;
+        if self.registry.lock().is_closing(session_id) {
+            return Err(
+                BrowserError::new(ERR_TAB_NOT_FOUND, "this session has ended")
+                    .with_reason("session_ended"),
+            );
+        }
+        self.refuse_if_blocked(session_id, spec.verb, &call.args)?;
+        token
+            .guard(async {
+                self.authorize_call(&token, session_id, spec.verb, &call, deadline)
+                    .await?;
+                self.confirm_sensitive_call(&token, session_id, spec.verb, &call, deadline)
+                    .await?;
+                // After a consent wait the call may no longer have time to
+                // run the verb: refuse it now rather than act after the
+                // agent gave up.
+                if !deadline.admits(spec.budget) {
+                    return Err(BrowserError::new(
+                        ERR_TIMEOUT,
+                        format!(
+                            "not enough time left in this call to run {}; call it again",
+                            spec.name
+                        ),
+                    )
+                    .with_reason("deadline"));
+                }
+                let done = self.act_watched(session_id, spec, call, deadline).await;
+                let reads_page = |success: &Success| {
+                    spec.verb == dispatch::Verb::Screenshot
+                        || success
+                            .page
+                            .as_ref()
+                            .is_some_and(PageData::carries_page_text)
+                };
+                if done.as_ref().is_ok_and(reads_page) {
+                    self.gate.taint(session_id);
+                }
+                done
+            })
+            .await
+    }
+}
+
 /// Run `fut` on the current tokio runtime when there is one (tests), else
 /// on tauri's.
 fn spawn<F>(fut: F)
@@ -427,48 +480,11 @@ impl BrowserHost for DesktopBrowserHost {
     > {
         Box::pin(async move {
             let token = self.gate.begin(session_id)?;
-            let mut call = call;
-            let spec = dispatch::admit(&call.action, &mut call.args, self.engine.facts())?;
-            if self.registry.lock().is_closing(session_id) {
-                return Err(
-                    BrowserError::new(ERR_TAB_NOT_FOUND, "this session has ended")
-                        .with_reason("session_ended"),
-                );
-            }
-            self.refuse_if_blocked(session_id, spec.verb, &call.args)?;
-            token
-                .guard(async {
-                    self.authorize_call(&token, session_id, spec.verb, &call, deadline)
-                        .await?;
-                    self.confirm_sensitive_call(&token, session_id, spec.verb, &call, deadline)
-                        .await?;
-                    // After a consent wait the call may no longer have time to
-                    // run the verb: refuse it now rather than act after the
-                    // agent gave up.
-                    if !deadline.admits(spec.budget) {
-                        return Err(BrowserError::new(
-                            ERR_TIMEOUT,
-                            format!(
-                                "not enough time left in this call to run {}; call it again",
-                                spec.name
-                            ),
-                        )
-                        .with_reason("deadline"));
-                    }
-                    let done = self.act_watched(session_id, spec, call, deadline).await;
-                    let reads_page = |success: &Success| {
-                        spec.verb == dispatch::Verb::Screenshot
-                            || success
-                                .page
-                                .as_ref()
-                                .is_some_and(PageData::carries_page_text)
-                    };
-                    if done.as_ref().is_ok_and(reads_page) {
-                        self.gate.taint(session_id);
-                    }
-                    done
-                })
-                .await
+            let released_at = self.overlay_call_started(session_id);
+            let done = self.execute_admitted(token, session_id, call, deadline).await;
+            self.overlay_call_finished(session_id, released_at, deadline)
+                .await;
+            done
         })
     }
 
@@ -484,6 +500,7 @@ impl BrowserHost for DesktopBrowserHost {
             });
         }
     }
+
 
     fn create_tab<'a>(
         &'a self,
@@ -517,19 +534,43 @@ impl BrowserHost for DesktopBrowserHost {
         Box::pin(async move {
             let value = self
                 .engine
-                .evaluate(
-                    label,
-                    engine::assets::drain_annotation_outbox(
-                        "termul-agentation-host",
-                        "data-troupe-outbox",
-                    ),
-                )
+                .evaluate(label, engine::assets::drain_annotation_outbox())
                 .await
                 .map_err(|err| format!("outbox drain failed: {:?}", err.kind))?;
             Ok(match value {
                 serde_json::Value::Array(items) => items,
                 _ => Vec::new(),
             })
+        })
+    }
+
+    fn mount_annotation_overlay<'a>(
+        &'a self,
+        label: &'a str,
+        nonce: &'a str,
+        endpoint: Option<&'a str>,
+    ) -> HostFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let script = engine::assets::mount_annotation_overlay(label, nonce, endpoint);
+            match self.engine.evaluate(label, script).await {
+                Ok(serde_json::Value::Bool(true)) => Ok(()),
+                Ok(_) => Err("annotation overlay did not mount".to_string()),
+                Err(err) => Err(format!("annotation overlay mount failed: {:?}", err.kind)),
+            }
+        })
+    }
+
+    fn annotation_command<'a>(
+        &'a self,
+        label: &'a str,
+        command: serde_json::Value,
+    ) -> HostFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            let script = engine::assets::annotation_command(command);
+            match self.engine.evaluate(label, script).await {
+                Ok(value) => Ok(value == serde_json::Value::Bool(true)),
+                Err(err) => Err(format!("annotation command failed: {:?}", err.kind)),
+            }
         })
     }
 
@@ -547,7 +588,12 @@ impl BrowserHost for DesktopBrowserHost {
         if let Some(me) = self.me.upgrade() {
             me.close_popups(session_id);
         }
+        self.overlay_release(session_id, "stopped");
         first
+    }
+
+    fn turn_ended(&self, session_id: &str) {
+        self.overlay_release(session_id, "turn_ended");
     }
 
     fn user_turn(&self, session_id: &str) {
@@ -562,6 +608,20 @@ impl BrowserHost for DesktopBrowserHost {
 
     fn tab_view(&self, label: &str) -> Option<TabView> {
         self.registry.lock().view(label)
+    }
+
+    fn tab_console<'a>(
+        &'a self,
+        label: &'a str,
+        cursor: u64,
+        limit: usize,
+    ) -> HostFuture<'a, Result<TabConsolePage, String>> {
+        Box::pin(async move {
+            // Page-shim engines buffer the console in the page: pull it first,
+            // as the agent's console verb does on every read.
+            self.pull_console(label).await;
+            self.console_page(label, cursor, limit)
+        })
     }
 
     fn session_stopped(&self, session_id: &str) -> bool {

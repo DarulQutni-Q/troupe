@@ -4,11 +4,12 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::types::{Layout, Op};
+use super::types::{Layout, Op, Schedule};
 
 const AUTOMATIONS: &str = "/api/automations";
 const RUNS: &str = "/api/automation-runs";
 const SECRETS: &str = "/api/automation-secrets";
+const SUGGESTIONS: &str = "/api/automation-suggestions";
 
 /// One call of the automations facade.
 #[derive(Clone, Debug, PartialEq)]
@@ -70,9 +71,50 @@ pub enum Call {
         id: String,
     },
     ListAgents,
+    /// `listSuggestions`: the project's open suggestions, grouped by the user's IANA zone.
+    ListSuggestions {
+        project_id: String,
+        timezone: String,
+    },
+    /// `dismissSuggestion`: the host forgets the suggestion.
+    DismissSuggestion {
+        project_id: String,
+        fingerprint: String,
+    },
     ListSecrets {
         project_id: String,
     },
+    SetSecret {
+        project_id: String,
+        name: String,
+        value: SecretValue,
+    },
+    DeleteSecret {
+        project_id: String,
+        name: String,
+    },
+    /// `previewSchedule`: the next times a schedule would run. An invalid schedule is an
+    /// answer, not a failed call.
+    PreviewSchedule {
+        schedule: Schedule,
+    },
+}
+
+/// A secret's value on its way to the host keyring. `Debug` never prints it, so a logged
+/// call or request shows only that a value was there.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecretValue(String);
+
+impl SecretValue {
+    pub fn new(value: impl Into<String>) -> SecretValue {
+        SecretValue(value.into())
+    }
+}
+
+impl std::fmt::Debug for SecretValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretValue(<redacted>)")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -88,11 +130,26 @@ pub enum Method {
 }
 
 /// A request as the web client sends it: method, path with query, JSON body.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 pub struct Route {
     pub method: Method,
     pub path: String,
     pub body: Option<Value>,
+}
+
+/// A secrets route's body carries a value: `Debug` shows only that there is one.
+impl std::fmt::Debug for Route {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let secret = self.path.starts_with(SECRETS) && self.body.is_some();
+        let mut out = f.debug_struct("Route");
+        out.field("method", &self.method).field("path", &self.path);
+        if secret {
+            out.field("body", &"<redacted>");
+        } else {
+            out.field("body", &self.body);
+        }
+        out.finish()
+    }
 }
 
 /// `encodeURIComponent`.
@@ -178,9 +235,46 @@ impl Call {
             Call::RunSteps { run_id } => get(format!("{RUNS}/{}/steps", encode(run_id))),
             Call::MarkSeen { id } => post(format!("{}/seen", one(id)), json!({})),
             Call::ListAgents => get("/api/automation-agents".to_owned()),
+            Call::ListSuggestions {
+                project_id,
+                timezone,
+            } => get(format!(
+                "{SUGGESTIONS}?project_id={}&timezone={}",
+                encode(project_id),
+                encode(timezone)
+            )),
+            Call::DismissSuggestion {
+                project_id,
+                fingerprint,
+            } => post(
+                format!("{SUGGESTIONS}/dismiss"),
+                json!({ "project_id": project_id, "fingerprint": fingerprint }),
+            ),
             Call::ListSecrets { project_id } => {
                 get(format!("{SECRETS}?project_id={}", encode(project_id)))
             }
+            Call::SetSecret {
+                project_id,
+                name,
+                value,
+            } => Route {
+                method: Method::Put,
+                path: SECRETS.to_owned(),
+                body: Some(json!({ "project_id": project_id, "name": name, "value": value.0 })),
+            },
+            Call::DeleteSecret { project_id, name } => Route {
+                method: Method::Delete,
+                path: format!(
+                    "{SECRETS}?project_id={}&name={}",
+                    encode(project_id),
+                    encode(name)
+                ),
+                body: None,
+            },
+            Call::PreviewSchedule { schedule } => post(
+                format!("{AUTOMATIONS}/preview-schedule"),
+                json!({ "schedule": schedule }),
+            ),
         }
     }
 }

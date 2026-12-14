@@ -9,16 +9,27 @@
 //! server (the app logs and drops them) and the idle window is read from the host after boot.
 
 mod normalize;
+pub mod account_chip;
+pub mod agents;
+pub mod custom_agents;
 pub mod accounts;
+pub mod limits;
+pub mod browser;
+pub mod comu;
 pub mod mcp;
 pub mod mcp_catalog;
 pub mod mcp_install;
 pub mod mcp_json;
 pub mod palette;
+pub mod policy;
 pub mod profiles;
+pub mod project_accounts;
 pub mod project;
 pub mod routes;
+pub mod search;
+pub mod search_index;
 pub mod subagents;
+pub mod troupe_mcp;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -55,6 +66,18 @@ pub struct State {
     idle: IdleBook,
 }
 
+/// What the Agents page says under the idle-window menu (`AiAgentsSection`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum IdleNote {
+    /// No notice: the read has not answered, or the host uses the saved choice.
+    #[default]
+    Clear,
+    /// `source` is `env` or `operator`: the menu does not apply until that setup is gone.
+    Locked { secs: f64 },
+    /// The host read failed.
+    Failed,
+}
+
 /// `idleWindowEpoch` and what the boot read saw: a newer idle-window choice voids an older read
 /// or push still in flight.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -62,6 +85,7 @@ struct IdleBook {
     epoch: u64,
     /// The epoch and the saved value when the boot read asked the host for its window.
     reading: Option<(u64, Value)>,
+    note: IdleNote,
 }
 
 impl Default for State {
@@ -217,6 +241,12 @@ impl State {
         epoch == self.idle.epoch
     }
 
+    /// The notice under the idle-window menu.
+    #[must_use]
+    pub fn idle_note(&self) -> &IdleNote {
+        &self.idle.note
+    }
+
     fn write(&self, immediate: bool) -> Effect {
         Effect::Write {
             record: self.settings.clone(),
@@ -255,6 +285,9 @@ fn truthy(value: &Value) -> bool {
         Value::Array(_) | Value::Object(_) => true,
     }
 }
+
+/// The fields a Reset keeps instead of returning to their defaults.
+pub const RESET_KEEPS: [&str; 2] = ["terminalProfiles", "onboardingCompletedAt"];
 
 pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
     let mut effects = Vec::new();
@@ -306,13 +339,20 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
                 return effects;
             };
             match reply {
-                Err(message) => effects.push(log(
-                    Level::Error,
-                    "useAppSettingsLoader.agentIdleWindow",
-                    format!("Failed to apply the agent idle window: {message}"),
-                )),
+                Err(message) => {
+                    state.idle.note = IdleNote::Failed;
+                    effects.push(log(
+                        Level::Error,
+                        "useAppSettingsLoader.agentIdleWindow",
+                        format!("Failed to apply the agent idle window: {message}"),
+                    ));
+                }
                 Ok(_) if epoch != state.idle.epoch => {}
+                Ok(live) if live.source == "env" || live.source == "operator" => {
+                    state.idle.note = IdleNote::Locked { secs: live.secs };
+                }
                 Ok(live) if live.source == "setting" || live.source == "default" => {
+                    state.idle.note = IdleNote::Clear;
                     let default =
                         live.source == "default" || live.secs == DEFAULT_IDLE_WINDOW_SECS as f64;
                     let next = if default {
@@ -325,7 +365,7 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
                         effects.push(state.write(false));
                     }
                 }
-                Ok(_) => {}
+                Ok(_) => state.idle.note = IdleNote::Clear,
             }
         }
         Event::SharedChange {
@@ -348,8 +388,7 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
             effects.push(state.write(true));
         }
         Event::Reset => {
-            let keep = ["terminalProfiles", "onboardingCompletedAt"]
-                .map(|key| (key, state.get(key).clone()));
+            let keep = RESET_KEEPS.map(|key| (key, state.get(key).clone()));
             state.settings = defaults();
             for (key, value) in keep {
                 state.set(key, value);
@@ -389,6 +428,32 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
         )),
     }
     effects
+}
+
+/// `formatAgentIdleWindow`: the plain label of a live idle-window reading.
+#[must_use]
+pub fn format_idle_window(secs: f64) -> String {
+    let secs = secs.round() as i64;
+    const KNOWN: &[(i64, &str)] = &[
+        (900, "15 minutes"),
+        (1800, "30 minutes"),
+        (3600, "1 hour"),
+        (7200, "2 hours"),
+        (21600, "6 hours"),
+        (86400, "24 hours"),
+    ];
+    if let Some((_, label)) = KNOWN.iter().find(|(value, _)| *value == secs) {
+        return (*label).to_owned();
+    }
+    if secs > 0 && secs % 3600 == 0 {
+        let hours = secs / 3600;
+        return if hours == 1 { "1 hour".into() } else { format!("{hours} hours") };
+    }
+    if secs > 0 && secs % 60 == 0 {
+        let minutes = secs / 60;
+        return if minutes == 1 { "1 minute".into() } else { format!("{minutes} minutes") };
+    }
+    if secs == 1 { "1 second".into() } else { format!("{secs} seconds") }
 }
 
 /// `!==` on two JSON numbers or nulls: `3600` equals `3600.0`.

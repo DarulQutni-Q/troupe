@@ -488,6 +488,14 @@ export interface AgentSpawnedEvent {
 export interface BrowserOpenRequestEvent {
   agentId: AgentId
   url: string
+  /**
+   * The agent already opened `url` in the system browser and printed it
+   * (Antigravity on Windows). Open/Copy are a fallback only: no auto-open, no
+   * paste-back.
+   */
+  agentOpened?: boolean
+  /** The agent's display name, when the renderer cannot resolve it itself. */
+  agentName?: string
 }
 
 /**
@@ -636,6 +644,17 @@ export interface AskUserQuestionEvent {
   allowFreeText?: boolean
   /** `ask_user` (issue #784): more than one option may be picked. */
   multiSelect?: boolean
+}
+
+/**
+ * `acp:permission_resolved` payload — a pending permission request was
+ * answered (by another UI client or Troupe MCP), so open chats drop the card.
+ */
+export interface PermissionResolvedEvent {
+  agentId: AgentId
+  sessionId: SessionId
+  requestId: string
+  answeredBy?: string
 }
 
 /**
@@ -862,6 +881,7 @@ export const ACP_EVENTS = {
   modelsUpdate: 'acp:models_update',
   configOptionsUpdate: 'acp:config_options_update',
   permissionRequest: 'acp:permission_request',
+  permissionResolved: 'acp:permission_resolved',
   questionRequest: 'acp:question_request',
   questionCancelled: 'acp:question_cancelled',
   mcpInstallRequest: 'acp:mcp_install_request',
@@ -1244,13 +1264,18 @@ export async function acpListAgents(): Promise<AgentId[]> {
   return getAcpTransport().listAgents()
 }
 
-/** Rename a quick chat. The host stores a local alias and ignores project chats. */
-export async function acpRenameQuickChat(sessionId: string, title: string): Promise<void> {
+/**
+ * Rename a chat (project or quick). The host stores a local alias that agent
+ * titles never replace, and answers with the title it stored (trimmed and
+ * bounded), or nothing from an older host.
+ */
+export async function acpRenameChat(sessionId: string, title: string): Promise<string | undefined> {
   const transport = getAcpTransport()
   if (!transport.renameSession) {
-    throw new Error('This host cannot rename a quick chat')
+    throw new Error('This host cannot rename a chat')
   }
-  await transport.renameSession(sessionId, title)
+  const reply = await transport.renameSession(sessionId, title)
+  return typeof reply?.title === 'string' && reply.title ? reply.title : undefined
 }
 
 export async function acpNewSession(

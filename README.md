@@ -2,9 +2,9 @@
 
 # 🖥️ Troupe
 
-**A modern, project-aware terminal manager built with Tauri**
+**Run every coding agent from one desktop app**
 
-Troupe treats workspaces as first-class citizens, allowing you to organize terminals by project with persistent sessions, snapshots, and a clean tabbed interface. Each project also gets ACP agent chats and Git and worktree tools, and the app adds SSH sessions and remote access from your phone.
+Troupe is a free, open-source desktop app for AI coding agents. Plan, review and ship with Claude Code, Codex, Gemini CLI and more, from your desk or phone. Each project gets its own terminals, agent chats, and Git and worktree tools.
 
 [![GitHub Stars](https://img.shields.io/github/stars/gnoviawan/troupe?style=social)](https://github.com/gnoviawan/troupe/stargazers)
 [![GitHub Issues](https://img.shields.io/github/issues/gnoviawan/troupe)](https://github.com/gnoviawan/troupe/issues)
@@ -181,7 +181,7 @@ brew install --cask termul
 curl -fsSL https://raw.githubusercontent.com/gnoviawan/troupe/main/scripts/install.sh | bash
 ```
 
-Windows users should install the `.exe` or `.msi` from [GitHub Releases](https://github.com/gnoviawan/troupe/releases). Manual DMG downloads in a browser may still hit Gatekeeper, so macOS users should prefer Homebrew or curl.
+Windows users should install the `.exe` or `.msi` from [GitHub Releases](https://github.com/gnoviawan/troupe/releases). macOS builds require macOS 13.3 (Ventura) or later (named browser-automation profiles require macOS 14+); manual DMG downloads in a browser may still hit Gatekeeper, so macOS users should prefer Homebrew or curl.
 
 ## 🚀 Getting Started
 
@@ -204,6 +204,8 @@ Windows users should install the `.exe` or `.msi` from [GitHub Releases](https:/
 
 <details>
 <summary>macOS</summary>
+
+- macOS 13.3 (Ventura) or later (macOS 14+ for named browser-automation profiles)
 
 ```bash
 xcode-select --install

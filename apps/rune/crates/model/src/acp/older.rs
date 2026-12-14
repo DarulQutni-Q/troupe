@@ -5,9 +5,8 @@
 //! head, without the bubbles the window already shows, and the window keeps
 //! it (`backfillCounts`) until the reader returns to the live edge.
 //!
-//! Not here: paging into the bands an in-chat switch spliced before the
-//! chat's own head (`olderInSourceBand`, `newestOfPreviousBand`). Only the
-//! live switch splice makes such a band, and it is not ported.
+//! A switched chat pages on past its own head into the bands an in-chat
+//! switch spliced before it (`older_band.rs`).
 
 use std::collections::BTreeSet;
 
@@ -24,9 +23,54 @@ const SPLICE: &str = "switch-splice:";
 /// twin may sit and still fold by prefix.
 const TWIN_SEAM_SLACK: usize = 4;
 
-/// `hostSeqOf`.
+/// `hostSeqOf`. A live `turn:` or `msg-` row stores a renderer counter in
+/// `seq` until the host stamps `host_seq`. That counter is not a host-log
+/// position. Restored `snapshot:` and `user:seq-` rows keep the host
+/// position on `seq`.
 fn host_seq_of(message: &ChatMessage) -> Option<f64> {
-    message.host_seq.or(message.seq)
+    let unstamped = message.host_seq.is_none()
+        && (message.id.starts_with("turn:") || message.id.starts_with("msg-"));
+    if unstamped {
+        return None;
+    }
+    message.host_seq.or(message.seq).filter(|seq| seq.is_finite())
+}
+
+/// Seq used when the head's id is missing. A renderer counter anchors only
+/// when it sits above every stored seq, which lands on the page tail.
+fn anchor_host_seq(message: &ChatMessage, rows: &[ChatMessage]) -> Option<f64> {
+    if let Some(seq) = message.host_seq.filter(|seq| seq.is_finite()) {
+        return Some(seq);
+    }
+    let seq = message.seq.filter(|seq| seq.is_finite())?;
+    let unstamped =
+        message.host_seq.is_none() && (message.id.starts_with("turn:") || message.id.starts_with("msg-"));
+    if !unstamped {
+        return Some(seq);
+    }
+    let max = rows
+        .iter()
+        .filter_map(|row| row.seq)
+        .filter(|seq| seq.is_finite())
+        .fold(f64::NEG_INFINITY, f64::max);
+    (seq > max).then_some(seq)
+}
+
+/// Visible rows of a page, with user bubbles normalized, then the last
+/// `count` of them. Hidden turns are dropped before the count, so a greeting
+/// that sits just outside the count window cannot leave its replies visible.
+fn shown_prefix(rows: Vec<ChatMessage>, count: usize) -> Vec<ChatMessage> {
+    let mut visible = shown_rows(rows);
+    let start = visible.len().saturating_sub(count);
+    visible.split_off(start)
+}
+
+fn shown_rows(rows: Vec<ChatMessage>) -> Vec<ChatMessage> {
+    let mut visible = super::history_install::visible_only(rows);
+    for message in &mut visible {
+        super::turn::normalize_user_message(message);
+    }
+    visible
 }
 
 /// `payloadReachesHead`: the payload holds the window's oldest bubble. A
@@ -52,7 +96,7 @@ fn payload_reaches_head(payload: &Value, head: &ChatMessage) -> bool {
 
 /// `anchorIndex`: the row that holds the head, by id, else the last row at
 /// or below the head's host seq.
-fn anchor_index(rows: &[ChatMessage], id: &str, host_seq: Option<f64>) -> Option<usize> {
+pub(super) fn anchor_index(rows: &[ChatMessage], id: &str, host_seq: Option<f64>) -> Option<usize> {
     if let Some(index) = rows.iter().position(|row| row.id == id) {
         return Some(index);
     }
@@ -131,9 +175,14 @@ impl State {
         count: usize,
         fx: &mut Vec<Effect>,
     ) {
+        let head = self.messages.get(&session_id).and_then(|list| list.first());
+        if head.is_some_and(|head| self.book.at_oldest.get(&session_id) == Some(&head.id)) {
+            return;
+        }
         if !self.book.loading_older.insert(session_id.clone()) {
             return;
         }
+        self.book.older_error.remove(&session_id);
         fx.push(Effect::ReadSessionPayload {
             session_id,
             read: PayloadRead::Older { count },
@@ -151,8 +200,10 @@ impl State {
     ) {
         let Ok(Some(payload)) = outcome else {
             self.book.loading_older.remove(&session_id);
+            self.book.older_error.insert(session_id);
             return;
         };
+        self.book.older_error.remove(&session_id);
         let head = self.messages.get(&session_id).and_then(|list| list.first());
         if head.is_some_and(|head| !payload_reaches_head(&payload, head)) {
             return fx.push(Effect::ReloadSessionPayload {
@@ -184,6 +235,7 @@ impl State {
             }
             Err(_) => {
                 self.book.loading_older.remove(&session_id);
+                self.book.older_error.insert(session_id.clone());
                 let short: String = session_id.chars().take(8).collect();
                 fx.push(Effect::warn(
                     SOURCE,
@@ -213,11 +265,51 @@ impl State {
         else {
             return;
         };
-        if head.id.starts_with(SPLICE) {
-            return;
+        if let Some(origin) = super::older_band::splice_origin(&head.id) {
+            return self.older_in_source_band(session_id, count, &head, origin, fx);
         }
-        let rows = super::history_install::renderable_rows(payload);
-        let Some(oldest) = anchor_index(&rows, &head.id, host_seq_of(&head)) else {
+        let rows: Vec<ChatMessage> = serde_json::from_value(
+            payload.get("messages").cloned().unwrap_or(Value::Array(Vec::new())),
+        )
+        .unwrap_or_default();
+        // A head the payload cannot anchor is not the oldest message: the reader can scroll
+        // up again (as React's `loadOlderMessages`), so nothing marks the chat at its oldest.
+        let Some(oldest) = anchor_index(&rows, &head.id, anchor_host_seq(&head, &rows)) else {
+            // A follow-up page ends before the window head. Its rows are older
+            // history, not a failed anchor.
+            let head_seq = host_seq_of(&head);
+            let ends_before = head_seq.is_some_and(|head_seq| {
+                rows.iter().filter_map(|message| host_seq_of(message)).all(|seq| seq < head_seq)
+            });
+            if ends_before {
+                let visible = shown_rows(rows);
+                if !visible.is_empty() {
+                    self.prepend_older(session_id, &head.id, visible, None);
+                } else if payload.get("exhausted").and_then(Value::as_bool) == Some(false) {
+                    if let Some(before) = head_seq.and_then(|head_seq| {
+                        payload
+                            .get("messages")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|message| message.get("seq").and_then(Value::as_f64))
+                            .filter(|seq| seq.is_finite() && *seq < head_seq)
+                            .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+                    }) {
+                        self.book.loading_older.insert(session_id.to_owned());
+                        fx.push(Effect::ReadSessionPayload {
+                            session_id: session_id.to_owned(),
+                            read: PayloadRead::OlderAt { before: before.floor() as u64, count },
+                        });
+                    }
+                } else if payload.get("exhausted").and_then(Value::as_bool) == Some(true) {
+                    self.mark_at_oldest(session_id, &head.id);
+                }
+                return;
+            }
+            // React's `loadOlderMessages` returns `'failed'` for the same miss,
+            // so the transcript can offer Try again.
+            self.book.older_error.insert(session_id.to_owned());
             return fx.push(Effect::warn(
                 SOURCE,
                 format!(
@@ -239,13 +331,60 @@ impl State {
                 seq_anchored = Some(rows.iter().map(|row| row.id.clone()).collect());
             }
         }
-        let page = &rows[oldest.saturating_sub(count)..oldest];
-        // At the head of the chat's own band: the band an in-chat switch
-        // spliced before it is not ported, so there is nothing older.
+        let page = shown_prefix(rows[..oldest].to_vec(), count);
+        // At the head of the chat's own band: a switched chat continues into
+        // the band spliced before it. A page of only hidden rows is not that
+        // head while the host says more stored messages exist.
         if page.is_empty() {
+            if payload.get("exhausted").and_then(Value::as_bool) == Some(false) {
+                let head_seq = host_seq_of(&head);
+                let floor = payload
+                    .get("messages")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|message| message.get("seq").and_then(Value::as_f64))
+                    .filter(|seq| seq.is_finite() && head_seq.is_none_or(|head| *seq < head))
+                    .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                if let Some(before) = floor {
+                    self.book.loading_older.insert(session_id.to_owned());
+                    fx.push(Effect::ReadSessionPayload {
+                        session_id: session_id.to_owned(),
+                        read: PayloadRead::OlderAt { before: before.floor() as u64, count },
+                    });
+                }
+                return;
+            }
+            return self.newest_of_previous_band(session_id, count, &head.id, session_id, fx);
+        }
+        self.prepend_older(session_id, &head.id, page.to_vec(), seq_anchored);
+    }
+
+    /// Paging found nothing older than the window head `head_id`.
+    pub(super) fn mark_at_oldest(&mut self, session_id: &str, head_id: &str) {
+        self.book
+            .at_oldest
+            .insert(session_id.to_owned(), head_id.to_owned());
+    }
+
+    /// Lands `page` in front of the window head `head_id`, without the
+    /// bubbles the window already shows, and grows the window's allowance by
+    /// what it kept. `seq_anchored` holds the payload's ids when the head
+    /// anchored on its renderer seq, so twins under other ids fold too.
+    pub(super) fn prepend_older(
+        &mut self,
+        session_id: &str,
+        head_id: &str,
+        page: Vec<ChatMessage>,
+        seq_anchored: Option<BTreeSet<String>>,
+    ) {
+        let Some(live) = self.messages.get(session_id) else {
+            return;
+        };
+        // A trim during the reads moved the head: this page no longer abuts it.
+        if live.first().map(|head| head.id.as_str()) != Some(head_id) {
             return;
         }
-        let live = &self.messages[session_id];
         let live_ids: BTreeSet<&str> = live.iter().map(|m| m.id.as_str()).collect();
         let live_host_seqs: Vec<Option<f64>> = live.iter().map(|m| m.host_seq).collect();
         let mut twin_used = vec![false; live.len()];

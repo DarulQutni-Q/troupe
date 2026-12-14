@@ -10,6 +10,17 @@
 //!
 //! The proxy forwards only to addresses the policy allows, so a local
 //! process that finds its port gains nothing it could not already reach.
+//!
+//! One narrow exception reaches Troupe's own port: the editor's HTML
+//! preview (`crate::html_preview`) is served at `/preview/<token>/...` on
+//! the server's loopback listener, and the browser host draws it in a tab.
+//! A plain-http `GET`/`HEAD` whose path is exactly that prefix with a token
+//! the preview registry holds open, to a loopback address on a listener that
+//! serves previews, is let through as one request ([`Policy::allows_preview`]).
+//! Every other path, method, `CONNECT` and port on the own listeners stays
+//! refused, so a preview page (or a redirect it answers with) cannot reach
+//! the API, the WebSocket or a closed session. The page keeps its CSP
+//! `sandbox` without `allow-same-origin`, so it runs with an opaque origin.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
@@ -113,9 +124,41 @@ impl Policy {
         }
     }
 
+    /// The own-port exception: a plain-http request for `path` on
+    /// `host:port` may reach Troupe's own listener only when the host is a
+    /// loopback literal or `localhost`, the listener serves previews, and the
+    /// path is `/preview/<token>/...` with an open session's token.
+    pub fn allows_preview(&self, host: &str, port: u16, path: &str) -> bool {
+        let host = host.trim_matches(['[', ']']).trim_end_matches('.');
+        let loopback = host.eq_ignore_ascii_case("localhost")
+            || host
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| classify(ip) == AddressClass::Loopback);
+        if !loopback
+            || port == self.proxy_port
+            || !crate::host_perimeter::is_owned_port(port)
+            || !crate::html_preview::is_serving_port(port)
+        {
+            return false;
+        }
+        preview_token(path).is_some_and(|token| crate::html_preview::registry().is_live(token))
+    }
+
+    fn allows_preview_url(&self, url: &Url) -> bool {
+        url.scheme() == "http"
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.host_str().is_some_and(|host| {
+                self.allows_preview(host, url.port_or_known_default().unwrap_or(80), url.path())
+            })
+    }
+
     /// The navigation hook's verdict for `url`, from what the URL itself
     /// says. Names are resolved by the proxy when the request goes out.
     pub fn allows_url(&self, url: &Url) -> bool {
+        if self.allows_preview_url(url) {
+            return true;
+        }
         match url.scheme() {
             "about" => return url.as_str() == "about:blank",
             // Blob provenance cannot be established from a navigation URL alone.
@@ -140,6 +183,15 @@ impl Policy {
         let loopback_name = name == "localhost" || name.ends_with(".localhost");
         !loopback_name || self.allows(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port))
     }
+}
+
+/// The token of a `/preview/<token>/...` path: one non-empty segment of
+/// token characters, followed by a `/`. The path is already normalized
+/// (the URL parser resolves `.`, `..` and their percent-encoded forms).
+fn preview_token(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("/preview/")?;
+    let (token, _) = rest.split_once('/')?;
+    (!token.is_empty() && token.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(token)
 }
 
 /// The running proxy. Dropping it stops accepting connections.
@@ -229,6 +281,9 @@ async fn proxy(mut client: TcpStream, policy: Policy) -> Result<(), &'static str
         }
         (host, port, path)
     };
+    if !connect && policy.allows_preview(&host, port, &path) {
+        return proxy_preview(client, &host, port, text, method, &path, version).await;
+    }
     let Some(addr) = resolve_allowed(&host, port, policy).await else {
         let _ = client
             .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
@@ -254,6 +309,39 @@ async fn proxy(mut client: TcpStream, policy: Policy) -> Result<(), &'static str
         .await
         .map_err(|_| "upstream write failed")?;
     let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+    Ok(())
+}
+
+/// One preview request to Troupe's own listener: `GET`/`HEAD` only, no
+/// body forwarded, and only the response comes back, so the connection can
+/// carry no second request to another path.
+async fn proxy_preview(
+    mut client: TcpStream,
+    host: &str,
+    port: u16,
+    head: &str,
+    method: &str,
+    path: &str,
+    version: &str,
+) -> Result<(), &'static str> {
+    if !(method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD")) {
+        let _ = client
+            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await;
+        return Err("only GET and HEAD reach a preview");
+    }
+    let ip = match host.trim_matches(['[', ']']).parse::<IpAddr>() {
+        Ok(ip) => ip,
+        Err(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+    };
+    let mut upstream = TcpStream::connect(SocketAddr::new(ip, port))
+        .await
+        .map_err(|_| "upstream connect failed")?;
+    upstream
+        .write_all(&origin_form_head(head, method, path, version))
+        .await
+        .map_err(|_| "upstream write failed")?;
+    let _ = tokio::io::copy(&mut upstream, &mut client).await;
     Ok(())
 }
 

@@ -65,3 +65,29 @@ fn the_footnote_lists_the_profiles_the_caller_sees() {
     assert_eq!(subtitle(&all[2], "old-acp"), "old-acp is not installed. Its profile cannot start.");
     assert_eq!(subtitle(&all[0], "Claude Agent"), "Claude Agent. No note yet.");
 }
+
+#[test]
+fn moving_agents_drops_the_mode_and_keeps_a_picked_model() {
+    assert_eq!(with_agent("codex", None), vec![("agentId", json!("codex")), ("model", Value::Null), ("mode", Value::Null), ("configOptions", json!({}))]);
+    let mut values = Object::new();
+    values.insert("model".into(), json!("gpt-5"));
+    assert_eq!(with_agent("codex", Some(("gpt-5", values)))[3], ("configOptions", json!({ "model": "gpt-5" })));
+}
+
+#[test]
+fn a_model_pick_sets_its_config_option_and_keeps_the_others() {
+    let p = json!({ "configOptions": { "effort": "high" } }).as_object().cloned().unwrap();
+    assert_eq!(with_model(&p, "o3", Some("model")), vec![("model", json!("o3")), ("configOptions", json!({ "effort": "high", "model": "o3" }))]);
+    assert_eq!(with_model(&p, "o3", None)[1], ("configOptions", json!({ "effort": "high" })));
+}
+
+#[test]
+fn saved_values_stay_visible_when_the_agent_stops_listing_them() {
+    let listed = vec![("a".to_owned(), "A".to_owned())];
+    assert_eq!(with_saved_model(listed.clone(), Some("a")), listed);
+    assert_eq!(with_saved_model(listed, Some("gone")).last().unwrap().0, "gone");
+    assert_eq!(with_saved_mode(None, None), None);
+    let modes = json!({ "currentModeId": "default", "availableModes": [{ "id": "default", "name": "Default" }] });
+    assert_eq!(with_saved_mode(Some(&modes), Some("yolo")).unwrap()["availableModes"][1], json!({ "id": "yolo", "name": "yolo" }));
+    assert_eq!(with_saved_mode(Some(&modes), None).unwrap()["currentModeId"], json!("default"));
+}

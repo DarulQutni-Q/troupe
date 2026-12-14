@@ -29,15 +29,17 @@ fn glyph(name: &str) -> &'static rune::Icon {
 /// The bar under terminal `id`.
 pub fn bar(s: &State, t: &'static Tokens, id: &str) -> El {
     let c = &t.colors;
-    let expanded = !s.terms.keys_hidden;
+    let expanded = !s.session.terms.keys_hidden;
     let toggle = Button::icon_only(glyph("Keyboard"), "Show/hide key bar", ButtonSize::Touch)
         .variant(ButtonVariant::Ghost)
         .build(t)
         .key("terminal-keys-toggle")
+        .keyboard_focus_only()
+        .preserve_focus_on_press(true)
         .min_w(44.0)
         .px(12.0)
         .expanded(expanded)
-        .on_press(|s: &mut State| s.terms.keys_hidden = !s.terms.keys_hidden);
+        .on_press(|s: &mut State| s.session.terms.keys_hidden = !s.session.terms.keys_hidden);
     let paste_id = id.to_owned();
     let paste = Button::new("Paste")
         .icon(glyph("ClipboardPaste"))
@@ -45,8 +47,10 @@ pub fn bar(s: &State, t: &'static Tokens, id: &str) -> El {
         .size(ButtonSize::Touch)
         .build(t)
         .key("terminal-keys-paste")
+        .keyboard_focus_only()
+        .preserve_focus_on_press(true)
         .px(12.0)
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| s.key_bar_paste(&paste_id, tx));
+        .on_press(move |s: &mut State, tx: &mut Tx| s.key_bar_paste(&paste_id, tx));
     let mut group = row()
         .key("terminal-keys")
         .role("group")
@@ -74,13 +78,16 @@ pub fn bar(s: &State, t: &'static Tokens, id: &str) -> El {
                 .fill(c.control_fill)
                 .hover(c.control_fill_hover)
                 .child(rune::text(label).font(mono(14.0, 500.0, 20.0)).color(c.foreground))
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| s.key_bar_write(&id, bytes, tx));
+                .on_press(move |s: &mut State, tx: &mut Tx| s.key_bar_write(&id, bytes, tx));
             lane = lane.child(ui::paint::shadows(key, &t.shadows.shadow_control));
         }
         group = group.child(el().grow(1.0).min_w(0.0).child(lane).scroll_x());
     }
+    // React prevents the bar's pointer-down, so a tap leaves the keyboard with the terminal:
+    // a focused Paste would take the next Enter and paste again.
     rune::col()
         .key(format!("terminal-key-bar-{id}"))
+        .preserve_focus_on_press(true)
         .w_full()
         .px(8.0)
         .pt(2.0)
@@ -98,7 +105,7 @@ impl State {
             return;
         }
         log::info!("[term] key bar sent {bytes:?} to {id}");
-        self.terms.blink_from = self.now;
+        self.session.terms.blink_from = self.now;
         self.terminal_write(id, bytes);
     }
 
@@ -107,7 +114,7 @@ impl State {
         let id = id.to_owned();
         tx.read_clipboard(move |s: &mut State, content, tx| {
             let text = content.text();
-            if s.terms.editor.lines.contains_key(&id) {
+            if s.session.terms.editor.lines.contains_key(&id) {
                 log::info!("[foreign-insert] Mobile paste routed to editor");
                 tx.focus(crate::command_editor::field_key(&id), false);
                 s.command_paste(&id, text);

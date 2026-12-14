@@ -34,8 +34,18 @@ export interface CanvasRef {
 export type CanvasSegment = { kind: 'text'; text: string } | { kind: 'canvas'; ref: CanvasRef }
 
 const ID_RE = /^\d{1,20}$/
+const U64_MAX = 18446744073709551615n
+
+/**
+ * A figcraft node id: a u64 in its canonical decimal form. It is written into
+ * `node.get` params as a raw JSON number, so `012` (invalid JSON) and anything
+ * past u64::MAX (a different id) are not ids.
+ */
+export function isCanvasId(id: string): boolean {
+  return ID_RE.test(id) && (id === '0' || !id.startsWith('0')) && BigInt(id) <= U64_MAX
+}
 // Sentinels, the unit separator and brackets (they would end the wire label).
-const CONTROL_RE = new RegExp(`[\\uE000-\\uE00F${CANVAS_TOKEN_SEP}[\\]]`, 'g')
+const CONTROL_RE = new RegExp(`[\\uE000-\\uE011${CANVAS_TOKEN_SEP}[\\]]`, 'g')
 
 /** A pill-safe one-line label: no sentinels, brackets or line breaks, capped. */
 export function canvasLabelText(label: string): string {
@@ -48,7 +58,7 @@ export function canvasLabelText(label: string): string {
 
 /** Valid ids only, deduplicated, in order. */
 export function normalizeCanvasIds(ids: readonly string[]): string[] {
-  return [...new Set(ids.map((id) => id.trim()).filter((id) => ID_RE.test(id)))]
+  return [...new Set(ids.map((id) => id.trim()).filter(isCanvasId))]
 }
 
 /** Stable key for one ref: its ids. Two pills naming the same layers are one mention. */
@@ -153,9 +163,15 @@ const CANVAS_GAP_NOTES = {
 /** Why a mentioned layer's details are not in the send. */
 export type CanvasGap = keyof typeof CANVAS_GAP_NOTES
 
+// A layer name can itself contain `(canvas: `, which would end the label
+// early on restore. The wire adds one backslash to every `(canvas\*: ` in the
+// name and the restore takes one away, so any name round-trips exactly.
+const escapeLabel = (label: string): string => label.replace(/\(canvas(\\*): /g, '(canvas\\$1: ')
+const unescapeLabel = (label: string): string => label.replace(/\(canvas\\(\\*): /g, '(canvas$1: ')
+
 export function canvasWireLabel(ref: CanvasRef, gap: CanvasGap | null): string {
   const note = gap ? CANVAS_GAP_NOTES[gap] : ''
-  return `(canvas: ${ref.label}${note} [troupe-canvas:${canvasRefKey(ref)}])`
+  return `(canvas: ${escapeLabel(ref.label)}${note} [troupe-canvas:${canvasRefKey(ref)}])`
 }
 
 // The tempered label stops a typed `(canvas: ` earlier on the line from
@@ -166,7 +182,8 @@ const LABEL_RE =
 /** The inverse of {@link canvasWireLabel} for a restored chat: each label becomes its pill. */
 export function restoreCanvasLabels(text: string): string {
   if (!text.includes('[troupe-canvas:')) return text
-  return text.replace(LABEL_RE, (label, name: string, _note, ids: string) => {
+  return text.replace(LABEL_RE, (label, escaped: string, _note, ids: string) => {
+    const name = unescapeLabel(escaped)
     const ref = { label: name, ids: ids.split(',') }
     return decode(`${name}${CANVAS_TOKEN_SEP}${ids}`) ? canvasToken(ref) : label
   })
@@ -190,5 +207,6 @@ export function canvasEnvelope(ref: CanvasRef, body: string): string {
 
 /** True for a wire block that is a canvas envelope (dropped when restoring a chat's display). */
 export function isCanvasEnvelope(text: string): boolean {
-  return OPEN_RE.test(text) && text.endsWith(`\n${CLOSE_TAG}`)
+  const ids = OPEN_RE.exec(text)?.[1]
+  return ids !== undefined && ids.split(',').every(isCanvasId) && text.endsWith(`\n${CLOSE_TAG}`)
 }

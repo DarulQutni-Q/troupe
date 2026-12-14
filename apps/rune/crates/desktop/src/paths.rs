@@ -1,9 +1,9 @@
 //! Where the desktop app keeps things. The server opens the stores the Tauri app keeps in its
 //! `app_data_dir` (identifier `com.termul-manager.app`, `src-tauri/tauri.conf.json`), so a user
 //! who quits the Tauri app and opens this one sees the same projects and chats. Logs go to the
-//! Tauri app's `app_log_dir`. The launcher's own files live in `<data dir>/troupe-preview`.
+//! Tauri app's `app_log_dir`. The launcher's own files live in `<data dir>/troupe-rune`.
 //!
-//! `TROUPE_PREVIEW_DATA_DIR` moves all three under one folder, for tests.
+//! `TROUPE_RUNE_DATA_DIR` moves all three under one folder, for tests.
 
 use std::path::PathBuf;
 
@@ -46,11 +46,11 @@ impl Paths {
     /// The paths on `os` with `env` as its environment: Tauri's `app_data_dir` and
     /// `app_log_dir` (dirs' `data_dir`, `data_local_dir` and `~/Library/Logs`).
     pub fn resolve(os: Os, env: impl Fn(&str) -> Option<String>) -> Result<Paths, String> {
-        if let Some(dir) = env("TROUPE_PREVIEW_DATA_DIR") {
+        if let Some(dir) = env("TROUPE_RUNE_DATA_DIR") {
             let data_dir = PathBuf::from(dir);
             return Ok(Paths {
                 log_dir: data_dir.join("logs"),
-                launcher_dir: data_dir.join("troupe-preview"),
+                launcher_dir: data_dir.join("troupe-rune"),
                 data_dir,
             });
         }
@@ -77,7 +77,7 @@ impl Paths {
             ),
         };
         Ok(Paths {
-            launcher_dir: data_dir.join("troupe-preview"),
+            launcher_dir: data_dir.join("troupe-rune"),
             data_dir,
             log_dir,
         })
@@ -121,7 +121,7 @@ impl Paths {
         for byte in dir.to_string_lossy().bytes() {
             hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
         }
-        format!("{IDENTIFIER}.preview-{hash:016x}")
+        format!("{IDENTIFIER}.rune-{hash:016x}")
     }
 }
 

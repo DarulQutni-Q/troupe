@@ -212,7 +212,7 @@ pub struct PanelUiState {
     pub confirm: Option<(String, SwitchModelPick)>,
     pub setup_config_id: Option<String>,
     pub setup_save: SaveState,
-    /// Open flyout id in desktop V2 (`"edit"` or a rest-section option id).
+    /// Open flyout id in desktop V2 (`edit:<row key>` or a rest-section option id).
     pub open_flyout: Option<String>,
     /// Highlighted row index during keyboard navigation.
     pub highlight: usize,
@@ -305,9 +305,6 @@ pub struct PanelProjection {
     pub other_hint_tab: Option<AgentTab>,
 }
 
-/// Lookup for a config+model's saved composer option values.
-pub type SavedModelValuesLookup<'a> = &'a dyn Fn(&str, &str) -> Option<BTreeMap<String, String>>;
-
 /// Inputs to [`project_panel`].
 pub struct PanelInputs<'a> {
     pub ui: &'a PanelUiState,
@@ -331,7 +328,6 @@ pub struct PanelInputs<'a> {
     pub reserve_more_tab: bool,
     pub update_agent_ids: &'a BTreeSet<String>,
     pub known_catalog: &'a dyn Fn(&str) -> Option<ModelCatalog>,
-    pub saved_model_values: SavedModelValuesLookup<'a>,
     pub cached_options_of: &'a dyn Fn(&str) -> Vec<Value>,
 }
 

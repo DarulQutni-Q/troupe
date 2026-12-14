@@ -3,6 +3,7 @@
 //! whole `terminalProfiles` list, and a delete offers Undo on a toast that stays until it is
 //! closed or replaced. Skills come from the host's `/skills` list the composer also reads.
 
+use ui::overlay::FieldMenu as _;
 use model::settings::profiles::{self, Draft, Errors, Profile};
 use rune::{El, TextEdit, col, row, text};
 use serde_json::{Value, json};
@@ -64,7 +65,7 @@ impl State {
         if self.settings_ui.shells.is_some() {
             return;
         }
-        let Some(host) = &mut self.host else {
+        let Some(host) = &mut self.session.host else {
             return;
         };
         self.settings_ui.shells = Some(Vec::new());
@@ -309,15 +310,15 @@ pub fn editor(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
         })
         .on_close(|s: &mut State| s.close_select())
         .build(t, &mut menus);
-    let name = Input::new(&e.name).placeholder("e.g. Node dev").label("Name").invalid(e.errors.name.is_some()).build(t).key("name-input").on_edit(|s: &mut State| &mut s.settings_ui.profile.name);
+    let name = Input::new(&e.name).placeholder("e.g. Node dev").label("Name").invalid(e.errors.name.is_some()).build(t).key("name-input").on_edit_menu(|s: &mut State| &mut s.settings_ui.profile.name);
     let mut body = col().key("profile-fields").w_full().gap(16.0).items_stretch();
     body = body.child(field("name", [Some(field_label(t, "Name", false)), Some(name), error(t, &e.errors.name)].into_iter().flatten().collect()));
     body = body.child(field("shell", vec![field_label(t, "Shell", false), shell]));
     if e.other {
-        let path = Input::new(&e.shell).placeholder("e.g. nu or C:\\tools\\nu.exe").label("Shell path or name").build(t).key("shell-input").on_edit(|s: &mut State| &mut s.settings_ui.profile.shell);
+        let path = Input::new(&e.shell).placeholder("e.g. nu or C:\\tools\\nu.exe").label("Shell path or name").build(t).key("shell-input").on_edit_menu(|s: &mut State| &mut s.settings_ui.profile.shell);
         body = body.child(field("shell-path", vec![field_label(t, "Shell path or name", false), path]));
     }
-    let args = Textarea::new(&e.args).rows(3).placeholder("-NoProfile").label("Arguments").build(t).key("args-input").on_edit(|s: &mut State| &mut s.settings_ui.profile.args);
+    let args = Textarea::new(&e.args).rows(3).placeholder("-NoProfile").label("Arguments").build(t).key("args-input").on_edit_menu(|s: &mut State| &mut s.settings_ui.profile.args);
     body = body.child(field(
         "args",
         [
@@ -330,9 +331,9 @@ pub fn editor(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
         .flatten()
         .collect(),
     ));
-    let cwd = Input::new(&e.cwd).placeholder("Active project or worktree folder").label("Start folder").build(t).key("cwd-input").on_edit(|s: &mut State| &mut s.settings_ui.profile.cwd);
+    let cwd = Input::new(&e.cwd).placeholder("Active project or worktree folder").label("Start folder").build(t).key("cwd-input").on_edit_menu(|s: &mut State| &mut s.settings_ui.profile.cwd);
     body = body.child(field("cwd", vec![field_label(t, "Start folder", true), cwd]));
-    let env = Textarea::new(&e.env).rows(4).placeholder("NODE_ENV=development").label("Environment variables").build(t).key("env-input").on_edit(|s: &mut State| &mut s.settings_ui.profile.env);
+    let env = Textarea::new(&e.env).rows(4).placeholder("NODE_ENV=development").label("Environment variables").build(t).key("env-input").on_edit_menu(|s: &mut State| &mut s.settings_ui.profile.env);
     body = body.child(field(
         "env",
         [
@@ -371,7 +372,7 @@ pub fn skills_page(s: &State, t: &'static Tokens, phone: bool) -> Vec<El> {
     let c = &t.colors;
     let project = s.active_project();
     let root = project.and_then(|p| p.path.clone()).unwrap_or_default();
-    let listed = s.composer.skills.get(&root);
+    let listed = s.session.composer.skills.get(&root);
     let query = s.settings_ui.skills.filter.text.trim().to_lowercase();
     let matching: Vec<&ui::composer::menu::Skill> = listed
         .into_iter()
@@ -389,7 +390,7 @@ pub fn skills_page(s: &State, t: &'static Tokens, phone: bool) -> Vec<El> {
         "Filter skills",
         "Filter by name or description",
         phone,
-        |e| e.on_edit(|s: &mut State| &mut s.settings_ui.skills.filter),
+        |e| e.on_edit_menu(|s: &mut State| &mut s.settings_ui.skills.filter),
         |e| e.on_press(|s: &mut State| s.settings_ui.skills.filter = TextEdit::new("")),
     )
     .grow(1.0)
@@ -403,8 +404,8 @@ pub fn skills_page(s: &State, t: &'static Tokens, phone: bool) -> Vec<El> {
         true,
         |i, e| e.on_press(move |s: &mut State| s.settings_ui.skills.scope = i),
     );
-    let mut out = vec![row().key("skills-tools").w_full().gap(8.0).items_center().wrap().child(filter_well).child(switch)];
-    if s.composer.skills_loading.contains(&root) {
+    let mut out = vec![row().key("skills-tools").w_full().gap(8.0).items_center().flex_wrap().child(filter_well).child(switch)];
+    if s.session.composer.skills_loading.contains(&root) {
         out.push(text("Loading skills…").font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground));
         return out;
     }

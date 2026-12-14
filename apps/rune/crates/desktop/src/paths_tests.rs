@@ -14,7 +14,7 @@ fn linux_uses_the_tauri_data_dir_and_its_logs_folder() {
     assert_eq!(paths.log_dir, PathBuf::from("/home/u/.local/share/com.termul-manager.app/logs"));
     assert_eq!(
         paths.launcher_dir,
-        PathBuf::from("/home/u/.local/share/com.termul-manager.app/troupe-preview")
+        PathBuf::from("/home/u/.local/share/com.termul-manager.app/troupe-rune")
     );
 }
 
@@ -47,10 +47,10 @@ fn windows_splits_roaming_data_from_local_logs() {
 
 #[test]
 fn the_override_puts_everything_under_one_folder() {
-    let paths = Paths::resolve(Os::Linux, env(&[("TROUPE_PREVIEW_DATA_DIR", "/tmp/t")])).unwrap();
+    let paths = Paths::resolve(Os::Linux, env(&[("TROUPE_RUNE_DATA_DIR", "/tmp/t")])).unwrap();
     assert_eq!(paths.data_dir, PathBuf::from("/tmp/t"));
     assert_eq!(paths.log_dir, PathBuf::from("/tmp/t/logs"));
-    assert_eq!(paths.record_file(), PathBuf::from("/tmp/t/troupe-preview/server.json"));
+    assert_eq!(paths.record_file(), PathBuf::from("/tmp/t/troupe-rune/server.json"));
 }
 
 #[test]
@@ -60,11 +60,11 @@ fn a_missing_home_is_an_error_not_a_guess() {
 
 #[test]
 fn each_data_dir_gets_its_own_instance_id() {
-    let a = Paths::resolve(Os::Linux, env(&[("TROUPE_PREVIEW_DATA_DIR", "/tmp/a")])).unwrap();
-    let b = Paths::resolve(Os::Linux, env(&[("TROUPE_PREVIEW_DATA_DIR", "/tmp/b")])).unwrap();
+    let a = Paths::resolve(Os::Linux, env(&[("TROUPE_RUNE_DATA_DIR", "/tmp/a")])).unwrap();
+    let b = Paths::resolve(Os::Linux, env(&[("TROUPE_RUNE_DATA_DIR", "/tmp/b")])).unwrap();
     assert_ne!(a.instance_id(), b.instance_id());
     assert_eq!(a.instance_id(), a.clone().instance_id());
-    assert!(a.instance_id().starts_with("com.termul-manager.app.preview-"));
+    assert!(a.instance_id().starts_with("com.termul-manager.app.rune-"));
 }
 
 #[test]
@@ -74,7 +74,7 @@ fn aliases_of_one_data_dir_share_an_instance_id() {
     let dotted = real.join("..").join(real.file_name().unwrap());
     let at = |dir: &std::path::Path| {
         let dir = dir.to_string_lossy().into_owned();
-        Paths::resolve(Os::Linux, move |k| (k == "TROUPE_PREVIEW_DATA_DIR").then(|| dir.clone())).unwrap()
+        Paths::resolve(Os::Linux, move |k| (k == "TROUPE_RUNE_DATA_DIR").then(|| dir.clone())).unwrap()
     };
     assert_eq!(at(&real).instance_id(), at(&dotted).instance_id());
     std::fs::remove_dir_all(&real).unwrap();

@@ -1,4 +1,4 @@
-import { AnimatePresence, motion } from 'framer-motion'
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CommandPaletteChats } from '@/components/CommandPaletteChats'
 import { CommandPaletteQuickChats } from '@/components/CommandPaletteQuickChats'
@@ -149,6 +149,7 @@ export function CommandPalette({
   // offers no visible close. Mobile repositions to the lower third, hides the
   // kbd hints, and renders a touch-sized close button. Desktop unchanged.
   const isMobile = useMobileWebShell()
+  const reducedMotion = useReducedMotion() ?? false
   const commands: CommandDef[] = useMemo(
     () => [
       ...(onAddTerminal
@@ -221,7 +222,7 @@ export function CommandPalette({
               id: 'launch-agent',
               category: 'workspace' as const,
               icon: <Bot aria-hidden="true" size={16} />,
-              label: 'Launch Agent',
+              label: 'Launch agent',
               description: "Open a CLI agent's TUI in the active pane",
               keywords: ['agent', 'ai', 'claude', 'codex', 'gemini', 'cursor', 'opencode', 'cli'],
               execute: onLaunchAgent
@@ -356,7 +357,7 @@ export function CommandPalette({
               id: 'open-shortcut-menu',
               category: 'tools' as const,
               icon: <Keyboard aria-hidden="true" size={16} />,
-              label: 'Open Shortcut Menu',
+              label: 'Open shortcut menu',
               description: 'View and edit common keyboard shortcuts',
               keywords: ['keyboard', 'shortcuts', 'hotkeys', 'keys'],
               execute: onOpenShortcutMenu
@@ -369,7 +370,7 @@ export function CommandPalette({
               id: 'report-bug',
               category: 'tools' as const,
               icon: <Bug aria-hidden="true" size={16} />,
-              label: 'Report a Bug',
+              label: 'Report a bug',
               description: 'File a GitHub issue with diagnostics and screenshots',
               keywords: ['bug', 'report', 'issue', 'github', 'feedback', 'diagnostics'],
               execute: onReportBug
@@ -513,7 +514,7 @@ export function CommandPalette({
         key={keyPrefix ? `${keyPrefix}:${cmd.id}` : cmd.id}
         value={keyPrefix ? `${keyPrefix}:${getSearchableValue(cmd)}` : getSearchableValue(cmd)}
         onSelect={() => executeCommand(cmd)}
-        className="group flex cursor-pointer items-center justify-between gap-3 rounded-lg px-2.5 py-2 data-[selected='true']:bg-foreground/[0.06] data-[selected=true]:text-foreground"
+        className="group flex cursor-pointer items-center justify-between gap-3 rounded-lg px-2.5 py-2 pointer-coarse:min-h-11 active:bg-foreground/10 data-[selected='true']:bg-foreground/[0.06] data-[selected=true]:text-foreground"
       >
         <div className="flex min-w-0 items-center gap-2.5">
           <span
@@ -576,25 +577,43 @@ export function CommandPalette({
           className={cn(
             'fixed inset-0 z-[60] flex flex-col items-center bg-overlay/40 backdrop-blur-sm',
             // Story 11 (QA F9): mobile anchor is the lower third (thumb
-            // zone) instead of the desktop pt-[7vh] top anchor, with the
-            // bottom safe-area inset honored.
-            isMobile ? 'justify-end pb-[max(2rem,env(safe-area-inset-bottom))] px-3' : 'pt-[7vh]'
+            // zone) instead of the desktop pt-[7vh] top anchor, honoring safe
+            // areas and lifting above the iOS on-screen keyboard.
+            isMobile
+              ? 'justify-end pt-[max(1rem,env(safe-area-inset-top,0px))] pl-[max(0.75rem,env(safe-area-inset-left,0px))] pr-[max(0.75rem,env(safe-area-inset-right,0px))] pb-[calc(max(1rem,env(safe-area-inset-bottom,0px))+var(--termul-keyboard-height,0px))]'
+              : 'pt-[7vh]'
           )}
           onClick={onClose}
         >
           <motion.div
-            initial={{ opacity: 0, scale: 0.97, y: isMobile ? 8 : -8 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, y: isMobile ? 8 : -8 }}
-            transition={{ duration: 0.15 }}
-            className="w-full max-w-[100vw] overflow-hidden rounded-xl border border-border bg-popover shadow-2xl md:max-w-xl"
+            initial={
+              reducedMotion
+                ? { opacity: 0 }
+                : { opacity: 0, transform: `translateY(${isMobile ? 8 : -8}px) scale(0.97)` }
+            }
+            animate={
+              reducedMotion ? { opacity: 1 } : { opacity: 1, transform: 'translateY(0px) scale(1)' }
+            }
+            exit={
+              reducedMotion
+                ? { opacity: 0 }
+                : { opacity: 0, transform: `translateY(${isMobile ? 8 : -8}px) scale(0.97)` }
+            }
+            transition={{ duration: reducedMotion ? 0 : 0.15 }}
+            className={cn(
+              'w-full max-w-[100vw] overflow-hidden rounded-xl border border-border bg-popover shadow-2xl md:max-w-xl',
+              isMobile && 'flex max-h-full flex-col'
+            )}
             onClick={(e) => e.stopPropagation()}
           >
             <Command
-              className="[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-muted-foreground"
+              className={cn(
+                '[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-muted-foreground',
+                isMobile && 'min-h-0 flex-1'
+              )}
               shouldFilter={true}
             >
-              <div className="relative">
+              <div className="relative shrink-0">
                 <CommandInput
                   ref={inputRef}
                   placeholder={
@@ -604,7 +623,11 @@ export function CommandPalette({
                   }
                   value={query}
                   onValueChange={setQuery}
-                  className="h-12 py-2 text-sm"
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  enterKeyHint="search"
+                  className={cn('h-12 py-2 text-sm', isMobile && 'pr-11')}
                 />
                 {/* Story 11 (QA F5): visible touch-sized close — Escape is
                     dead on phones and the backdrop tap target is not
@@ -612,7 +635,7 @@ export function CommandPalette({
                 {isMobile && (
                   <button
                     type="button"
-                    className="absolute right-1 top-1/2 z-10 flex size-11 -translate-y-1/2 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+                    className="absolute right-1 top-1/2 z-10 flex size-11 -translate-y-1/2 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground active:bg-muted/80 active:text-foreground"
                     aria-label="Close command palette"
                     title="Close command palette"
                     onClick={(e) => {
@@ -624,7 +647,12 @@ export function CommandPalette({
                   </button>
                 )}
               </div>
-              <CommandList className="max-h-[52dvh] overscroll-contain px-1 py-1">
+              <CommandList
+                className={cn(
+                  'max-h-[52dvh] overscroll-contain px-1 py-1',
+                  isMobile && 'min-h-0 flex-1'
+                )}
+              >
                 <CommandEmpty>No commands found.</CommandEmpty>
 
                 {/* Chat matches first. They show only for a real text match, and

@@ -3,6 +3,7 @@
 //! folder's rows. A folder row goes into the folder, a file row opens the file, and each row's
 //! ⋯ opens its actions (the app's bottom sheet: Rename, Duplicate, Delete).
 
+use crate::overlay::FieldMenu as _;
 use model::explorer::{Entry, Event, Inline, Kind, Listing, parent_of};
 use rune::{El, Key, ScrollSpec, Tx, col, el, icon, row, text, text_input};
 use theme::Tokens;
@@ -125,8 +126,8 @@ pub fn files_sheet<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static To
                 x.step(Event::Browse(d.clone()));
             }
         });
-        new_file = new_file.on_press_tx(move |s: &mut S, tx: &mut Tx| start_create(s, lens, file_dir.clone(), Kind::File, tx));
-        new_folder = new_folder.on_press_tx(move |s: &mut S, tx: &mut Tx| start_create(s, lens, folder_dir.clone(), Kind::Folder, tx));
+        new_file = new_file.on_press(move |s: &mut S, tx: &mut Tx| start_create(s, lens, file_dir.clone(), Kind::File, tx));
+        new_folder = new_folder.on_press(move |s: &mut S, tx: &mut Tx| start_create(s, lens, folder_dir.clone(), Kind::Folder, tx));
     }
     let toolbar = row()
         .key("phone-files-toolbar")
@@ -163,7 +164,7 @@ pub fn files_sheet<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static To
         .child(col().key("phone-files-body").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).pt(4.0).child(body))
         .child(row().key("phone-files-corner").absolute(0.0, 6.0).w_full().pr(4.0).justify_end().child(x_button));
     layer.push(scrim("phone-files-scrim".into(), c.overlay.alpha(0.8)));
-    layer.push(row().key("phone-files-layer").absolute(0.0, 0.0).w_full().h_full().justify_end().child(close.modal(panel)));
+    layer.push(row().key("phone-files-layer").absolute(0.0, 0.0).w_full().h_full().justify_end().child(close.surface(panel)));
 }
 
 fn start_create<S>(s: &mut S, lens: Lens<S>, dir: Option<String>, kind: Kind, tx: &mut Tx) {
@@ -247,6 +248,7 @@ fn name_field<S: 'static>(x: &Explorer, lens: Lens<S>, t: &'static Tokens, label
     text_input(&x.name, sans(14.0, 400.0, 20.0))
         .key(PHONE_NAME_KEY)
         .single_line()
+        .align_y(rune::Align::Center)
         .label(label.to_owned())
         .placeholder(placeholder.to_owned(), c.muted_foreground)
         .color(c.foreground)
@@ -255,7 +257,7 @@ fn name_field<S: 'static>(x: &Explorer, lens: Lens<S>, t: &'static Tokens, label
         .px(12.0)
         .radius(6.0)
         .border(1.0, c.input)
-        .on_edit(move |s: &mut S| &mut lens(s).name)
+        .on_edit_menu(move |s: &mut S| &mut lens(s).name)
         .on_input_key(move |s: &mut S, key, _tx| match key.key {
             Key::Enter => {
                 lens(s).submit();
@@ -274,7 +276,8 @@ fn entry_row<S: 'static>(x: &Explorer, lens: Lens<S>, t: &'static Tokens, entry:
     if matches!(&x.tree.inline, Some(Inline::Rename { entry: e }) if e.path == entry.path) {
         return col().w_full().padding(4.0).child(name_field(x, lens, t, &format!("Rename {}", entry.name), ""));
     }
-    let glyph_icon = if entry.dir { glyph("Folder") } else { rune_kit::file_icon(&entry.name) };
+    // `MaterialFileIcon` at depth 0, closed: the badge paints its own colours.
+    let glyph_icon = if entry.dir { theme::icons::folder(&entry.name, false, true, t.dark) } else { theme::icons::file(&entry.name, t.dark) };
     let mut open = row()
         .key(format!("phone-files-open-{}", entry.path))
         .role("button")
@@ -284,7 +287,7 @@ fn entry_row<S: 'static>(x: &Explorer, lens: Lens<S>, t: &'static Tokens, entry:
         .h(TOUCH)
         .items_center()
         .gap(8.0)
-        .child(icon(glyph_icon, 18.0).color(c.muted_foreground).a11y_hidden())
+        .child(icon(glyph_icon, 18.0).a11y_hidden())
         .child(
             text(entry.name.clone())
                 .font(sans(14.0, 400.0, 20.0))
@@ -302,7 +305,7 @@ fn entry_row<S: 'static>(x: &Explorer, lens: Lens<S>, t: &'static Tokens, entry:
         if dir {
             lens(s).browse(tapped.clone());
         } else {
-            lens(s).tree.selected = Some(tapped.clone());
+            lens(s).step(Event::Select(tapped.clone()));
             (hooks.open_file)(s, &tapped);
         }
     });
@@ -315,7 +318,7 @@ fn entry_row<S: 'static>(x: &Explorer, lens: Lens<S>, t: &'static Tokens, entry:
 
 /// The Files sheet's delete confirm (`MobileFileExplorer`'s `AlertDialog`).
 pub fn phone_confirm<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static Tokens, layer: &mut Vec<El>) {
-    let Some(entry) = &get(s).tree.deleting else { return };
+    let Some(entry) = get(s).tree.deleting.first() else { return };
     let message = if entry.dir {
         "This will delete the folder and all its contents. This cannot be undone."
     } else {

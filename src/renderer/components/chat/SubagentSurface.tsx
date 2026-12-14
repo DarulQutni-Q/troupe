@@ -8,7 +8,8 @@ import {
   useRef,
   useState
 } from 'react'
-import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
+import { Sheet, SheetClose, SheetContent, SheetTitle } from '@/components/ui/sheet'
+import { useSheetDrag } from '@/components/ui/use-sheet-gesture'
 import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
 import type { ToolCall } from '@/lib/acp-api'
 import type { FilePathResolutionContext } from '@/lib/file-path-links'
@@ -138,7 +139,11 @@ export function SubagentSurfaceProvider({
   children
 }: SubagentSurfaceProps): React.JSX.Element {
   const isMobile = useMobileWebShell()
+  const reduced = useReducedMotion() ?? false
   const rootRef = useRef<HTMLDivElement>(null)
+  const sheetContentRef = useRef<HTMLDivElement>(null)
+  const sheetCloseRef = useRef<HTMLButtonElement>(null)
+  const sheetDrag = useSheetDrag(sheetContentRef, sheetCloseRef, reduced)
   const width = useWidth(rootRef)
   const docked = !isMobile && (width === 0 || width >= DOCK_MIN_PX)
   const [stack, setStack] = useState<PanelEntry[]>([])
@@ -249,6 +254,7 @@ export function SubagentSurfaceProvider({
             ? (title) => <SheetTitle className={SUBAGENT_TITLE_CLASS}>{title}</SheetTitle>
             : undefined
         }
+        mobileSheetDrag={sheet && isMobile ? sheetDrag : undefined}
       />
     )
   }
@@ -272,6 +278,7 @@ export function SubagentSurfaceProvider({
       {!docked && (
         <Sheet open={panel !== null} onOpenChange={(next) => !next && close()}>
           <SheetContent
+            ref={sheetContentRef}
             side={isMobile ? 'bottom' : 'right'}
             closeButton={false}
             aria-describedby={undefined}
@@ -289,10 +296,17 @@ export function SubagentSurfaceProvider({
             }}
             className={
               isMobile
-                ? 'flex h-[100dvh] max-h-[100dvh] flex-col gap-0 rounded-none bg-card p-0 pt-[env(safe-area-inset-top)]'
+                ? // Pin all four edges (`inset-0`) instead of `bottom-0 h-[100dvh]`:
+                  // on iOS Safari with the floating toolbar, `bottom-0 h-[100dvh]`
+                  // can extend above `top: 0` and slice off the top bar + title.
+                  // Bottom safe-area lives on the panel footer (no double padding).
+                  'inset-0 flex h-auto max-h-none flex-col gap-0 overflow-hidden rounded-none border-t-0 bg-card p-0 pt-[env(safe-area-inset-top,0px)] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] data-[drag-dismissed]:animate-none!'
                 : 'flex w-[min(30rem,90%)] flex-col gap-0 bg-card p-0 sm:max-w-none'
             }
           >
+            {isMobile ? (
+              <SheetClose ref={sheetCloseRef} tabIndex={-1} aria-hidden="true" className="hidden" />
+            ) : null}
             {panel?.(true)}
           </SheetContent>
         </Sheet>

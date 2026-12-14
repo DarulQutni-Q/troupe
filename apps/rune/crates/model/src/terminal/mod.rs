@@ -46,6 +46,9 @@ pub struct Session {
     pub claim: String,
     pub status: Status,
     pub title: String,
+    /// The exit code of the last command the shell reported (`exit_code_changed`), the
+    /// `lastExitCode` terminal assist sends.
+    pub last_exit_code: Option<i32>,
 }
 
 /// A `spawn` in flight, keyed by its call.
@@ -109,6 +112,7 @@ impl Terminals {
             claim: spawned.claim,
             status: Status::Live,
             title: String::new(),
+            last_exit_code: None,
         };
         self.sessions.insert(id.clone(), session);
         self.sessions.get(&id).map(|s| (s, pane))
@@ -124,6 +128,12 @@ impl Terminals {
     pub fn restore(&mut self, call: u64, project_id: &str, terminal_id: &str) {
         self.asked.insert(terminal_id.to_owned());
         self.restoring.insert(call, Restoring { project_id: project_id.to_owned(), terminal_id: terminal_id.to_owned() });
+    }
+
+    /// A restored tab whose reply could not be acted on (its project was not settled): it is
+    /// asked about again when it is next shown.
+    pub fn retry_restore(&mut self, terminal_id: &str) {
+        self.asked.remove(terminal_id);
     }
 
     /// The `list_preserved` reply for `call`: the PTY it found with a fresh claim becomes this
@@ -168,6 +178,13 @@ impl Terminals {
     pub fn cwd_changed(&mut self, id: &str, cwd: &str) {
         if let Some(s) = self.sessions.get_mut(id) {
             s.cwd = cwd.to_owned();
+        }
+    }
+
+    /// The shell reported the exit code of its last command.
+    pub fn exit_code_changed(&mut self, id: &str, code: i32) {
+        if let Some(s) = self.sessions.get_mut(id) {
+            s.last_exit_code = Some(code);
         }
     }
 

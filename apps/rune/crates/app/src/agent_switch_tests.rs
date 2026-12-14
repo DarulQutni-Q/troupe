@@ -16,8 +16,8 @@ fn host() -> Host {
 /// A launched Claude chat in `/work` with Claude and Gemini configured.
 fn claude_chat() -> Runtime<State> {
     let mut s = crate::tests::showing_alpha();
-    s.apply(Output::Reply { call: 7, result: Ok(None) });
     s.apply(Output::Reply { call: 8, result: Ok(None) });
+    s.apply(Output::Reply { call: 9, result: Ok(None) });
     s.agents_loaded(Some(json!([
         { "id": "claude", "name": "Claude", "command": "claude-acp" },
         { "id": "gemini", "name": "Gemini", "command": "gemini-acp" },
@@ -28,12 +28,14 @@ fn claude_chat() -> Runtime<State> {
         let launch = crate::launch::Launch {
             project_id: "p-a".into(),
             pane: None,
+            spawn: serde_json::Value::Null,
+            worktree_progress: None, worktree: None, handoff: None, replaces: None,
             config_id: "claude".into(),
             cwd: "/work".into(),
             send: ui::composer::Send::Text { text: String::new() },
         };
         s.install_launched_chat(CHAT, "agent-1", &launch);
-        s.workspace.step(model::workspace::Event::AddAgentChatTab(CHAT.into(), None));
+        s.session.workspace.step(model::workspace::Event::AddAgentChatTab(CHAT.into(), None));
         s.sync_chats();
         true
     });
@@ -43,7 +45,7 @@ fn claude_chat() -> Runtime<State> {
 
 /// The calls of `kind` sent so far, with their ids.
 fn calls(s: &State, kind: WsRequestType) -> Vec<(u64, Value)> {
-    s.sync
+    s.session.sync
         .sent
         .iter()
         .filter_map(|c| match c {
@@ -139,6 +141,8 @@ fn two_chats_each_keep_their_own_cancel_then_switch() {
         let launch = crate::launch::Launch {
             project_id: "p-a".into(),
             pane: None,
+            spawn: serde_json::Value::Null,
+            worktree_progress: None, worktree: None, handoff: None, replaces: None,
             config_id: "claude".into(),
             cwd: "/work".into(),
             send: ui::composer::Send::Text { text: String::new() },
@@ -209,15 +213,15 @@ fn the_next_send_runs_the_switch_and_the_tab_follows_the_new_session() {
     assert_eq!(markers[0].1["toConfigId"], "gemini");
     assert_eq!(markers[0].1["newSessionId"], target.as_str());
     answer(&mut rt, WsRequestType::RecordAgentSwitch, Value::Null);
-    assert!(rt.state.chat.loaded.contains(&target), "the new session is followed live");
-    let tabs: Vec<String> = model::workspace::leaves(rt.state.workspace.root())
+    assert!(rt.state.session.chat.loaded.contains(&target), "the new session is followed live");
+    let tabs: Vec<String> = model::workspace::leaves(rt.state.session.workspace.root())
         .into_iter()
         .flat_map(|leaf| leaf.tabs.iter().map(|tab| tab.id().to_owned()))
         .collect();
     assert!(tabs.iter().any(|t| t.contains(&target)) && !tabs.iter().any(|t| t.contains(CHAT)), "the tab shows {target}: {tabs:?}");
     let prompts = calls(&rt.state, WsRequestType::SendPrompt);
     assert_eq!(prompts.last().map(|(_, p)| p["sessionId"].clone()), Some(json!(target)), "the handoff goes to the new session");
-    let switches = &rt.state.chat.acp.agent_switches[&target];
+    let switches = &rt.state.session.chat.acp.agent_switches[&target];
     assert_eq!(switches.len(), 1, "the new session's transcript holds the separator");
     assert_eq!(switches[0]["toConfigId"], "gemini");
     let id = switches[0]["id"].as_str().expect("marker id").to_owned();
@@ -250,7 +254,7 @@ fn settle(rt: &mut Runtime<State>) {
 fn a_reopened_switched_chat_opens_its_continuation_with_the_whole_transcript() {
     let mut rt = claude_chat();
     rt.update_if(|s, _| {
-        s.workspace.step(model::workspace::Event::AddAgentChatTab("old".into(), None));
+        s.session.workspace.step(model::workspace::Event::AddAgentChatTab("old".into(), None));
         // A test state has no link, so `sync_chats` asks for nothing; reopen as it would.
         s.sync_chats();
         s.reopen_chat("old");
@@ -277,14 +281,14 @@ fn a_reopened_switched_chat_opens_its_continuation_with_the_whole_transcript() {
     assert_eq!(loads.last().map(|(_, p)| p["sessionId"].clone()), Some(json!("new")));
     answer(&mut rt, WsRequestType::LoadSession, json!({}));
     settle(&mut rt);
-    let tabs: Vec<String> = model::workspace::leaves(rt.state.workspace.root())
+    let tabs: Vec<String> = model::workspace::leaves(rt.state.session.workspace.root())
         .into_iter()
         .flat_map(|leaf| leaf.tabs.iter().map(|tab| tab.id().to_owned()))
         .collect();
     assert!(tabs.iter().any(|t| t.ends_with("new")) && !tabs.iter().any(|t| t.ends_with("old")), "the tab moved: {tabs:?}");
-    let ids: Vec<&str> = rt.state.chat.acp.messages["new"].iter().map(|m| m.id.as_str()).collect();
+    let ids: Vec<&str> = rt.state.session.chat.acp.messages["new"].iter().map(|m| m.id.as_str()).collect();
     assert_eq!(ids, ["switch-splice:old:turn:old-1", "switch-splice:old:old-m2", "turn:new-1", "new-m2"]);
-    assert!(rt.state.chat.loaded.contains("new"), "the continuation is followed live");
+    assert!(rt.state.session.chat.loaded.contains("new"), "the continuation is followed live");
 }
 
 #[test]
@@ -308,7 +312,7 @@ fn a_session_create_that_needs_sign_in_authenticates_the_target_agent() {
 fn an_armed_switch_checks_images_against_its_target() {
     let mut rt = claude_chat();
     rt.update_if(|s, _| {
-        s.chat.acp.agents.insert("agent-1".into(), json!({ "id": "agent-1", "capabilities": { "promptCapabilities": { "image": true } } }));
+        s.session.chat.acp.agents.insert("agent-1".into(), json!({ "id": "agent-1", "capabilities": { "promptCapabilities": { "image": true } } }));
         true
     });
     assert_eq!(rt.state.image_capable(&host()), Some(true), "the chat's own agent takes images");
@@ -365,15 +369,56 @@ fn cancel_wait_or_keeping_the_agent_drops_a_held_cancel_then_switch() {
 fn closing_the_chat_drops_its_held_cancel_then_switch() {
     let mut rt = cancelling_to_gemini();
     rt.update_if(|s, _| {
-        let (pane, tab) = model::workspace::leaves(s.workspace.root())
+        let (pane, tab) = model::workspace::leaves(s.session.workspace.root())
             .into_iter()
             .flat_map(|leaf| leaf.tabs.iter().map(|tab| (leaf.id.clone(), tab.id().to_owned())))
             .find(|(_, id)| id.contains(CHAT))
             .expect("the chat's tab");
-        s.workspace.step(model::workspace::Event::CloseTab(pane, tab));
+        s.session.workspace.step(model::workspace::Event::CloseTab(pane, tab));
         s.sync_chats();
         true
     });
     turn_ends(&mut rt);
     assert!(calls(&rt.state, WsRequestType::SpawnAgent).is_empty(), "a closed chat arms nothing");
+}
+
+#[test]
+fn an_armed_switchs_fast_mode_and_context_follow_the_picks_it_holds() {
+    use ui::composer::selector::SelectorAct;
+    let mut rt = claude_chat();
+    act(&mut rt, SwitchAct::Agent("gemini".into()));
+    rt.update_if(|s, _| {
+        let options = json!([
+            { "id": "fast", "name": "Fast mode", "category": "model_config", "type": "select", "currentValue": "off",
+              "options": [{ "value": "off", "name": "Off" }, { "value": "on", "name": "On" }] },
+            { "id": "context", "name": "Context", "category": "model_config", "type": "select", "currentValue": "200k",
+              "options": [{ "value": "200k", "name": "200K" }, { "value": "1m", "name": "1M" }] },
+        ]);
+        s.session.chat.acp.agent_options_cache.insert("gemini".into(), json!({ "configOptions": options }));
+        true
+    });
+    let held = |rt: &Runtime<State>, option: &str| {
+        rt.state.session.chat.acp.sessions[CHAT].rest["switching"]["pendingOptions"]["configValues"][option].clone()
+    };
+    let shown = |rt: &Runtime<State>, id: &str| {
+        let spec = rt.state.selector_spec(&host(), ui::composer::view::Place::Chat).expect("a selector");
+        spec.edit_sections.iter().find(|s| s.id() == id).cloned().expect("the section")
+    };
+    let selector = |rt: &mut Runtime<State>, a: SelectorAct| {
+        rt.update_if(|s, tx| {
+            s.selector_act(&host(), a.clone(), tx);
+            true
+        });
+    };
+    let toggle = SelectorAct::ToggleOption { option_id: "fast".into(), checked: true };
+    selector(&mut rt, toggle.clone());
+    assert_eq!(held(&rt, "fast"), "on");
+    assert!(matches!(shown(&rt, "fast"), model::selector::ChoiceSection::Toggle { checked: true, .. }));
+    selector(&mut rt, toggle);
+    assert_eq!(held(&rt, "fast"), "off", "the second press turns it off again");
+
+    selector(&mut rt, SelectorAct::SetOption { option_id: "context".into(), value: "1m".into() });
+    assert_eq!(held(&rt, "context"), "1m");
+    let model::selector::ChoiceSection::Radio { value, .. } = shown(&rt, "context") else { panic!("Context is a choice") };
+    assert_eq!(value.as_deref(), Some("1m"), "the held window is marked at once");
 }

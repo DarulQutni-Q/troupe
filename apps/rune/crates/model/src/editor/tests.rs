@@ -34,7 +34,7 @@ fn a_save_writes_with_the_hash_it_read_and_marks_the_file_clean() {
     );
     assert!(step(&mut docs, Event::Save { path: PATH.into() }, 5.0).is_empty(), "one write at a time");
     let fx = step(&mut docs, Event::Written { path: PATH.into(), content: content.clone(), result: Ok(()) }, 9.0);
-    assert!(fx.contains(&Effect::Saved { path: PATH.into(), clean: true }));
+    assert!(fx.contains(&Effect::Saved { path: PATH.into(), clean: true, wrote: true }));
     let doc = &docs.docs[PATH];
     assert!(!doc.is_dirty());
     assert_eq!(doc.hash.as_deref(), Some(sha256_hex(&content).as_str()));
@@ -44,7 +44,7 @@ fn a_save_writes_with_the_hash_it_read_and_marks_the_file_clean() {
 fn a_clean_file_saves_without_writing() {
     let mut docs = Docs::default();
     open(&mut docs, None, read("a", 1.0));
-    assert_eq!(step(&mut docs, Event::Save { path: PATH.into() }, 0.0), [Effect::Saved { path: PATH.into(), clean: true }]);
+    assert_eq!(step(&mut docs, Event::Save { path: PATH.into() }, 0.0), [Effect::Saved { path: PATH.into(), clean: true, wrote: false }]);
 }
 
 #[test]
@@ -59,6 +59,24 @@ fn a_refused_save_raises_the_external_change_and_overwrite_drops_the_preconditio
     assert!(docs.docs[PATH].external_conflict && docs.docs[PATH].is_dirty());
     let fx = step(&mut docs, Event::Overwrite { path: PATH.into() }, 0.0);
     assert_eq!(fx, [Effect::Write { path: PATH.into(), content: "ab".into(), expected: None }]);
+}
+
+#[test]
+fn overwrite_of_a_buffer_put_back_to_the_last_saved_text_writes_nothing_and_the_next_save_is_unchecked() {
+    let mut docs = Docs::default();
+    open(&mut docs, None, read("a", 1.0));
+    type_text(&mut docs, "b");
+    step(&mut docs, Event::Save { path: PATH.into() }, 0.0);
+    let refused = Err(("PRECONDITION_FAILED".to_owned(), "changed".to_owned()));
+    step(&mut docs, Event::Written { path: PATH.into(), content: "ab".into(), result: refused }, 0.0);
+    docs.docs.get_mut(PATH).unwrap().editor.apply(Command::Backspace, 0.0);
+    assert!(!docs.docs[PATH].is_dirty());
+    let fx = step(&mut docs, Event::Overwrite { path: PATH.into() }, 0.0);
+    assert_eq!(fx, [Effect::Saved { path: PATH.into(), clean: true, wrote: false }], "a clean buffer is not written");
+    assert!(!docs.docs[PATH].external_conflict);
+    type_text(&mut docs, "c");
+    let fx = step(&mut docs, Event::Save { path: PATH.into() }, 0.0);
+    assert_eq!(fx, [Effect::Write { path: PATH.into(), content: "ac".into(), expected: None }], "the user chose to overwrite the disk text");
 }
 
 #[test]
@@ -137,7 +155,7 @@ fn a_save_asked_for_during_a_write_writes_the_newer_text_once_the_first_lands() 
     let fx = written(&mut docs, "ab");
     assert_eq!(fx.last(), Some(&Effect::Write { path: PATH.into(), content: "abc".into(), expected: Some(sha256_hex("ab")) }));
     assert!(!fx.iter().any(|e| matches!(e, Effect::Saved { .. })), "nothing may close before abc is on disk");
-    assert_eq!(written(&mut docs, "abc").last(), Some(&Effect::Saved { path: PATH.into(), clean: true }));
+    assert_eq!(written(&mut docs, "abc").last(), Some(&Effect::Saved { path: PATH.into(), clean: true, wrote: true }));
 }
 
 #[test]
@@ -147,7 +165,7 @@ fn a_write_that_lands_under_newer_edits_reports_the_buffer_still_dirty() {
     type_text(&mut docs, "b");
     step(&mut docs, Event::Save { path: PATH.into() }, 0.0);
     type_text(&mut docs, "c");
-    assert_eq!(written(&mut docs, "ab").last(), Some(&Effect::Saved { path: PATH.into(), clean: false }));
+    assert_eq!(written(&mut docs, "ab").last(), Some(&Effect::Saved { path: PATH.into(), clean: false, wrote: true }));
     assert!(docs.docs[PATH].is_dirty());
 }
 
@@ -162,7 +180,7 @@ fn a_lost_reply_reads_the_file_back_and_counts_the_write_if_it_landed() {
     assert_eq!(fx, [Effect::ReadBack { path: PATH.into(), content: "ab".into() }]);
     assert_eq!(step(&mut docs, Event::Save { path: PATH.into() }, 0.0), [], "no second write while the read back runs");
     let fx = step(&mut docs, Event::ReadBack { path: PATH.into(), content: "ab".into(), disk: Some("ab".into()) }, 0.0);
-    assert_eq!(fx.last(), Some(&Effect::Saved { path: PATH.into(), clean: true }), "the queued save finds nothing left");
+    assert_eq!(fx.last(), Some(&Effect::Saved { path: PATH.into(), clean: true, wrote: true }), "the queued save finds nothing left");
     assert!(!docs.docs[PATH].external_conflict);
 }
 
@@ -224,7 +242,7 @@ fn a_crlf_file_is_written_back_with_crlf_and_reads_clean_after() {
     let fx = step(&mut docs, Event::Save { path: PATH.into() }, 5.0);
     assert_eq!(fx, [Effect::Write { path: PATH.into(), content: content.clone(), expected: Some(sha256_hex(disk)) }]);
     let fx = step(&mut docs, Event::Written { path: PATH.into(), content: content.clone(), result: Ok(()) }, 9.0);
-    assert!(fx.contains(&Effect::Saved { path: PATH.into(), clean: true }));
+    assert!(fx.contains(&Effect::Saved { path: PATH.into(), clean: true, wrote: true }));
     assert!(!docs.docs[PATH].is_dirty());
     assert_eq!(docs.docs[PATH].hash.as_deref(), Some(sha256_hex(&content).as_str()));
 }
@@ -248,6 +266,23 @@ fn a_typed_byte_order_mark_in_a_file_without_one_saves_clean() {
     assert_eq!(fx, [Effect::Write { path: PATH.into(), content: content.clone(), expected: Some(sha256_hex("a\n")) }]);
     step(&mut docs, Event::Written { path: PATH.into(), content, result: Ok(()) }, 9.0);
     assert!(!docs.docs[PATH].is_dirty(), "the typed U+FEFF is text, and the disk holds it");
+}
+
+#[test]
+fn a_disk_refresh_replaces_a_clean_buffer_and_leaves_a_dirty_or_failed_one() {
+    let mut docs = Docs::default();
+    open(&mut docs, None, read("a", 1.0));
+    step(&mut docs, Event::Refreshed { path: PATH.into(), result: Ok(read("b", 2.0)) }, 0.0);
+    assert_eq!((docs.docs[PATH].editor.text().as_str(), docs.docs[PATH].is_dirty()), ("b", false));
+    type_text(&mut docs, "!");
+    let text = docs.docs[PATH].editor.text();
+    step(&mut docs, Event::Refreshed { path: PATH.into(), result: Ok(read("c", 3.0)) }, 0.0);
+    assert_eq!(docs.docs[PATH].editor.text(), text, "a dirty buffer stays");
+    let mut clean = Docs::default();
+    open(&mut clean, None, read("a", 1.0));
+    step(&mut clean, Event::Refreshed { path: PATH.into(), result: Err(("NO_SERVER".into(), "gone".into())) }, 0.0);
+    assert_eq!(clean.docs[PATH].editor.text(), "a");
+    assert!(matches!(clean.docs[PATH].load, Load::Ready));
 }
 
 #[test]

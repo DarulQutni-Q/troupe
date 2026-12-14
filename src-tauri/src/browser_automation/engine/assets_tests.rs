@@ -79,6 +79,31 @@ fn the_agent_overlay_is_inert_markup_free_and_frame_budgeted() {
     assert!(!js.contains("oklch("), "no colour string is built per cell");
 }
 
+/// The overlay never runs on its own: it starts dormant, mounts only on the
+/// host's "on", and "off" detaches it and stops its loop.
+#[test]
+fn the_agent_overlay_starts_dormant_and_follows_the_host_switch() {
+    let js = AGENT_OVERLAY;
+    assert!(js.contains("var active = false;"), "dormant until switched on");
+    assert!(js.contains("if (!active) return false;"), "nothing mounts while dormant");
+    assert!(js.contains("if (!active || reduce) return;"), "the loop ends once switched off");
+    assert!(js.contains("var ON_EVENT = 'termul-agent-overlay-on'"));
+    assert!(js.contains("var OFF_EVENT = 'termul-agent-overlay-off'"));
+    assert!(js.contains("listen.call(doc, ON_EVENT, activate, opts)"));
+    assert!(js.contains("listen.call(doc, OFF_EVENT, deactivate, opts)"));
+    assert!(js.contains("detach.call(parent, host)"), "off detaches the host");
+    assert!(js.contains("follow(false)"), "off drops the pointer listeners");
+    let tail = &js[js.find("listen.call(doc, OFF_EVENT").unwrap()..];
+    assert!(!tail.contains("if (place()) {\n    start();"), "no unconditional start at load");
+
+    assert_eq!(overlay_active(true).params, json!({ "active": true }));
+    assert_eq!(overlay_active(false).params, json!({ "active": false }));
+    let body = OVERLAY_ACTIVE.body;
+    assert!(body.contains("'termul-agent-overlay-on'") && body.contains("'termul-agent-overlay-off'"));
+    assert!(body.contains("dispatchOf(document, new Event(type))"));
+    assert!(body.contains(&format!(":scope > {OVERLAY_TAG}")), "reports what the switch left");
+}
+
 #[test]
 fn the_overlay_visibility_helper_finds_the_overlay_and_waits_two_frames_to_hide() {
     let restore = crate::browser_automation::budgets::OVERLAY_SELF_RESTORE;
@@ -125,14 +150,35 @@ fn only_agent_tabs_get_the_overlay_script() {
 }
 
 #[test]
-fn drain_annotation_outbox_helper_reads_host_attr_without_touching_globals() {
-    let script = drain_annotation_outbox("termul-agentation-host", "data-troupe-outbox");
+fn drain_annotation_outbox_helper_reads_isolated_state_not_the_dom() {
+    let script = drain_annotation_outbox();
     assert_eq!(script.helper, DRAIN_ANNOTATION_OUTBOX);
-    assert_eq!(
-        script.params,
-        json!({ "hostId": "termul-agentation-host", "attr": "data-troupe-outbox" })
-    );
-    for global in ["window.__", "globalThis", "localStorage", "sessionStorage", ".focus("] {
+    assert_eq!(script.params, json!({}));
+    let own = include_str!("assets/drain_annotation_outbox.js");
+    assert!(DRAIN_ANNOTATION_OUTBOX.body.ends_with(own));
+    assert!(own.contains("window.__TROUPE_ANNOTATE__"));
+    assert!(own.contains("api.drain()"));
+    for dom in ["data-troupe-outbox", "getAttribute", "removeAttribute", "getElementById"] {
+        assert!(!own.contains(dom), "drain never reads the DOM: {dom}");
+    }
+    for global in ["globalThis", "localStorage", "sessionStorage", ".focus("] {
         assert!(!DRAIN_ANNOTATION_OUTBOX.body.contains(global));
     }
+}
+
+#[test]
+fn annotation_overlay_mounts_and_takes_commands_in_the_isolated_world() {
+    let mount = mount_annotation_overlay("tab-1", "nonce-1", None);
+    assert_eq!(mount.helper, MOUNT_ANNOTATION_OVERLAY);
+    assert_eq!(mount.params["nonce"], "nonce-1");
+    let body = MOUNT_ANNOTATION_OVERLAY.body;
+    assert!(body.contains("var __troupeBridgeNonce = "));
+    assert!(!body.contains("__TERMUL_AGENTATION_NONCE__"));
+    assert!(!body.contains("data-troupe-outbox"), "the bundle keeps no DOM outbox");
+    assert!(!body.contains("troupe-annotate-command"));
+
+    let command = annotation_command(json!({ "type": "set_active", "active": true }));
+    assert_eq!(command.helper, ANNOTATION_COMMAND);
+    assert_eq!(command.params["command"]["type"], "set_active");
+    assert!(ANNOTATION_COMMAND.body.contains("api.dispatch(p.command)"));
 }

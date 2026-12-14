@@ -30,6 +30,13 @@ export const CHAT_GUTTER_X = 'px-3 @[400px]:px-5'
 export const STATUS_RAIL_GUTTER_X = 'in-data-[status-rail=shown]:@max-[892px]:pr-[72px]!'
 
 /**
+ * Left gutter while the note minimap rail shows: its 24px strip plus 8px, so
+ * the dots never cover an avatar or a bubble's edge. Important so it beats the
+ * `@[400px]:px-5` of `CHAT_GUTTER_X`.
+ */
+export const NOTE_RAIL_GUTTER_L = 'pl-8!'
+
+/**
  * Hit area for text controls in the chat pane.
  * 44px on a narrow pane, 40px when the pane is at least 400px.
  * No min width: a long label must not become a square.
@@ -56,10 +63,12 @@ export const CHAT_ROW_ICON = 'size-7 pointer-coarse:size-11'
 
 /**
  * Max height for the scrollable body of an inline agent prompt panel
- * (`AskUserQuestion`, `ElicitationQuestions`). Bounded so a long question
- * batch can never push the message list off-screen.
+ * (`AskUserQuestion`, `ElicitationQuestions`, `McpInstallCard`). Uses `dvh`
+ * and subtracts the OSK height + safe areas with a 10rem floor so a long
+ * question batch can never push the header, footer, or transcript off-screen.
  */
-export const QUESTION_PANEL_MAX_H = 'max-h-[min(55vh,30rem)]'
+export const QUESTION_PANEL_MAX_H =
+  'max-h-[min(55dvh,30rem,max(10rem,calc(100dvh-var(--termul-keyboard-height,0px)-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px)-11rem)))]'
 
 export type ComposerToolbarMode = 'narrow' | 'wide'
 
@@ -136,18 +145,19 @@ export const COMPOSER_CARD_CLASS = `${COMPOSER_SURFACE_CLASS} shadow-composer`
 
 /**
  * Composer V2 tray (Paper "Composer V2 · States", desktop): the `card` fill
- * with a 0.5px `border` edge and radius 20. It holds the raised composer card
- * (6px inset on the top and the sides) and the 40px foot row under it.
+ * with a 0.5px `border` edge and radius 20. It holds the raised composer card,
+ * flush with its top and sides so the two read as one rounded shape, and the
+ * 40px foot row under it.
  */
 export const COMPOSER_TRAY_CLASS =
-  'flex flex-col rounded-[20px] border-[0.5px] border-border bg-card px-1.5 pt-1.5 transition-[border-color]'
+  'flex flex-col rounded-[20px] border-[0.5px] border-border bg-card transition-[border-color]'
 
 /**
- * Composer V2 raised card inside the tray: the `popover` fill, radius 14
- * (tray radius 20 − 6px inset) and the control edge and drop
- * (`--shadow-control`: 0.5px `--popover-edge` + a 1px drop).
+ * Composer V2 raised card inside the tray: the `popover` fill, the tray's
+ * radius 20 (it sits flush with the tray's top and sides) and the control
+ * edge and drop (`--shadow-control`: 0.5px `--popover-edge` + a 1px drop).
  */
-export const COMPOSER_RAISED_CLASS = 'rounded-[14px] bg-popover shadow-control'
+export const COMPOSER_RAISED_CLASS = 'rounded-[20px] bg-popover shadow-control'
 
 /**
  * Composer V2 compact card on the phone (Paper "2.6b"): no tray and no foot

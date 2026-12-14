@@ -8,9 +8,11 @@ use rune::{El, Tx, col, row, text};
 use theme::Tokens;
 
 use super::chip::{search_bar, tab_strip};
+use super::options::session_options;
 use super::rows::{
+    Glyphs,
     DenseRowArgs, agent_row, context_summary, dense_model_row, divider, hint_row, inset_divider,
-    list_message, section_label, session_options,
+    list_message, section_label,
 };
 use super::setup::{busy_block, install_state, setup_view, sign_in_actions, status_actions};
 use super::{SelectorAct, SelectorHooks, SelectorSpec};
@@ -24,14 +26,16 @@ pub fn selector_panel<S: 'static>(
     t: &'static Tokens,
     spec: &SelectorSpec<'_>,
     hooks: &SelectorHooks<S>,
+    layer: &mut Vec<El>,
 ) -> El {
     let c = &t.colors;
     let p = &spec.projection;
     let key = &spec.key;
+    let glyphs = Glyphs { icons: spec.agent_icons, tabs: &p.all_tabs };
 
     let search_band = search_bar(t, spec, hooks);
     let tab_strip = tab_strip(t, spec, hooks);
-    let body = panel_body(t, spec, hooks);
+    let body = panel_body(t, spec, hooks, layer);
 
     let list = col()
         .key(format!("{key}-selector-list"))
@@ -76,6 +80,7 @@ pub fn selector_panel<S: 'static>(
             .child(section_label(t, "Current model"))
             .child(dense_model_row(
                 t,
+                glyphs,
                 DenseRowArgs {
                     key: format!("{key}-pinned-row"),
                     name: spec.pinned_name.clone(),
@@ -88,12 +93,13 @@ pub fn selector_panel<S: 'static>(
                     favorite_key: None,
                     starred: false,
                     edit_sections: Some(&spec.edit_sections),
-                    flyout_open: spec.open_flyout.as_deref() == Some("edit"),
+                    open_flyout: spec.open_flyout.as_deref(),
                     pick_config: p.effective_id.clone(),
                     pick_model: spec.model_value.clone().unwrap_or_default(),
                     pick_values: None,
                 },
                 hooks,
+                layer,
             ));
         panel = panel.child(pinned);
     }
@@ -107,6 +113,7 @@ pub fn selector_panel<S: 'static>(
             spec.disabled,
             spec.touch,
             hooks,
+            layer,
         )
     {
         panel = panel.child(opts);
@@ -131,9 +138,34 @@ pub fn selector_panel<S: 'static>(
         );
     }
 
+    // Escape closes an open flyout first and leaves the panel open, wherever focus is in the
+    // panel: on its trigger after a Shift+Tab out of it too (Radix hands Escape to the top
+    // dismissable layer, not the focused one). The flyout's own handler takes it inside it.
+    // Focus goes to the flyout's row, as from inside it (`onEscapeKeyDown={focusRow}`).
+    if let Some(open) = spec.open_flyout.as_deref() {
+        let close = hooks.act.clone();
+        let back_to = flyout_row_key(key, open);
+        panel = panel.on_key(move |s: &mut S, k: &rune::KeyEvent, tx: &mut Tx| {
+            if k.key != rune::Key::Escape {
+                return false;
+            }
+            close(s, SelectorAct::ToggleFlyout(None), tx);
+            tx.focus(back_to.clone(), true);
+            true
+        });
+    }
+
     panel
 }
 
+/// The row focus goes back to when the flyout `id` closes: an Edit flyout's model row, or a
+/// footer option's own row (the `back_to` of its `FlyoutList`).
+fn flyout_row_key(panel_key: &str, id: &str) -> String {
+    match id.strip_prefix("edit:") {
+        Some(row_key) => format!("{row_key}-btn"),
+        None => format!("{panel_key}-opt-{id}"),
+    }
+}
 
 fn tab_of<'a>(all: &'a [AgentTab], config_id: Option<&str>) -> Option<&'a AgentTab> {
     let cid = config_id?;
@@ -153,13 +185,15 @@ fn panel_body<S: 'static>(
     t: &'static Tokens,
     spec: &SelectorSpec<'_>,
     hooks: &SelectorHooks<S>,
+    layer: &mut Vec<El>,
 ) -> El {
     let key = &spec.key;
     if let Some(setup) = &spec.setup {
-        return setup_view(t, key, setup, spec.disabled, spec.touch, hooks);
+        return setup_view(t, spec.agent_icons, key, setup, spec.disabled, spec.touch, hooks);
     }
 
     let p = &spec.projection;
+    let glyphs = Glyphs { icons: spec.agent_icons, tabs: &p.all_tabs };
     let mut out = col().w_full().gap(1.0);
 
     let agent_row_el = |tab: &AgentTab,
@@ -173,6 +207,7 @@ fn panel_body<S: 'static>(
         let is_setup = spec.not_set_up.contains(&tab.config_id);
         agent_row(
             t,
+            spec.agent_icons,
             row_key,
             tab,
             badge,
@@ -218,6 +253,7 @@ fn panel_body<S: 'static>(
                 });
                 out = out.child(dense_model_row(
                     t,
+                    glyphs,
                     DenseRowArgs {
                         key: format!("{key}-search-own-{}", model.value),
                         name: model.name.clone(),
@@ -230,12 +266,13 @@ fn panel_body<S: 'static>(
                         favorite_key: fk,
                         starred,
                         edit_sections: selected.then_some(spec.edit_sections.as_slice()),
-                        flyout_open: selected && spec.open_flyout.as_deref() == Some("edit"),
+                        open_flyout: spec.open_flyout.as_deref(),
                         pick_config: p.effective_id.clone(),
                         pick_model: model.value.clone(),
                         pick_values: None,
                     },
                     hooks,
+                    layer,
                 ));
                 idx += 1;
             }
@@ -249,6 +286,7 @@ fn panel_body<S: 'static>(
                 )));
                 out = out.child(dense_model_row(
                     t,
+                    glyphs,
                     DenseRowArgs {
                         key: format!("{key}-search-other-{}-{}", hit.config_id, hit.model.value),
                         name: hit.model.name.clone(),
@@ -261,12 +299,13 @@ fn panel_body<S: 'static>(
                         favorite_key: fk,
                         starred,
                         edit_sections: None,
-                        flyout_open: false,
+                        open_flyout: spec.open_flyout.as_deref(),
                         pick_config: Some(hit.config_id.clone()),
                         pick_model: hit.model.value.clone(),
                         pick_values: None,
                     },
                     hooks,
+                    layer,
                 ));
                 idx += 1;
             }
@@ -317,7 +356,7 @@ fn panel_body<S: 'static>(
                 t,
                 key,
                 tab,
-                entry.id.clone(),
+                tab.config_id.clone(),
                 entry_disable_reason(entry),
                 *installing,
                 *install_blocked,
@@ -341,6 +380,7 @@ fn panel_body<S: 'static>(
                         let selected = fav.active;
                         out = out.child(dense_model_row(
                             t,
+                            glyphs,
                             DenseRowArgs {
                                 key: format!("{key}-fav-{}", favorite_id(&fav.favorite)),
                                 name: favorite_row_name(&fav.model.name, fav.label.as_deref()),
@@ -358,14 +398,13 @@ fn panel_body<S: 'static>(
                                 starred: true,
                                 edit_sections: (same_eff && selected)
                                     .then_some(spec.edit_sections.as_slice()),
-                                flyout_open: same_eff
-                                    && selected
-                                    && spec.open_flyout.as_deref() == Some("edit"),
+                                open_flyout: spec.open_flyout.as_deref(),
                                 pick_config: Some(fav.config_id.clone()),
                                 pick_model: fav.model.value.clone(),
                                 pick_values: fav.favorite.options.clone(),
                             },
                             hooks,
+                            layer,
                         ));
                     }
                     let heading = p
@@ -389,6 +428,7 @@ fn panel_body<S: 'static>(
                     });
                     out = out.child(dense_model_row(
                         t,
+                        glyphs,
                         DenseRowArgs {
                             key: format!("{key}-model-{}", model.value),
                             name: model.name.clone(),
@@ -401,12 +441,13 @@ fn panel_body<S: 'static>(
                             favorite_key: fk,
                             starred,
                             edit_sections: selected.then_some(spec.edit_sections.as_slice()),
-                            flyout_open: selected && spec.open_flyout.as_deref() == Some("edit"),
+                            open_flyout: spec.open_flyout.as_deref(),
                             pick_config: p.effective_id.clone(),
                             pick_model: model.value.clone(),
                             pick_values: None,
                         },
                         hooks,
+                        layer,
                     ));
                 }
                 if let Some(st) = stale
@@ -447,6 +488,7 @@ fn panel_body<S: 'static>(
                     });
                     out = out.child(dense_model_row(
                         t,
+                        glyphs,
                         DenseRowArgs {
                             key: format!("{key}-cur-{}", model.value),
                             name: model.name.clone(),
@@ -459,12 +501,13 @@ fn panel_body<S: 'static>(
                             favorite_key: fk,
                             starred,
                             edit_sections: None,
-                            flyout_open: false,
+                            open_flyout: spec.open_flyout.as_deref(),
                             pick_config: p.view_id.clone(),
                             pick_model: model.value.clone(),
                             pick_values: None,
                         },
                         hooks,
+                        layer,
                     ));
                 }
             } else {
@@ -502,6 +545,7 @@ fn panel_body<S: 'static>(
                 });
                 out = out.child(dense_model_row(
                     t,
+                    glyphs,
                     DenseRowArgs {
                         key: format!("{key}-other-{}", model.value),
                         name: model.name.clone(),
@@ -514,12 +558,13 @@ fn panel_body<S: 'static>(
                         favorite_key: fk,
                         starred,
                         edit_sections: None,
-                        flyout_open: false,
+                        open_flyout: spec.open_flyout.as_deref(),
                         pick_config: p.view_id.clone(),
                         pick_model: model.value.clone(),
                         pick_values: None,
                     },
                     hooks,
+                    layer,
                 ));
             }
             if *confirming {
@@ -578,7 +623,7 @@ fn panel_body<S: 'static>(
                                 .build(t)
                                 .key(format!("{key}-retry"))
                                 .w_full()
-                                .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                                .on_press(move |s: &mut S, tx: &mut Tx| {
                                     on(s, SelectorAct::RetryModels, tx);
                                 }),
                         ),

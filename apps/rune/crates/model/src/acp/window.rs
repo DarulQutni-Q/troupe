@@ -41,9 +41,14 @@ pub enum PayloadRead {
     History(super::history::OpenId),
     /// `loadOlderMessages`, for a page of `count` messages.
     Older { count: usize },
+    /// The same page, ending at `before` instead of the window head. Used
+    /// when the head page held only hidden rows and the host is not exhausted.
+    OlderAt { before: u64, count: usize },
     /// A source session a switched chat's reopen walks, after the host's
     /// re-read missed (`loadFreshSourcePayload`).
     Walk(super::history::OpenId),
+    /// A band source a switched chat's scroll-back reads.
+    OlderBand(Box<super::older_band::OlderBand>),
 }
 
 /// Why the model asked the host to read a session's payload again.
@@ -54,6 +59,8 @@ pub enum Reload {
     /// A source session a switched chat's reopen walks
     /// (`loadFreshSourcePayload`).
     Walk(super::history::OpenId),
+    /// A band source a switched chat's scroll-back reads.
+    OlderBand(Box<super::older_band::OlderBand>),
 }
 
 /// How a [`Effect::ReadSessionPayload`] ended: the payload, `None` when the
@@ -107,8 +114,10 @@ impl State {
         {
             self.trim_live_window(session_id, fx);
         }
-        if let Some(calls) = self.tool_calls.get_mut(session_id)
-            && calls.len() > MAX_LIVE_TOOL_CALLS
+        // Measured before borrowing mutably: a mutable borrow moves the revision the
+        // transcript view caches its rows by.
+        if self.tool_calls.get(session_id).is_some_and(|calls| calls.len() > MAX_LIVE_TOOL_CALLS)
+            && let Some(calls) = self.tool_calls.get_mut(session_id)
         {
             trim_live_tool_calls(calls);
         }
@@ -151,6 +160,8 @@ impl State {
         let keep = streaming.max(MAX_LIVE_WINDOW_MESSAGES + backfill);
         if keep < len {
             messages.drain(..len - keep);
+            // A new head: older history may be paged in again.
+            self.book.at_oldest.remove(session_id);
         }
     }
 
@@ -171,13 +182,20 @@ impl State {
                 session_id,
                 read: Reload::Walk(open),
             } => return self.on_walk_reload(open, &session_id, outcome, fx),
+            Effect::ReloadSessionPayload {
+                read: Reload::OlderBand(band),
+                ..
+            } => return self.on_band_reload(*band, outcome, fx),
             _ => return,
         };
         match read {
             PayloadRead::Probe => self.on_durability_probe(session_id, outcome, fx),
             PayloadRead::History(open) => self.on_history_payload(open, outcome, fx),
-            PayloadRead::Older { count } => self.on_older_payload(session_id, count, outcome, fx),
+            PayloadRead::Older { count } | PayloadRead::OlderAt { count, .. } => {
+                self.on_older_payload(session_id, count, outcome, fx)
+            }
             PayloadRead::Walk(open) => self.on_walk_payload(open, outcome.ok().flatten(), fx),
+            PayloadRead::OlderBand(band) => self.on_band_payload(*band, outcome.ok().flatten(), fx),
         }
     }
 
@@ -311,7 +329,7 @@ pub(super) fn diff_stat(call: &Object, kind: &str) -> Option<Value> {
 
 /// `toolCallChangedPaths`: the call's path, each location, each diff item's
 /// path; trimmed, deduped, in that order.
-fn changed_paths(call: &Object) -> Vec<String> {
+pub(super) fn changed_paths(call: &Object) -> Vec<String> {
     let locations = call.get("locations").and_then(Value::as_array);
     let location_paths = locations
         .into_iter()

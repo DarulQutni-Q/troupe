@@ -1,180 +1,268 @@
-import { QRCodeSVG } from 'qrcode.react'
-import { useEffect, useState } from 'react'
-import { AlertCircle, Check, Copy, Monitor, ShieldAlert } from '@/components/icons'
+import { useState } from 'react'
+import { Lock, Monitor, QrCode } from '@/components/icons'
+import { InlineLink, Lamp } from '@/components/settings/remote-access/parts'
+import {
+  fillCopy,
+  REMOTE_ACCESS_ANCHORS,
+  REMOTE_ACCESS_COPY,
+  REMOTE_ACCESS_PAGE_ID
+} from '@/components/settings/remote-access/remote-access-copy'
+import {
+  type StatusCardInput,
+  type StatusCardState,
+  statusCardLamp,
+  statusCardState
+} from '@/components/settings/remote-access/StatusCard'
+import {
+  openRemoteAccessSetup,
+  type RemoteAccessPageIntent,
+  requestRemoteAccessPageIntent
+} from '@/components/settings/remote-access/setup-store'
+import { useRemoteAccessSummary } from '@/components/settings/remote-access/use-remote-access-summary'
 import { ToolStrip } from '@/components/shell/tool-strip/ToolStrip'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Switch } from '@/components/ui/switch'
-import { remoteServerApi } from '@/lib/api'
+import { useHostRemoteWrites, useSetHostRemoteWrites } from '@/hooks/use-host-remote-writes'
+import { logFrontendError } from '@/lib/log-api'
+import { useTroupeConnectStore } from '@/lib/troupe-connect/store'
 import { cn } from '@/lib/utils'
-import { useRemoteStatus, useRemoteStatusStore } from '@/stores/remote-status-store'
+import { useSettingsModalStore } from '@/stores/settings-modal-store'
+
+const WRITES_SWITCH_ID = 'remote-access-popover-writes'
+
+/** Title and body of the popover's status line, the same words as the status card. */
+function statusLine(
+  state: StatusCardState,
+  vars: { name: string; url: string; n: number; max: number }
+): { title: string; body: string } {
+  switch (state) {
+    case 'not-set-up':
+      return {
+        title: REMOTE_ACCESS_COPY['status.notSetUp.title'],
+        body: REMOTE_ACCESS_COPY['status.notSetUp.body']
+      }
+    case 'connecting':
+      return {
+        title: fillCopy('status.connecting.title', vars),
+        body: REMOTE_ACCESS_COPY['status.connecting.body']
+      }
+    case 'online-view-only':
+      return {
+        title: fillCopy('status.online.title', vars),
+        body: REMOTE_ACCESS_COPY['status.onlineViewOnly.body']
+      }
+    case 'online-changes':
+      return {
+        title: fillCopy('status.online.title', vars),
+        body: REMOTE_ACCESS_COPY['status.onlineChanges.body']
+      }
+    case 'online-web-only':
+      return {
+        title: fillCopy('status.online.title', vars),
+        body: fillCopy('status.onlineWebOnly.body', vars)
+      }
+    case 'signed-out':
+      return {
+        title: fillCopy('status.signedOut.title', vars),
+        body: REMOTE_ACCESS_COPY['status.signedOut.body']
+      }
+    case 'limit':
+      return {
+        title: fillCopy('status.limit.title', vars),
+        body: fillCopy('status.limit.body', vars)
+      }
+    case 'admin-off':
+      return {
+        title: REMOTE_ACCESS_COPY['status.adminOff.title'],
+        body: REMOTE_ACCESS_COPY['status.adminOff.body']
+      }
+  }
+}
+
+function log(message: string): void {
+  void logFrontendError({ level: 'info', source: 'RemoteAccessPopover', message })
+}
 
 /**
- * Tool strip popover for remote agent access (desktop shared-live host only).
- *
- * Enabling starts the in-process localhost web server + a built-in cloudflared
- * quick-tunnel, producing an ephemeral `https://*.trycloudflare.com` URL the
- * phone can reach on any network. That URL is rendered as a QR — scan to open.
- * No bind selector, no URL text row: the QR is the connect UI.
- *
- * Security posture: cloudflared provides edge TLS and the shared link carries
- * the bearer token. Remote clients are view-only unless the user turns on
- * "Allow full control" before sharing; the level is fixed while sharing runs
- * (toggle off and on to change it, which also rotates the link). The warning
- * below names what the link grants.
+ * The tool-strip Remote access popover (desktop, #2840 spec section 7): the
+ * status line, the one share action, "Let my devices make changes", and the
+ * way to the Remote access page. When remote access is off it starts the
+ * guided setup flow. The web address form lives on the page only.
  */
 export function RemoteAccessPopover(): React.JSX.Element {
-  const remoteStatus = useRemoteStatus()
-  const [remoteBusy, setRemoteBusy] = useState(false)
-  const [remoteError, setRemoteError] = useState<string | null>(null)
-  const [copiedUrl, setCopiedUrl] = useState(false)
-  // The access level the next start asks for. While sharing runs, the switch
-  // shows the running host's level instead (fixed until it is restarted).
-  const [allowWritesChoice, setAllowWritesChoice] = useState(false)
+  const [open, setOpen] = useState(false)
+  const summary = useRemoteAccessSummary()
+  const hostWrites = useHostRemoteWrites(open)
+  const writes = useSetHostRemoteWrites()
+  const loading = useTroupeConnectStore((s) => s.loading || s.linkingHost)
 
-  const isRunning = remoteStatus?.running ?? false
-  const allowWrites = isRunning ? (remoteStatus?.allowWrites ?? false) : allowWritesChoice
-  // The QR encodes the public tunnel URL only — never the localhost `url`.
-  const tunnelUrl = remoteStatus?.tunnelUrl ?? null
-  // Track whether a tunnel URL was ever seen this session so the popover can
-  // distinguish "Starting tunnel…" (never connected) from "Tunnel
-  // disconnected" (was connected, now gone — the 3s status poll cleared it).
-  const [sawUrl, setSawUrl] = useState(false)
-  useEffect(() => {
-    if (tunnelUrl) setSawUrl(true)
-    if (!isRunning) setSawUrl(false)
-  }, [tunnelUrl, isRunning])
+  const input: StatusCardInput = {
+    adminOff: summary.adminOff,
+    signedIn: summary.signedIn,
+    linked: summary.linked,
+    relayConnected: summary.relayConnected,
+    limitReached: summary.limit !== null,
+    webUrl: summary.webUrl,
+    hostWrites
+  }
+  const state = statusCardState(input)
+  const online = state.startsWith('online')
+  const { title, body } = statusLine(state, {
+    name: summary.name,
+    url: summary.webUrl ?? '',
+    n: summary.limit?.n ?? 0,
+    max: summary.limit?.max ?? 0
+  })
+  const adminViewOnly = summary.remotePolicy === 'view-only'
+  const showWrites = state !== 'not-set-up' && state !== 'admin-off'
 
-  const handleRemoteToggle = async (enable: boolean): Promise<void> => {
-    setRemoteBusy(true)
-    setRemoteError(null)
-    try {
-      const result = enable
-        ? await (allowWritesChoice
-            ? remoteServerApi.start({ allowWrites: true })
-            : remoteServerApi.start())
-        : await remoteServerApi.stop()
-      if (result.success) {
-        useRemoteStatusStore.getState().setStatus(result.data)
-        // Browsers read the project list, the MCP servers and chat history
-        // from the host directly, so nothing is seeded here.
-      } else {
-        setRemoteError(result.error)
-      }
-    } catch (error) {
-      setRemoteError(error instanceof Error ? error.message : String(error))
-    } finally {
-      setRemoteBusy(false)
-    }
+  const openPage = (intent?: RemoteAccessPageIntent): void => {
+    setOpen(false)
+    log(`opens Remote access settings${intent ? ` (${intent.kind})` : ''}`)
+    // The page opens Add a device or focuses the section once it mounts.
+    if (intent) requestRemoteAccessPageIntent(intent)
+    useSettingsModalStore.getState().openApp(REMOTE_ACCESS_PAGE_ID)
   }
 
-  const handleCopyLink = async (): Promise<void> => {
-    if (!tunnelUrl) return
-    try {
-      await navigator.clipboard.writeText(tunnelUrl)
-      setCopiedUrl(true)
-      setTimeout(() => setCopiedUrl(false), 1500)
-    } catch {
-      // Clipboard unavailable; ignore.
-    }
+  const startSetup = (): void => {
+    setOpen(false)
+    openRemoteAccessSetup('popover')
+  }
+
+  const openOnAnotherDevice = (): void => {
+    setOpen(false)
+    // Linked: the flow's last step shows the QR for app.usetroupe.dev/c/{hostId}.
+    // A web address alone needs a paired device, which the page's Add a device sheet makes.
+    if (summary.linked) openRemoteAccessSetup('popover', { startStep: 'open' })
+    else openPage({ kind: 'add-device' })
   }
 
   return (
-    <Popover>
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next)
+        if (next) void useTroupeConnectStore.getState().initialize()
+      }}
+    >
       <PopoverTrigger asChild>
         <ToolStrip.Button
-          label="Remote access"
-          aria-label="Remote terminal access"
-          aria-pressed={isRunning}
+          label={REMOTE_ACCESS_COPY['page.title']}
+          aria-label={REMOTE_ACCESS_COPY['page.title']}
           className="data-[state=open]:bg-foreground/[0.06] data-[state=open]:text-foreground"
-          icon={<Monitor size={14} aria-hidden className={cn(isRunning && 'text-connection')} />}
-          badge={isRunning ? <span className="sr-only">Remote access enabled</span> : undefined}
+          icon={<Monitor size={14} aria-hidden className={cn(online && 'text-connection')} />}
+          badge={online ? <span className="sr-only">{title}</span> : undefined}
         />
       </PopoverTrigger>
-      <PopoverContent side="left" align="end" className="w-72 p-4">
-        <div className="space-y-3">
-          <div>
-            <h4 className="font-medium text-sm text-foreground">Remote Agent Access</h4>
-            <p className="text-xs text-muted-foreground mt-1">
-              Scan the QR to open your live agent sessions on a phone, on any network.
-            </p>
+      <PopoverContent
+        side="left"
+        align="end"
+        className="w-80 p-3"
+        data-testid="remote-access-popover"
+        data-state-name={state}
+      >
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-col gap-0.5 px-1">
+            <div className="flex items-center gap-2">
+              <Lamp lamp={statusCardLamp(input)} />
+              <span role="status" className="min-w-0 text-sm font-medium text-foreground">
+                {title}
+              </span>
+              {summary.e2eeOnly && online && (
+                <Lock
+                  size={12}
+                  aria-label={REMOTE_ACCESS_COPY['computers.lock']}
+                  className="shrink-0 text-muted-foreground"
+                />
+              )}
+            </div>
+            <span className="text-xs text-muted-foreground">
+              {body}
+              {state === 'limit' && (
+                <>
+                  {' '}
+                  <InlineLink
+                    onClick={() =>
+                      openPage({ kind: 'focus', anchor: REMOTE_ACCESS_ANCHORS.computers })
+                    }
+                  >
+                    {REMOTE_ACCESS_COPY['status.limit.link']}
+                  </InlineLink>
+                </>
+              )}
+            </span>
           </div>
 
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex-1 min-w-0">
-              <div className="text-sm text-foreground">Enable remote access</div>
-              <div className="text-xs text-muted-foreground mt-0.5">
-                Starts a local server + a cloudflared tunnel.
-              </div>
-            </div>
-            <Switch
-              checked={isRunning}
-              disabled={remoteBusy}
-              onCheckedChange={(checked) => void handleRemoteToggle(checked)}
-              aria-label="Toggle remote terminal access"
-            />
-          </div>
-
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex-1 min-w-0">
-              <div className="text-sm text-foreground">Allow full control</div>
-              <div className="text-xs text-muted-foreground mt-0.5">
-                {isRunning
-                  ? 'Turn remote access off to change this.'
-                  : 'Let remote devices prompt agents, run commands, and edit files. Off: view only.'}
-              </div>
-            </div>
-            <Switch
-              checked={allowWrites}
-              disabled={remoteBusy || isRunning}
-              onCheckedChange={setAllowWritesChoice}
-              aria-label="Allow remote devices full control"
-            />
-          </div>
-
-          {remoteError && (
-            <div className="flex items-start gap-2 text-sm text-destructive bg-destructive/10 border border-destructive/30 rounded-md px-3 py-2">
-              <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
-              <span className="min-w-0 [overflow-wrap:anywhere]">{remoteError}</span>
-            </div>
+          {state === 'not-set-up' && (
+            <Button type="button" size="sm" className="w-full" onClick={startSetup}>
+              {REMOTE_ACCESS_COPY['status.notSetUp.action']}
+            </Button>
+          )}
+          {state === 'signed-out' && (
+            <Button
+              type="button"
+              size="sm"
+              className="w-full"
+              disabled={loading}
+              onClick={startSetup}
+            >
+              {REMOTE_ACCESS_COPY['status.signedOut.action']}
+            </Button>
+          )}
+          {online && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              className="w-full"
+              onClick={openOnAnotherDevice}
+            >
+              <QrCode size={12} aria-hidden="true" />
+              {REMOTE_ACCESS_COPY['status.openOnAnotherDevice']}
+            </Button>
           )}
 
-          {isRunning && tunnelUrl && (
-            <div className="space-y-2">
-              {/* White pad so the black QR modules are legible in dark themes. */}
-              <div className="flex justify-center">
-                <div className="rounded-lg bg-primary-foreground p-2">
-                  <QRCodeSVG value={tunnelUrl} size={160} level="M" />
-                </div>
-              </div>
-              <div className="flex items-start gap-2 text-xs text-warning bg-warning/10 border border-warning/30 rounded-md px-3 py-2">
-                <ShieldAlert className="w-4 h-4 mt-0.5 shrink-0" />
-                <span>
-                  {allowWrites
-                    ? 'This link carries your access token (after the #). Anyone who has it can control this machine: prompt your agents, run commands, and edit files. Share it only with devices you trust.'
-                    : 'This link carries your access token (after the #). Anyone who has it can watch your live sessions, so share it only with devices you trust.'}{' '}
-                  The tunnel address is random and changes each time you toggle off and on.
+          {showWrites && (
+            <div className="flex items-center justify-between gap-3 px-1">
+              <label htmlFor={WRITES_SWITCH_ID} className="min-w-0 flex-1">
+                <span className="block text-sm text-foreground">
+                  {REMOTE_ACCESS_COPY['devices.writes']}
                 </span>
-              </div>
-              <Button
-                type="button"
-                variant="secondary"
-                size="xs"
-                onClick={() => void handleCopyLink()}
-                className="w-full [&_svg]:size-3.5"
-                aria-label="Copy tunnel link"
-              >
-                {copiedUrl ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-                {copiedUrl ? 'Copied' : 'Copy link'}
-              </Button>
+                <span className="mt-0.5 block text-xs text-muted-foreground">
+                  {adminViewOnly
+                    ? REMOTE_ACCESS_COPY['devices.writes.adminViewOnly']
+                    : (writes.error ?? REMOTE_ACCESS_COPY['popover.writes.description'])}
+                </span>
+              </label>
+              <Switch
+                id={WRITES_SWITCH_ID}
+                checked={hostWrites === true && summary.remotePolicy === 'unrestricted'}
+                disabled={
+                  summary.remotePolicy !== 'unrestricted' ||
+                  hostWrites === null ||
+                  writes.saving ||
+                  Boolean(writes.unavailableReason)
+                }
+                onCheckedChange={(allow) => {
+                  log(`Let my devices make changes -> ${allow}`)
+                  void writes.setAllowWrites(allow)
+                }}
+              />
             </div>
           )}
 
-          {isRunning && !tunnelUrl && (
-            <div className="flex items-center justify-center text-xs text-muted-foreground py-2">
-              {sawUrl ? 'Tunnel disconnected — toggle off and on to retry' : 'Starting tunnel…'}
-            </div>
-          )}
+          <div className="border-t-[0.5px] border-border pt-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="w-full"
+              onClick={() => openPage()}
+            >
+              {REMOTE_ACCESS_COPY['popover.settings']}
+            </Button>
+          </div>
         </div>
       </PopoverContent>
     </Popover>

@@ -71,7 +71,19 @@ pub const CONSOLE_PULL: Helper = helper!("console_pull");
 pub const SENSITIVITY: Helper = helper!("sensitivity");
 pub const CARD_FIELDS: Helper = helper!("card_fields");
 pub const OVERLAY_VISIBILITY: Helper = helper!("overlay_visibility");
+pub const OVERLAY_ACTIVE: Helper = helper!("overlay_active");
 pub const DRAIN_ANNOTATION_OUTBOX: Helper = helper!("drain_annotation_outbox");
+pub const ANNOTATION_COMMAND: Helper = helper!("annotation_command");
+/// The annotation overlay bundle, mounted in the isolated world so its
+/// outbox and globals never cross the DOM the page shares.
+pub const MOUNT_ANNOTATION_OVERLAY: Helper = Helper {
+    name: "mount_annotation_overlay",
+    body: concat!(
+        include_str!("assets/mount_annotation_overlay_head.js"),
+        include_str!("../../../resources/agentation-toolbar.js"),
+        include_str!("assets/mount_annotation_overlay_tail.js")
+    ),
+};
 pub const FRAME_SOURCES: Helper = helper!("frame_sources");
 /// The conformance suite's probe of the agent overlay.
 #[cfg(any(test, feature = "conformance"))]
@@ -101,8 +113,10 @@ pub const CONSOLE_SHIM: &str = include_str!("assets/console_shim.js");
 
 /// Main-world script every agent tab's main frame runs at document start:
 /// the "Iris" agent-control overlay, a pointer-transparent pixel grid on a
-/// closed shadow root under `<html>`. Page script can find or tamper with
-/// it (accepted); the trusted agent indicators live outside the page.
+/// closed shadow root under `<html>`. It starts dormant and draws only
+/// while the host switches it on ([`overlay_active`]). Page script can find
+/// or tamper with it (accepted); the trusted agent indicators live outside
+/// the page.
 pub const AGENT_OVERLAY: &str = include_str!("assets/agent_overlay.js");
 
 /// The tag of the overlay's host element, which [`overlay_visibility`]
@@ -136,13 +150,33 @@ pub fn overlay_visibility(visible: bool) -> Script {
     )
 }
 
-/// Atomically read and clear the DOM outbox attribute used by the injected
-/// annotation overlay to send annotations/actions without page `fetch()`.
-pub fn drain_annotation_outbox(host_id: &str, attr: &str) -> Script {
+/// Switch the agent overlay on (`true`: mount and animate) or off (detach
+/// and stop drawing). Reports how many overlays hang off `<html>` after the
+/// switch: 0 after an "on" means the document's overlay is not listening
+/// yet (or the page removed it), so the host tries again later.
+pub fn overlay_active(active: bool) -> Script {
+    Script::new(OVERLAY_ACTIVE, json!({ "active": active }))
+}
+
+/// Take every envelope the annotation overlay queued for the host. The
+/// queue lives in the isolated world's JavaScript state, not in the DOM.
+pub fn drain_annotation_outbox() -> Script {
+    Script::new(DRAIN_ANNOTATION_OUTBOX, json!({}))
+}
+
+/// Mount the annotation overlay in the isolated world, with the bridge
+/// nonce passed as a parameter the bundle closes over. True once mounted.
+pub fn mount_annotation_overlay(tab_id: &str, nonce: &str, endpoint: Option<&str>) -> Script {
     Script::new(
-        DRAIN_ANNOTATION_OUTBOX,
-        json!({ "hostId": host_id, "attr": attr }),
+        MOUNT_ANNOTATION_OVERLAY,
+        json!({ "tabId": tab_id, "nonce": nonce, "endpoint": endpoint }),
     )
+}
+
+/// Dispatch one typed command to the overlay mounted in the isolated
+/// world. False when no overlay is mounted there.
+pub fn annotation_command(command: serde_json::Value) -> Script {
+    Script::new(ANNOTATION_COMMAND, json!({ "command": command }))
 }
 
 /// How many agent overlays hang off `<html>`, and whether the first shows.

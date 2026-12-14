@@ -113,6 +113,11 @@ impl State {
                 let body = json!({ "projectId": project_id, "serverUrl": url });
                 self.mcp_post("/mcp-servers/oauth/disconnect", body, Fetch::Mcp(Box::new(effect)));
             }
+            Effect::AnswerMcpInstall { request, decision } => {
+                log::info!("[chat.McpInstallCard] answer {decision}");
+                let payload = request.clone();
+                self.command(WsRequestType::AnswerMcpInstall, payload, Pending::McpInstallAnswer(Box::new(effect)));
+            }
             _ => return Some(effect),
         }
         None
@@ -122,7 +127,7 @@ impl State {
         #[cfg(test)]
         self.mcp_ui.posted.push((path.to_owned(), body.clone()));
         let request = HttpRequest { method: Method::Post, path: path.to_owned(), body: Some(body), command_id: None };
-        if let Some(host) = &mut self.host {
+        if let Some(host) = &mut self.session.host {
             host.request(request, tag);
         }
     }
@@ -183,6 +188,25 @@ impl State {
             Err(e) => Err(ws_error(e)),
         };
         self.mcp_answer(effect, outcome, None);
+    }
+
+    /// The host's answer to an MCP install decision: a refusal lets the card answer again.
+    pub(crate) fn mcp_install_answered(&mut self, effect: Effect, result: Result<Option<Value>, WsError>) {
+        let outcome = result.map(|reply| reply.unwrap_or(Value::Null)).map_err(ws_error);
+        self.mcp_answer(effect, outcome, None);
+    }
+
+    /// The install requests still waiting when a chat's log was (re)subscribed: a request
+    /// raised while this client was away shows its card (`pendingMcpInstalls`).
+    pub(crate) fn replay_mcp_installs(&mut self, session_id: &str, pending: Option<Vec<Value>>) {
+        for request in pending.into_iter().flatten() {
+            let ours = request.get("sessionId").and_then(Value::as_str) == Some(session_id)
+                && request.get("agentId").is_some_and(Value::is_string)
+                && request.get("requestId").and_then(Value::as_str).is_some_and(|id| !id.is_empty());
+            if ours {
+                self.acp_step(Event::McpInstallRequest(request));
+            }
+        }
     }
 
     /// The store's answer to a registry write.
@@ -268,6 +292,7 @@ impl State {
             (Effect::SaveMcpServers { .. }, _) => Some(OnReject::Toast(action.as_ref().map_or("Could not save the MCP servers.", Action::failure).to_owned())),
             (Effect::StartMcpOAuth { .. }, Err(e)) => Some(OnReject::Toast(oauth_failure_message(e.code.as_deref()).to_owned())),
             (Effect::DisconnectMcpOAuth { .. }, _) => Some(OnReject::Toast("Could not disconnect OAuth. Try again.".into())),
+            (Effect::AnswerMcpInstall { .. }, Err(_)) => Some(OnReject::Toast("Could not send your decision. Try again.".into())),
             (Effect::CompleteMcpOAuth { .. }, Err(e)) => {
                 self.paste_failed(e);
                 Some(OnReject::Quiet)
@@ -278,7 +303,7 @@ impl State {
             _ => Some(OnReject::Quiet),
         };
         let connected_before = match &effect {
-            Effect::StartMcpOAuth { server_id, .. } => Some((server_id.clone(), self.mcp_flag(&self.chat.acp.mcp_oauth_connecting, server_id))),
+            Effect::StartMcpOAuth { server_id, .. } => Some((server_id.clone(), self.mcp_flag(&self.session.chat.acp.mcp_oauth_connecting, server_id))),
             _ => None,
         };
         let ok = outcome.is_ok();
@@ -288,7 +313,7 @@ impl State {
         };
         self.mcp_step(event, on_reject, registry);
         if let Some((id, true)) = connected_before {
-            let acp = &self.chat.acp;
+            let acp = &self.session.chat.acp;
             if ok && !self.mcp_flag(&acp.mcp_oauth_connecting, &id) && self.mcp_flag(&acp.mcp_oauth_connected, &id) {
                 let name = acp.mcp_servers.iter().find(|s| s["id"] == json!(id)).and_then(|s| s["name"].as_str()).unwrap_or_default().to_owned();
                 self.toasts.push(self.now, ui::overlay::ToastKind::Success, format!("Connected to {name}"), None);

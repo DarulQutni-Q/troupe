@@ -143,3 +143,137 @@ async fn the_proxy_refuses_loopback_by_default_and_forwards_it_on_opt_in() {
     .await;
     assert!(metadata.starts_with("HTTP/1.1 403"), "{metadata}");
 }
+
+/// A loopback server claimed as Troupe's own port that serves previews; it
+/// answers with what was asked, or a redirect for `/preview/<t>/go`.
+async fn own_preview_listener() -> (
+    u16,
+    crate::host_perimeter::OwnedPort,
+    crate::html_preview::ServingPort,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let line = head.lines().next().unwrap_or("").to_string();
+            let reply = if line.contains("/go ") {
+                "HTTP/1.1 302 Found\r\nLocation: /api/projects\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+            } else {
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{line}", line.len())
+            };
+            let _ = stream.write_all(reply.as_bytes()).await;
+        }
+    });
+    (
+        port,
+        crate::host_perimeter::OwnedPort::claim(port),
+        crate::html_preview::ServingPort::claim(port),
+    )
+}
+
+/// An open preview session's token, and the folder that keeps it valid.
+fn live_token() -> (String, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("index.html");
+    std::fs::write(&file, "<p>hi</p>").unwrap();
+    let info = crate::html_preview::registry()
+        .open(file.to_str().unwrap(), String::new())
+        .unwrap();
+    (info.token, dir)
+}
+
+#[tokio::test]
+async fn a_live_preview_path_is_the_only_own_port_url_a_tab_may_load() {
+    let (port, _owned, _serving) = own_preview_listener().await;
+    let (token, _dir) = live_token();
+    for internal in [InternalAddresses::Deny, InternalAddresses::Allow] {
+        let policy = Perimeter::start(internal).await.unwrap().policy();
+        let allowed = |url: String| policy.allows_url(&Url::parse(&url).unwrap());
+        assert!(allowed(format!("http://127.0.0.1:{port}/preview/{token}/index.html?r=1")));
+        assert!(allowed(format!("http://localhost:{port}/preview/{token}/css/a.css")));
+        // Unknown token, a bare prefix, other paths, traversal out of the
+        // prefix, https, credentials and non-loopback hosts stay refused.
+        assert!(!allowed(format!("http://127.0.0.1:{port}/preview/deadbeef/index.html")));
+        assert!(!allowed(format!("http://127.0.0.1:{port}/preview/{token}")));
+        assert!(!allowed(format!("http://127.0.0.1:{port}/")));
+        assert!(!allowed(format!("http://127.0.0.1:{port}/api/projects")));
+        assert!(!allowed(format!("http://127.0.0.1:{port}/ws")));
+        assert!(!allowed(format!("http://127.0.0.1:{port}/preview/{token}/../../api/projects")));
+        assert!(!allowed(format!("http://127.0.0.1:{port}/preview/{token}/%2e%2e/%2e%2e/api")));
+        assert!(!allowed(format!("https://127.0.0.1:{port}/preview/{token}/index.html")));
+        assert!(!allowed(format!("http://u:p@127.0.0.1:{port}/preview/{token}/index.html")));
+        assert!(!allowed(format!("http://app.localhost:{port}/preview/{token}/index.html")));
+        assert!(!allowed(format!("ws://127.0.0.1:{port}/preview/{token}/x")));
+    }
+}
+
+#[tokio::test]
+async fn a_closed_session_or_a_port_that_serves_no_previews_is_refused() {
+    let (port, _owned, _serving) = own_preview_listener().await;
+    let (token, _dir) = live_token();
+    let policy = Perimeter::start(InternalAddresses::Allow).await.unwrap().policy();
+    let url = Url::parse(&format!("http://127.0.0.1:{port}/preview/{token}/index.html")).unwrap();
+    assert!(policy.allows_url(&url));
+    assert!(crate::html_preview::registry().close(&token));
+    assert!(!policy.allows_url(&url), "an expired token is refused");
+
+    // An own port that does not serve previews keeps the full refusal.
+    let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let other_port = other.local_addr().unwrap().port();
+    let _claim = crate::host_perimeter::OwnedPort::claim(other_port);
+    let (token, _dir) = live_token();
+    let url = Url::parse(&format!("http://127.0.0.1:{other_port}/preview/{token}/index.html")).unwrap();
+    assert!(!policy.allows_url(&url));
+}
+
+#[tokio::test]
+async fn the_proxy_forwards_only_preview_requests_to_the_own_port() {
+    let (port, _owned, _serving) = own_preview_listener().await;
+    let (token, _dir) = live_token();
+    let perimeter = Perimeter::start(InternalAddresses::Deny).await.unwrap();
+    let get = |path: String| format!("GET http://127.0.0.1:{port}{path} HTTP/1.1\r\nHost: x\r\n\r\n");
+
+    let ok = ask(perimeter.port(), &get(format!("/preview/{token}/index.html"))).await;
+    assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+    assert!(ok.contains(&format!("GET /preview/{token}/index.html HTTP/1.1")), "{ok}");
+
+    for path in [
+        "/api/projects".to_string(),
+        "/".to_string(),
+        "/preview/deadbeef/index.html".to_string(),
+        format!("/preview/{token}/../../api/projects"),
+    ] {
+        let refused = ask(perimeter.port(), &get(path.clone())).await;
+        assert!(refused.starts_with("HTTP/1.1 403"), "{path}: {refused}");
+    }
+    let post = ask(
+        perimeter.port(),
+        &format!("POST http://127.0.0.1:{port}/preview/{token}/index.html HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n"),
+    )
+    .await;
+    assert!(post.starts_with("HTTP/1.1 403"), "{post}");
+    let connect = ask(perimeter.port(), &format!("CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n")).await;
+    assert!(connect.starts_with("HTTP/1.1 403"), "{connect}");
+}
+
+#[tokio::test]
+async fn a_redirect_from_a_preview_to_another_own_port_path_is_refused() {
+    let (port, _owned, _serving) = own_preview_listener().await;
+    let (token, _dir) = live_token();
+    let perimeter = Perimeter::start(InternalAddresses::Allow).await.unwrap();
+    let hop = ask(
+        perimeter.port(),
+        &format!("GET http://127.0.0.1:{port}/preview/{token}/go HTTP/1.1\r\nHost: x\r\n\r\n"),
+    )
+    .await;
+    assert!(hop.starts_with("HTTP/1.1 302"), "{hop}");
+    // The browser follows the redirect as a new hop: both the navigation
+    // hook and the proxy refuse it.
+    let target = format!("http://127.0.0.1:{port}/api/projects");
+    assert!(!perimeter.policy().allows_url(&Url::parse(&target).unwrap()));
+    let followed = ask(perimeter.port(), &format!("GET {target} HTTP/1.1\r\nHost: x\r\n\r\n")).await;
+    assert!(followed.starts_with("HTTP/1.1 403"), "{followed}");
+}

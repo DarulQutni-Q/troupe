@@ -11,7 +11,7 @@ export const CHROME: Surface[] = [
     source: { overlay: ['components/ThemePicker.tsx'] },
     steps: [
       DASHBOARD,
-      step('b-picker', [click(label('Color themes'))], see('Color Themes', 'Catppuccin Light'))
+      step('b-picker', [click(label('Color themes'))], see('Color themes', 'Catppuccin Light'))
     ]
   },
   {
@@ -24,7 +24,7 @@ export const CHROME: Surface[] = [
       step(
         'b-menu',
         [click(label('Open keyboard shortcuts menu'))],
-        see('Shortcut Menu', 'Command palette')
+        see('Shortcut menu', 'Command palette')
       )
     ]
   },
@@ -85,7 +85,13 @@ export const CHROME: Surface[] = [
       ),
       step(
         'c-confirm',
-        [click(css('a[href^="https://reactrouter.com"]'))],
+        [
+          click({
+            css: 'a[href^="https://reactrouter.com"]',
+            // Rune mirrors the paragraph as one text run, and the diagram above holds the word too.
+            mirror: { text: 'The router docs cover the hash variant', part: 'createHashRouter' }
+          })
+        ],
         see('Open external link?')
       )
     ]
@@ -101,11 +107,46 @@ export const CHROME: Surface[] = [
   {
     id: 'remote.access',
     area: 'remote',
-    title: 'Remote agent access popover',
+    title: 'Remote access popover (status, share, Let my devices make changes)',
     source: { overlay: ['components/RemoteAccessPopover.tsx'] },
     reference: 'tauri',
     blocked:
       'the shared-live host is desktop only; the web client shows its connection status in that slot',
     steps: []
+  },
+  {
+    id: 'remote.host-switcher',
+    area: 'remote',
+    title: 'Saved host switcher popover',
+    source: { overlay: ['components/HostSwitcher.tsx'] },
+    // #2840 R2 + N2: both clients title it "Computers" and end on "Remote access settings".
+    steps: [
+      DASHBOARD,
+      step(
+        'b-switcher',
+        [click(label('Switch host'))],
+        see('Computers', 'Add host', 'Remote access settings')
+      )
+    ]
+  },
+  {
+    id: 'remote.host-remove',
+    area: 'remote',
+    title: 'Remove saved host confirmation',
+    source: { overlay: ['components/HostSwitcher.tsx'] },
+    steps: [
+      DASHBOARD,
+      step('b-switcher', [click(label('Switch host'))], see('Computers', 'Add host')),
+      step(
+        'c-confirm',
+        [click(label('Remove Troupe'))],
+        see(
+          'Remove host',
+          'Remove "Troupe" from this device? This deletes its saved record, cached chats, and device credential on this device only. Other hosts are not affected.',
+          'Cancel',
+          'Remove'
+        )
+      )
+    ]
   }
 ]

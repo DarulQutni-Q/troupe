@@ -9,6 +9,7 @@ import {
   ArrowLeftRightIcon,
   ArrowRight02Icon,
   ArrowUp02Icon,
+  AtIcon,
   BellIcon,
   Bookmark02Icon,
   BotIcon,
@@ -114,6 +115,7 @@ import {
   MoreHorizontalIcon,
   MusicNote01Icon,
   NetworkIcon,
+  Note01Icon,
   PaletteIcon,
   PanelLeftCloseIcon,
   PanelLeftIcon,
@@ -149,6 +151,7 @@ import {
   SlidersHorizontalIcon,
   SmartPhone01Icon,
   SparklesIcon,
+  SquareArrowUpRightIcon,
   SquareTerminalIcon,
   StarIcon,
   Tablet01Icon,
@@ -335,6 +338,8 @@ export const PanelRight = hugeIcon('PanelRight', PanelRightIcon)
 export const Paperclip = hugeIcon('Paperclip', PaperclipIconData)
 export const PenTool = hugeIcon('PenTool', PenTool01Icon)
 export const Pin = hugeIcon('Pin', PinIcon)
+/** A box with an arrow out of it: open in a window of its own. */
+export const PopOut = hugeIcon('PopOut', SquareArrowUpRightIcon)
 export const RefreshCcw = hugeIcon('RefreshCcw', RefreshCcwIcon)
 export const RefreshCw = hugeIcon('RefreshCw', RefreshCwIcon)
 export const Regex = hugeIcon('Regex', RegexIcon)
@@ -425,5 +430,7 @@ export const ChatEdit = hugeIcon('ChatEdit', ChatEdit01Icon)
 export const SearchList = hugeIcon('SearchList', SearchList01Icon)
 export const Canvas = hugeIcon('Canvas', CanvasIcon)
 export const CalendarClock = hugeIcon('CalendarClock', CalendarClockIcon)
+export const Note = hugeIcon('Note', Note01Icon)
+export const AtSign = hugeIcon('AtSign', AtIcon)
 export const Folder2 = hugeIcon('Folder2', Folder02Icon)
 export const QrCode = hugeIcon('QrCode', QrCodeIcon)

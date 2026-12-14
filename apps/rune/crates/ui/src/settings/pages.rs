@@ -1,14 +1,12 @@
 //! The Settings pages in rail order: `pages/app-preferences/categories.tsx` and
-//! `pages/project-settings/categories.tsx`. A page this client does not draw yet names the unit
-//! that ports it; `pages_tests.rs` checks every id of both files is listed here.
+//! `pages/project-settings/categories.tsx`. This client draws every page; `pages_tests.rs` checks
+//! every id of both files is listed here.
 
 /// Who draws a page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Owner {
     /// This client draws it.
     Here,
-    /// A later unit of the Troupe on Rune plan ports it; the page shows a placeholder.
-    Later(&'static str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,7 +42,7 @@ const fn page(
 /// The web client's About description: it updates with its server.
 pub const WEB_ABOUT: &str = "This Troupe server, logs for bug reports, and a full reset.";
 
-pub const APP_PAGES: [Page; 12] = [
+pub const APP_PAGES: [Page; 15] = [
     page(
         "preferences",
         "Preferences",
@@ -115,7 +113,7 @@ pub const APP_PAGES: [Page; 12] = [
         Some("Agents"),
         "Globe",
         "Which sites agents may browse without asking, and whether they keep logins between chats.",
-        Owner::Later("R11"),
+        Owner::Here,
     ),
     page(
         "comu",
@@ -123,7 +121,23 @@ pub const APP_PAGES: [Page; 12] = [
         Some("Agents"),
         "Monitor",
         "Which desktop apps agents may operate on this machine, virtual cursor settings, and OS permissions.",
-        Owner::Later("R11"),
+        Owner::Here,
+    ),
+    page(
+        "remote-access",
+        "Remote access",
+        Some("App"),
+        "Wifi",
+        "Open this computer from your phone or another computer, and choose what those devices can do.",
+        Owner::Here,
+    ),
+    page(
+        "troupe-mcp",
+        "Troupe MCP",
+        Some("App"),
+        "Plug",
+        "Let other AI apps, such as Claude Code, Cursor or ChatGPT, start and watch chats in Troupe. See which AI is connected and what it did.",
+        Owner::Here,
     ),
     page(
         "shortcuts",
@@ -133,6 +147,7 @@ pub const APP_PAGES: [Page; 12] = [
         "Select a shortcut, then press the new keys. Esc cancels.",
         Owner::Here,
     ),
+    page("experimental", "Experimental", Some("App"), "Zap", "Early clients and features to try on this device.", Owner::Here),
     page("about", "About", Some("App"), "Info", WEB_ABOUT, Owner::Here),
 ];
 
@@ -175,7 +190,7 @@ pub const PROJECT_PAGES: [Page; 7] = [
         Some("Agents"),
         "KeyRound",
         "Choose the account that this project's agent chats use.",
-        Owner::Later("R9c follow-up"),
+        Owner::Here,
     ),
     page(
         "browser",
@@ -183,7 +198,7 @@ pub const PROJECT_PAGES: [Page; 7] = [
         Some("Agents"),
         "Globe",
         "Which sites agents may browse in this project without asking.",
-        Owner::Later("R11"),
+        Owner::Here,
     ),
     page(
         "comu",
@@ -191,12 +206,13 @@ pub const PROJECT_PAGES: [Page; 7] = [
         Some("Agents"),
         "Monitor",
         "Which desktop apps agents may operate in this project without asking.",
-        Owner::Later("R11"),
+        Owner::Here,
     ),
 ];
 
 /// Old App Preferences ids still open the page that holds their settings (`APP_PAGE_ALIASES`).
-const ALIASES: [(&str, &str); 9] = [
+const ALIASES: [(&str, &str); 10] = [
+    ("troupe-connect", "remote-access"),
     ("interface", "preferences"),
     ("notifications", "preferences"),
     ("editor", "preferences"),

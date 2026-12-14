@@ -1,11 +1,11 @@
 /**
- * R11c Lane 7: open `apps/rune/fixtures/sample.figcraft` in `troupe-preview` (under a private
+ * R11c Lane 7: open `apps/rune/fixtures/sample.figcraft` in `troupe-rune` (under a private
  * Xvfb with lavapipe), run a real agent canvas edit through `troupe-server`'s injected MCP
  * server (`create_node` + `save_file`), and verify the new node is in both the rendered frame
  * and the saved `.figcraft` archive on disk.
  *
  *   bun tools/parity/lanes/canvas-desktop.ts --port 8198 --root /tmp/rune-r11c/desktop \
- *     --server-bin <troupe-server> --bin <troupe-preview> [--out <r11-canvas.png>]
+ *     --server-bin <troupe-server> --bin <troupe-rune> [--out <r11-canvas.png>]
  */
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
@@ -66,11 +66,11 @@ copyFileSync(FIXTURE, docPath)
 let ok = true
 try {
   await prepareDevice(world, DEVICE)
-  const previewBin = (values.bin as string | undefined) ?? runeBinary('troupe')
-  const previewData = path.join(root, 'preview-data')
-  mkdirSync(previewData, { recursive: true })
+  const runeBin = (values.bin as string | undefined) ?? runeBinary('troupe')
+  const runeData = path.join(root, 'rune-data')
+  mkdirSync(runeData, { recursive: true })
   const session = await openRuneDesktop({
-    bin: previewBin,
+    bin: runeBin,
     stateDir: path.join(root, 'app'),
     ready: 'What should we do in alpha?',
     env: {
@@ -78,7 +78,7 @@ try {
       TROUPE_SERVER_TOKEN: TOKEN,
       TROUPE_DEVICE_ID: DEVICE,
       TROUPE_ROUTE: '',
-      TROUPE_PREVIEW_DATA_DIR: previewData
+      TROUPE_RUNE_DATA_DIR: runeData
     }
   })
   const { socket } = session

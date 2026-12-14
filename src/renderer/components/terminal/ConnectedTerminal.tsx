@@ -981,7 +981,10 @@ function ConnectedTerminalComponent({
     cleanupExitListenerRef.current = terminalApi.onExit(
       (id: string, exitCode: number, signal?: number) => {
         if (id === ptyIdRef.current) {
-          if (targetId) sessionStore.processExited(targetId)
+          if (targetId) {
+            sessionStore.processExited(targetId)
+            useTerminalStore.getState().setTerminalHealthStatus(targetId, 'disconnected')
+          }
           if (onExitRef.current) onExitRef.current(exitCode, signal)
         }
       }
@@ -1991,7 +1994,7 @@ function ConnectedTerminalComponent({
                       className="w-full sm:w-auto"
                       onClick={(e) => {
                         e.stopPropagation()
-                        if (targetId) restartTerminal(targetId)
+                        void respawnAfterSessionLoss()
                       }}
                     >
                       <RefreshCcw /> Reconnect Session
@@ -2143,7 +2146,7 @@ function ConnectedTerminalComponent({
           }}
           className="cursor-pointer text-primary focus:text-primary"
         >
-          <RefreshCcw size={14} className="mr-2" /> Restart Terminal
+          <RefreshCcw size={14} /> Restart Terminal
         </ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>

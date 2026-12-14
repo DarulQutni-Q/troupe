@@ -83,6 +83,8 @@ vi.mock(`${renderer}/lib/acp-history-persistence`, async (importOriginal) => {
       return answer(sessionPayloads.get(id) ?? null)
     },
     loadSessionPayloadTail: async () => null,
+    // The harness has no older-page reply. A null page keeps the full read.
+    loadSessionPayloadBefore: async () => null,
     // The host re-read is the model's `reloadSessionPayload` effect; it
     // answers `context.hostPayloads`.
     reloadSessionPayloadFromHost: (id: string) => {
@@ -194,6 +196,11 @@ vi.mock(`${renderer}/lib/browser-policy-api`, async (importOriginal) => ({
   requestBrowserPolicyResync: () => emit({ kind: 'requestBrowserPolicyResync' }),
   publishBrowserPolicyChange: (payload: unknown) =>
     emit({ kind: 'publishBrowserPolicyChange', payload })
+}))
+vi.mock(`${renderer}/lib/comu-policy-api`, async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  requestComuPolicyResync: () => emit({ kind: 'requestComuPolicyResync' }),
+  publishComuPolicyChange: (payload: unknown) => emit({ kind: 'publishComuPolicyChange', payload })
 }))
 vi.mock(`${renderer}/lib/automation-api`, async (importOriginal) => ({
   ...(await importOriginal<object>()),

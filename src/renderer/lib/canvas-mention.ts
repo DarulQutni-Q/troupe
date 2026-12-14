@@ -17,6 +17,7 @@ import {
   canvasEnvelope,
   canvasLabelText,
   canvasRefKey,
+  isCanvasId,
   normalizeCanvasIds
 } from '@/lib/composer/canvas-tokens'
 import { logFrontendError } from '@/lib/log-api'
@@ -71,11 +72,16 @@ const SUMMARY_FIELDS = [
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 type JsonObject = { [key: string]: Json }
 
-const LONG_INT_RE = /"(?:[^"\\]|\\.)*"|-?\d{16,}(?![\d.eE])/g
+// Every string, and every complete number (sign, fraction and exponent
+// included), so a long digit run inside a fraction is never taken for an id.
+const JSON_TOKEN_RE = /"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g
+const LONG_INT_RE = /^-?\d{16,}$/
 
 /** `JSON.parse` that keeps integers of 16+ digits (u64 node ids) as strings. */
 export function parseCanvasJson(text: string): Json {
-  return JSON.parse(text.replace(LONG_INT_RE, (m) => (m.startsWith('"') ? m : `"${m}"`))) as Json
+  return JSON.parse(
+    text.replace(JSON_TOKEN_RE, (m) => (LONG_INT_RE.test(m) ? `"${m}"` : m))
+  ) as Json
 }
 
 function isObject(value: Json | undefined): value is JsonObject {
@@ -83,7 +89,7 @@ function isObject(value: Json | undefined): value is JsonObject {
 }
 
 function idOf(value: Json | undefined): string | null {
-  if (typeof value === 'string' && /^\d{1,20}$/.test(value)) return value
+  if (typeof value === 'string' && isCanvasId(value)) return value
   if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return String(value)
   return null
 }

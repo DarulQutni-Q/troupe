@@ -39,14 +39,20 @@ pub(crate) fn now_ms() -> f64 {
     crate::editor_host::epoch_ms()
 }
 
-pub fn tab_body(s: &State, t: &'static Tokens, tab: &Tab, phone: bool) -> Option<El> {
+pub fn tab_body(
+    s: &State,
+    t: &'static Tokens,
+    tab: &Tab,
+    phone: bool,
+    layer: &mut Vec<El>,
+) -> Option<El> {
     let Tab::Automations { project_id, .. } = tab else {
         return None;
     };
-    if s.automations.project.as_deref() != Some(project_id) {
+    if s.session.automations.project.as_deref() != Some(project_id) {
         return Some(message(t, "Loading…"));
     }
-    Some(panel(s, t, phone))
+    Some(panel(s, t, phone, layer))
 }
 
 fn message(t: &Tokens, words: &str) -> El {
@@ -56,20 +62,24 @@ fn message(t: &Tokens, words: &str) -> El {
         .child(text(words).font(TEXT_SM).color(t.colors.muted_foreground))
 }
 
-fn panel(s: &State, t: &'static Tokens, phone: bool) -> El {
-    let ui = &s.automations;
+fn panel(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) -> El {
+    let ui = &s.session.automations;
     let c = &t.colors;
     if let Some(editor) = ui
         .editor
         .as_ref()
         .filter(|e| ui.selected() == Some(e.draft.base.id.as_str()))
     {
-        return crate::automation_editor_view::editor(s, t, editor, phone);
+        return crate::automation_editor_view::editor(s, t, editor, phone, layer);
     }
     if let Some(run) = ui.open_run() {
         return crate::automation_run_view::run_view(s, t, run, phone);
     }
-    let list = list_view(s, t, phone);
+    // `listView`: the Suggested section above the list or its loading and error words.
+    let list = col()
+        .w_full()
+        .children(crate::automation_suggestions::section(s, t, phone))
+        .child(list_view(s, t, phone));
     let detail = detail_view(s, t, phone);
     if phone {
         let mut page = col()
@@ -111,6 +121,11 @@ fn panel(s: &State, t: &'static Tokens, phone: bool) -> El {
             .fill(c.background)
             .items_center()
             .justify_center()
+            // `max-w-md`: the Suggested section above the empty state.
+            .children(
+                crate::automation_suggestions::section(s, t, phone)
+                    .map(|section| col().w_full().max_w(448.0).child(section)),
+            )
             .child(empty(t));
     }
     let aside = col()
@@ -189,7 +204,7 @@ fn empty(t: &Tokens) -> El {
 }
 
 fn list_view(s: &State, t: &'static Tokens, phone: bool) -> El {
-    let ui = &s.automations;
+    let ui = &s.session.automations;
     let Some(list) = ui.list.data.as_ref() else {
         let words = ui.list.error.as_ref().map_or_else(
             || "Loading…".to_owned(),
@@ -226,7 +241,7 @@ fn list_row(t: &Tokens, a: &Automation, selected: bool) -> El {
     let mut meta = row()
         .w_full()
         .gap(12.0)
-        .wrap()
+        .flex_wrap()
         .child(text(next).font(TEXT_XS).color(c.muted_foreground));
     meta = meta.child(match &a.last_run {
         Some(last) => {
@@ -260,7 +275,8 @@ fn list_row(t: &Tokens, a: &Automation, selected: bool) -> El {
     col()
         .key(format!("automation-row-{}", a.id))
         .role("button")
-        .label(a.name.clone())
+        // The name and the pill's state, as React's row button reads its text: "Nightly digest, Needs approval".
+        .label(format!("{}, {}", a.name, format::state(a).label()))
         .w_full()
         .min_h(44.0)
         .px(12.0)
@@ -299,7 +315,7 @@ fn list_row(t: &Tokens, a: &Automation, selected: bool) -> El {
 }
 
 fn detail_view(s: &State, t: &'static Tokens, phone: bool) -> Option<El> {
-    let ui = &s.automations;
+    let ui = &s.session.automations;
     let id = ui.selected()?;
     let Some(detail) = ui.detail.of(id) else {
         let words = ui.detail.error.as_ref().map_or_else(
@@ -313,7 +329,7 @@ fn detail_view(s: &State, t: &'static Tokens, phone: bool) -> Option<El> {
 
 fn detail_body(s: &State, t: &'static Tokens, detail: &Detail, phone: bool) -> El {
     let c = &t.colors;
-    let ui = &s.automations;
+    let ui = &s.session.automations;
     let a = &detail.automation;
     let busy = ui.busy.as_ref();
     let header = col()
@@ -349,7 +365,7 @@ fn detail_body(s: &State, t: &'static Tokens, detail: &Detail, phone: bool) -> E
             row()
                 .w_full()
                 .gap(8.0)
-                .wrap()
+                .flex_wrap()
                 .items_center()
                 .child(
                     row()
@@ -387,7 +403,7 @@ fn detail_body(s: &State, t: &'static Tokens, detail: &Detail, phone: bool) -> E
                         .icon(glyph("KeyRound"))
                         .build(t)
                         .key("automation-secrets")
-                        .on_press(|s: &mut State| s.toast_later("Automation secrets")),
+                        .on_press(|s: &mut State| s.automation_open_secrets()),
                 ),
         );
     let runs = ui.runs.of(&a.id);
@@ -497,7 +513,7 @@ fn issues(t: &Tokens, detail: &Detail) -> El {
                 .color(c.destructive),
         )
         .children(detail.issues.iter().map(|issue| {
-            let mut line = row().grow(1.0).min_w(0.0).wrap();
+            let mut line = row().grow(1.0).min_w(0.0).flex_wrap();
             if let Some(node) = &issue.node_id {
                 line = line.child(
                     text(format!("{}: ", label(node)))
@@ -517,14 +533,16 @@ fn issues(t: &Tokens, detail: &Detail) -> El {
                     line.child(
                         text(issue.message.clone())
                             .font(TEXT_XS)
-                            .color(c.destructive),
+                            .color(c.destructive)
+                            .wrap()
+                            .shrink(),
                     ),
                 )
         }))
 }
 
 fn diagram_lens(s: &mut State) -> &mut FlowState {
-    &mut s.automations.diagram
+    &mut s.session.automations.diagram
 }
 
 fn ignore(_: &mut State, _: FlowEvent, _: &mut Tx) {}
@@ -534,23 +552,31 @@ fn diagram(s: &State, t: &'static Tokens, detail: &Detail, phone: bool) -> El {
     let marks = Marks {
         issues: &detail.issues,
         run: None,
-        selection: s.automations.diagram.selection.as_ref(),
+        selection: s.session.automations.diagram.selection.as_ref(),
         dimmed: &|_| false,
         now_ms: now_ms(),
         offset_min: offset_min(),
+        editing: false,
+        phone,
     };
     let (cards, wires) = cards_and_wires(s, t, &a.graph, &a.trigger, &a.layout, &marks);
     let canvas = Canvas::new("automation-diagram", diagram_lens, ignore, look(t))
         .readable(if phone { 0.85 } else { 0.75 })
         .cards(cards)
         .wires(wires)
-        .build(&s.automations.diagram);
+        .build(&s.session.automations.diagram);
     el().w_full()
         .h(DIAGRAM_H[usize::from(phone)])
         .radius(12.0)
         .border(1.0, t.colors.border)
         .clip_rounded(12.0)
         .child(canvas)
+        .child(crate::automation_editor::toolbar::diagram_toolbar(
+            t,
+            "automation-diagram",
+            diagram_lens,
+            phone,
+        ))
 }
 
 fn run_list(t: &Tokens, runs: Option<&Vec<Run>>) -> El {
@@ -612,13 +638,14 @@ fn run_list(t: &Tokens, runs: Option<&Vec<Run>>) -> El {
         }))
 }
 
-/// The delete confirm (`AutomationDetail`'s `ConfirmDialog`).
+/// The delete confirm (`AutomationDetail`'s `ConfirmDialog`) and the Secrets dialog.
 pub fn dialogs(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
+    crate::automation_secrets::dialog(s, t, layer);
     if !s.overlays.is_open(DELETE_CONFIRM) {
         return;
     }
     let name = s
-        .automations
+        .session.automations
         .deleting
         .as_ref()
         .map_or("", |(_, name)| name.as_str());

@@ -52,12 +52,16 @@ pub struct ModeView {
 }
 
 /// The context window the agent reports (`SessionUsage`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct UsageView {
     pub used: f64,
     pub size: f64,
     pub baseline: f64,
     pub open: bool,
+    /// The card's Compact button, when the agent lists `/compact`.
+    pub compact: Option<super::selector::sheet::CompactView>,
+    /// The agent's reported cost, formatted, when it is meaningful (`isMeaningfulReportedCost`).
+    pub cost: Option<String>,
 }
 
 /// A press on a control: open or close a surface, or pick a mode.
@@ -66,6 +70,8 @@ pub enum ControlAct {
     ModeMenu(bool),
     Mode(String),
     Usage(bool),
+    /// The context card's Compact (`onCompact`).
+    Compact,
 }
 
 pub type OnControl<S> = Rc<dyn Fn(&mut S, ControlAct)>;
@@ -85,8 +91,9 @@ fn group_label(risk: Risk, agent: Option<&str>) -> String {
 }
 
 /// `ModeChip` with `ModeMenuList`: the current mode's glyph and label; the menu groups the
-/// modes by risk, each with its glyph, name and description, the picked one tinted.
-pub fn mode_chip<S: 'static>(t: &'static Tokens, key: &str, view: &ModeView, on: &OnControl<S>, layer: &mut Vec<El>) -> El {
+/// modes by risk, each with its glyph, name and description, the picked one tinted. `compact`
+/// (the composer at rest) draws a square with the glyph only; the name stays its label and help.
+pub fn mode_chip<S: 'static>(t: &'static Tokens, key: &str, view: &ModeView, compact: bool, on: &OnControl<S>, layer: &mut Vec<El>) -> El {
     let c = &t.colors;
     let current = view.modes.iter().find(|m| m.id == view.current);
     let (risk, glyph) = mode_kind(&view.current);
@@ -94,19 +101,25 @@ pub fn mode_chip<S: 'static>(t: &'static Tokens, key: &str, view: &ModeView, on:
     let danger = risk == Risk::Danger;
     let toggle = on.clone();
     let open = view.open;
+    let ink = if danger { c.warning } else { c.muted_foreground };
+    // `ComposerPill`: 32 points tall; the warning pill 28.
+    let side = if danger { 28.0 } else { 32.0 };
     let mut chip = row()
         .key(format!("{key}-mode"))
         .role("button")
         .label(label.clone())
-        .h(28.0)
-        .px(if danger { 10.0 } else { 6.0 })
+        .h(side)
         .gap(6.0)
         .items_center()
         .radius(8.0)
         .hover(c.foreground.alpha(0.06))
-        .child(icon(glyph, 14.0).color(if danger { c.warning } else { c.muted_foreground }))
-        .child(text(label).font(sans(12.0, 400.0, 16.0)).color(if danger { c.warning } else { c.muted_foreground }))
+        .child(icon(glyph, 14.0).color(ink))
         .on_press(move |s: &mut S| toggle(s, ControlAct::ModeMenu(!open)));
+    chip = if compact {
+        chip.w(side).justify_center().help(label)
+    } else {
+        chip.px(if danger { 10.0 } else { 6.0 }).child(text(label).font(sans(12.0, 400.0, 16.0)).color(ink))
+    };
     if danger {
         chip = chip.fill(c.warning.alpha(0.12));
     }
@@ -198,6 +211,16 @@ impl UsageView {
 
     /// `shouldShowSessionUsage` past the user-message check: a real report whose
     /// conversation part rounds to one percent or more.
+    /// `conversationUsageMetrics`: the conversation's share of the window past the first
+    /// (setup) snapshot, as `ContextSummary` shows it.
+    pub fn summary(&self) -> super::selector::ContextSummaryView {
+        let baseline = self.baseline.min(self.used).min(self.size);
+        let conversation_used = (self.used - baseline).max(0.0);
+        let conversation_size = (self.size - baseline).max(0.0);
+        let percent = if conversation_size > 0.0 { (conversation_used / conversation_size * 100.0).clamp(0.0, 100.0) } else { 0.0 };
+        super::selector::ContextSummaryView { conversation_used, conversation_size, percent, total_size: self.size, cost: self.cost.clone() }
+    }
+
     pub fn shown(&self) -> bool {
         if !(self.used.is_finite() && self.size.is_finite() && self.baseline.is_finite()) || self.size <= 0.0 || self.used <= 0.0 {
             return false;
@@ -261,6 +284,12 @@ pub fn context_ring<S: 'static>(t: &'static Tokens, key: &str, usage: &UsageView
             .child(text(name.to_owned()).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).grow(1.0))
             .child(text(token_count(n)).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground))
     };
+    // `RollingText`: the digits roll to their new value on the 400 ms curve of the ring and bar;
+    // reduced motion lands the value at once (`motion-reduce:transition-none`).
+    let kit = theme::kit(&t.family, t.dark);
+    let rolling = |name: String, label: String, ink: rune::Color| {
+        rune_kit::RollingText::new(name, label).font(sans(12.0, 400.0, 16.0)).color(ink).duration(0.4).reduced_motion(crate::base::shimmer_text::reduced_motion()).build(kit)
+    };
     let card = col()
         .key(format!("{key}-context-card"))
         .w_full()
@@ -270,7 +299,7 @@ pub fn context_ring<S: 'static>(t: &'static Tokens, key: &str, usage: &UsageView
                 .w_full()
                 .items_center()
                 .child(text("Context window").font(sans(12.0, 500.0, 16.0)).color(c.foreground).grow(1.0))
-                .child(text(format!("{}% used", percent.round())).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground)),
+                .child(rolling(format!("{key}-context-percent"), format!("{}% used", percent.round()), c.muted_foreground)),
         )
         .child(bar)
         .child(
@@ -280,11 +309,67 @@ pub fn context_ring<S: 'static>(t: &'static Tokens, key: &str, usage: &UsageView
                 .child(line(c.foreground.alpha(0.35), "Setup", setup))
                 .child(line(if warning { c.warning } else { c.foreground }, "Conversation", conversation)),
         )
-        .child(
-            text(format!("{} left", token_count(size - used)))
+        ;
+    let card = match usage.compact {
+        Some(compact) => {
+            let pending = compact.phase == model::compact::CompactPhase::Pending;
+            let off = pending || compact.blocked;
+            let label = if pending { "Compacting…" } else { "Compact" };
+            let mut b = row()
+                .key(format!("{key}-compact"))
+                .role("button")
+                .label(label)
+                .disabled(off)
+                .w_full()
+                .h(28.0)
+                .center()
+                .radius(6.0)
+                .border(1.0, c.border.alpha(0.6))
+                .focusable(!off)
+                .child(text(label).font(sans(12.0, 500.0, 16.0)).color(if off { c.disabled_foreground } else { c.foreground }));
+            if !off {
+                let press = on.clone();
+                b = b.hover(c.muted).on_press(move |s: &mut S| press(s, ControlAct::Compact));
+            }
+            card.child(b)
+        }
+        None => card,
+    };
+    // "Reported cost", under the Compact button and above the foot.
+    let card = match &usage.cost {
+        Some(cost) => card.child(
+            col()
+                .key(format!("{key}-context-cost"))
+                .w_full()
+                .gap(2.0)
+                .pt(8.0)
+                .border_sides([0.5, 0.0, 0.0, 0.0], c.border.alpha(0.6))
+                .child(text("Reported cost").font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground))
+                .child(text(cost.clone()).font(sans(12.0, 500.0, 16.0)).color(c.foreground)),
+        ),
+        None => card,
+    };
+    let left = token_count(size - used);
+    let mut foot = col()
+        .w_full()
+        .pt(8.0)
+        .border_sides([0.5, 0.0, 0.0, 0.0], c.border.alpha(0.6))
+        .child(rolling(
+            format!("{key}-context-left"),
+            if warning { format!("Nearing the limit · {left} left") } else { format!("{left} left") },
+            if warning { c.warning } else { c.muted_foreground },
+        ));
+    if usage.compact.is_some_and(|k| k.phase == model::compact::CompactPhase::Failed) {
+        foot = foot.child(
+            text("Compact didn't finish")
+                .key(format!("{key}-compact-failed"))
+                .role("status")
                 .font(sans(12.0, 400.0, 16.0))
-                .color(c.muted_foreground),
+                .color(c.destructive)
+                .mt(2.0),
         );
+    }
+    let card = card.child(foot);
     let close = on.clone();
     Popover::new(format!("{key}-context-popover"), button)
         .label("Context window")

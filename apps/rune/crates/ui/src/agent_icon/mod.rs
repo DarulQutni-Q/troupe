@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use rune::{Color, El, ImageCache, SurfaceFit, el, row, text};
+use rune::{Color, El, Image, ImageCache, SurfaceFit, el, row, text};
 use serde_json::Value;
 use theme::Tokens;
 
@@ -516,7 +516,18 @@ pub struct AgentIcons {
     catalog: AgentIconCatalog,
     valid: RefCell<HashMap<Box<str>, bool>>,
     prepared: RefCell<HashMap<Box<str>, Vec<PreparedEntry>>>,
+    /// Glyphs drawn before their decode finished: a view that keeps its drawn glyphs builds
+    /// again once [`AgentIcons::revision`] moves.
+    pending: RefCell<Vec<Image>>,
+    /// Moves when the overlay changes or a pending glyph finishes decoding.
+    revision: std::cell::Cell<u64>,
+    /// Glyphs drawn now are followed ([`AgentIcons::following`]): only the view that keeps
+    /// its glyphs asks, so another view's decodes never move the revision.
+    following: std::cell::Cell<bool>,
 }
+
+/// How many undecoded glyphs [`AgentIcons::revision`] follows before it moves on its own.
+const PENDING_CAP: usize = 64;
 
 impl Default for AgentIcons {
     fn default() -> Self {
@@ -527,6 +538,9 @@ impl Default for AgentIcons {
             overrides,
             valid: RefCell::new(HashMap::new()),
             prepared: RefCell::new(HashMap::new()),
+            pending: RefCell::new(Vec::new()),
+            revision: std::cell::Cell::new(0),
+            following: std::cell::Cell::new(false),
         }
     }
 }
@@ -541,6 +555,41 @@ impl AgentIcons {
     pub fn apply_overlay(&mut self, reply: &Value) {
         self.overrides = overlay_overrides(reply);
         self.catalog = AgentIconCatalog::new(&self.overrides);
+        self.revision.set(self.revision.get() + 1);
+    }
+
+    /// What the glyphs [`AgentIcons::view`] draws depend on beyond its arguments: moves when
+    /// the overlay changes or a glyph drawn before its decode finished has decoded since.
+    pub fn revision(&self) -> u64 {
+        let mut pending = self.pending.borrow_mut();
+        let before = pending.len();
+        pending.retain(|image| !image.is_ready());
+        if pending.len() != before {
+            self.revision.set(self.revision.get() + 1);
+        }
+        self.revision.get()
+    }
+
+    /// Runs `build` following the undecoded glyphs it draws, for a view that keeps them
+    /// across commits and builds again when [`AgentIcons::revision`] moves.
+    pub fn following<R>(&self, build: impl FnOnce() -> R) -> R {
+        let outer = self.following.replace(true);
+        let out = build();
+        self.following.set(outer);
+        out
+    }
+
+    fn track_pending(&self, image: &Image) {
+        let mut pending = self.pending.borrow_mut();
+        if pending.iter().any(|seen| seen.id() == image.id()) {
+            return;
+        }
+        if pending.len() >= PENDING_CAP {
+            // Past the cap nothing is followed: move now so no kept glyph outlives its decode.
+            pending.clear();
+            self.revision.set(self.revision.get() + 1);
+        }
+        pending.push(image.clone());
     }
 
     pub fn catalog(&self) -> &AgentIconCatalog {
@@ -601,26 +650,45 @@ impl AgentIcons {
     /// fallback an invalid or absent SVG does; a successful decode replaces it.
     pub fn view(&self, t: &Tokens, input: AgentIconInput<'_>, size: f32, scale: f32, fallback_colour: Color, dark: bool) -> El {
         let resolved = self.resolve_memoized(input);
+        self.view_with(&resolved, size, scale, fallback_colour, dark, || initial(t, resolved.display_name.as_str(), size))
+    }
+
+    /// `AgentGlyph`: the agent's icon, else lucide `Bot` where `view` draws the letter tile.
+    pub fn view_or_bot(&self, t: &Tokens, input: AgentIconInput<'_>, size: f32, scale: f32, fallback_colour: Color, dark: bool) -> El {
+        self.view_with(&self.resolve_memoized(input), size, scale, fallback_colour, dark, || bot(t, size))
+    }
+
+    fn view_with(&self, resolved: &ResolvedAgentIcon, size: f32, scale: f32, fallback_colour: Color, dark: bool, fallback: impl FnOnce() -> El) -> El {
         if let Some((raw, cache)) = resolved.svg.as_ref().zip(self.cache.as_ref()) {
             if let Some(prepared) = self.prepared_bytes(raw, resolved.brand_color.as_ref(), fallback_colour, dark, scale) {
                 let image = cache.svg(prepared, size, scale);
-                if image.is_ready() && image.error().is_none() {
+                // One read: a decode finishing between two would leave a fallback nobody follows.
+                let ready = image.is_ready();
+                if ready && image.error().is_none() {
                     return el()
                         .size(size, size)
                         .shrink()
                         .a11y_hidden()
                         .pixels_fit(image.pixels(), SurfaceFit::Fit);
                 }
+                if !ready && self.following.get() {
+                    self.track_pending(&image);
+                }
                 return el()
                     .size(size, size)
                     .shrink()
                     .a11y_hidden()
-                    .child(initial(t, resolved.display_name.as_str(), size))
+                    .child(fallback())
                     .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).pixels_fit(image.pixels(), SurfaceFit::Fit));
             }
         }
-        initial(t, resolved.display_name.as_str(), size)
+        fallback()
     }
+}
+
+/// The generic agent glyph (`Bot`, `text-foreground/80`).
+pub fn bot(t: &Tokens, size: f32) -> El {
+    rune::icon(&theme::icons::BOT, size).color(t.colors.foreground.alpha(0.8)).a11y_hidden()
 }
 
 /// The letter-initial fallback (`bg-foreground/10`, uppercase).
@@ -648,4 +716,9 @@ pub fn initial(t: &Tokens, name: &str, size: f32) -> El {
 /// pure model callers use it; production passes `State::agent_icons`.
 pub fn fallback_view(t: &Tokens, input: AgentIconInput<'_>, size: f32) -> El {
     AgentIcons::default().view(t, input, size, 1.0, t.colors.foreground, true)
+}
+
+/// `fallback_view` that ends at `Bot` instead of the letter tile (`AgentGlyph`).
+pub fn fallback_view_or_bot(t: &Tokens, input: AgentIconInput<'_>, size: f32) -> El {
+    AgentIcons::default().view_or_bot(t, input, size, 1.0, t.colors.foreground, true)
 }

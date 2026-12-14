@@ -16,12 +16,14 @@ use troupe_protocol::terminal::{
     TerminalAttachResult, TerminalStateSnapshot, WebTerminalErrorCode, WebTerminalEventPayload,
     WebTerminalFrame, WebTerminalReply, WebTerminalRequest, WebTerminalRequestType,
 };
-use troupe_protocol::version::WS_PROTOCOL_VERSION;
-use troupe_protocol::ws::AcpAuthenticatePayload;
 
 use crate::ledger::{Carrier, Ledger, is_in_progress_receipt};
 use crate::link::{LinkEffect, LinkEvent, LinkMachine, Liveness, Status};
 use crate::machine::{CallId, Config, Effect, Event, Machine, SocketEvent};
+use crate::ws::DEVICE_CHALLENGE_WAIT_S;
+
+#[path = "terminal_auth.rs"]
+mod auth;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
@@ -44,6 +46,8 @@ pub enum Command {
         payload: Value,
         ledgered: bool,
     },
+    /// Ask again after the host stopped (`Close` 1001). No-op in any other state.
+    RetryHost,
 }
 
 /// A failed `/terminal/ws` request.
@@ -117,6 +121,33 @@ pub struct TerminalClient {
     inflight: BTreeMap<String, Purpose>,
     terminals: BTreeMap<String, Terminal>,
     ledger: Ledger<WebTerminalRequestType>,
+    /// Host id of a Troupe Connect relay endpoint (`…/v1/relay/{hostId}`):
+    /// the socket then runs the E2EE handshake and signed device auth.
+    relay_host: Option<String>,
+    relay: Option<RelayChannel>,
+    /// The socket whose `authenticate` waits for the host's challenge: every relay socket,
+    /// and a direct socket of a config with device auth.
+    awaiting_challenge: Option<Attempt>,
+    /// When a direct socket stops waiting for the challenge and sends the token instead.
+    challenge_deadline: f64,
+    /// A relay authenticate payload waiting for its WebCrypto signature.
+    signing: Option<(Attempt, Value)>,
+}
+
+/// E2EE state of the relay socket (#2844 review): the host refuses plaintext
+/// on a relay channel, so `/terminal/ws` over the relay is sealed exactly like
+/// the `/ws` relay route (`route_probe`).
+enum RelayChannel {
+    AwaitHello(Attempt),
+    Open(Attempt, crate::e2ee::E2eeSessionHandle),
+}
+
+impl RelayChannel {
+    fn socket(&self) -> Attempt {
+        match self {
+            Self::AwaitHello(socket) | Self::Open(socket, _) => *socket,
+        }
+    }
 }
 
 impl Machine for TerminalClient {
@@ -125,19 +156,37 @@ impl Machine for TerminalClient {
     const PATH: &'static str = "/terminal/ws";
 
     fn step(&mut self, event: Event<Command>, now: f64) -> Fx {
+        if self.relay_host.is_some() {
+            return self.relay_step(event, now);
+        }
+        self.step_plain(event, now)
+    }
+}
+
+impl TerminalClient {
+    fn step_plain(&mut self, event: Event<Command>, now: f64) -> Fx {
         let mut fx = Effects::none();
         match event {
             Event::Start => self.link_step(LinkEvent::Start, now, &mut fx),
             Event::Stop => self.link_step(LinkEvent::Stop, now, &mut fx),
             Event::Tick => {
+                self.challenge_wait_lapsed(now, &mut fx);
                 self.link_step(LinkEvent::Tick, now, &mut fx);
                 self.flush_calls(now, &mut fx);
             }
             Event::Socket(SocketEvent::Opened(s)) => {
                 self.link_step(LinkEvent::Opened(s), now, &mut fx)
             }
-            Event::Socket(SocketEvent::Closed { socket, .. }) => {
-                self.link_step(LinkEvent::Closed(socket), now, &mut fx)
+            Event::Socket(SocketEvent::Closed { socket, code }) => {
+                if self.awaiting_challenge == Some(socket) {
+                    self.awaiting_challenge = None;
+                }
+                if code == Some(crate::link::HOST_GOING_AWAY) {
+                    log::info!("[client] /terminal/ws closed because the host is going away");
+                    self.link_step(LinkEvent::HostGone(socket), now, &mut fx);
+                } else {
+                    self.link_step(LinkEvent::Closed(socket), now, &mut fx);
+                }
             }
             Event::Socket(SocketEvent::Text(s, text)) => {
                 if self.link.socket() == Some(s) {
@@ -145,22 +194,112 @@ impl Machine for TerminalClient {
                     self.frame(&text, now, &mut fx);
                 }
             }
+            Event::Socket(SocketEvent::Signed { socket, signature }) => {
+                self.relay_signed(socket, signature, now, &mut fx);
+            }
             Event::Command(command) => self.command(command, now, &mut fx),
         }
         fx
+    }
+
+    /// [`Machine::step`] for a relay endpoint: run the E2EE handshake before the
+    /// link sees the socket open, open every inbound frame and seal every
+    /// outbound one. Nothing leaves a relay socket in plaintext but the
+    /// handshake reply.
+    fn relay_step(&mut self, event: Event<Command>, now: f64) -> Fx {
+        let mut out = Effects::none();
+        let event = match event {
+            Event::Socket(SocketEvent::Opened(socket)) => {
+                self.relay = Some(RelayChannel::AwaitHello(socket));
+                self.awaiting_challenge = None;
+                self.signing = None;
+                return out;
+            }
+            Event::Socket(SocketEvent::Text(socket, text)) => {
+                let (handshake, opened) = match &self.relay {
+                    Some(RelayChannel::AwaitHello(current)) if *current == socket => (true, None),
+                    Some(RelayChannel::Open(current, session)) if *current == socket => {
+                        (false, Some(session.open_text(&text)))
+                    }
+                    _ => return out,
+                };
+                if handshake {
+                    match self.accept_relay_hello(&text) {
+                        Ok((session, reply)) => {
+                            out.push(Effect::Send { socket, text: reply });
+                            self.relay = Some(RelayChannel::Open(socket, session));
+                            Event::Socket(SocketEvent::Opened(socket))
+                        }
+                        Err(message) => {
+                            log::warn!("[client] /terminal/ws relay handshake refused: {message}");
+                            return self.relay_fail(socket, now);
+                        }
+                    }
+                } else {
+                    match opened.unwrap_or_else(|| Err("no relay session".to_owned())) {
+                        Ok(plain) => Event::Socket(SocketEvent::Text(socket, plain)),
+                        Err(e) => {
+                            log::warn!("[client] /terminal/ws relay frame could not be opened: {e}");
+                            return self.relay_fail(socket, now);
+                        }
+                    }
+                }
+            }
+            Event::Socket(SocketEvent::Closed { socket, code }) => {
+                if self.relay.as_ref().is_some_and(|r| r.socket() == socket) {
+                    self.relay = None;
+                }
+                if self.awaiting_challenge == Some(socket) {
+                    self.awaiting_challenge = None;
+                }
+                Event::Socket(SocketEvent::Closed { socket, code })
+            }
+            other => other,
+        };
+        let fx = self.step_plain(event, now);
+        self.seal_into(fx, &mut out);
+        out
+    }
+
+    fn seal_into(&self, fx: Fx, out: &mut Fx) {
+        for effect in fx {
+            match effect {
+                Effect::Send { socket, text } => match &self.relay {
+                    Some(RelayChannel::Open(current, session)) if *current == socket => {
+                        match session.seal_text(&text) {
+                            Ok(sealed) => out.push(Effect::Send { socket, text: sealed }),
+                            Err(e) => {
+                                log::warn!("[client] /terminal/ws relay frame could not be sealed: {e}");
+                                out.push(Effect::Close { socket });
+                            }
+                        }
+                    }
+                    _ => log::warn!("[client] /terminal/ws relay frame dropped: the channel is not encrypted"),
+                },
+                other => out.push(other),
+            }
+        }
     }
 }
 
 impl TerminalClient {
     #[must_use]
     pub fn new(config: Config) -> Self {
+        // #2844 review: a relay endpoint needs E2EE and signed device auth; a
+        // direct endpoint keeps the plain token path, unchanged.
+        let relay_host = crate::host_pin::relay_host_id(&config.base_url).filter(|_| config.device.is_some());
         Self {
+            relay_host,
             link: LinkMachine::new(config.seed ^ 0x7465_726d, Liveness::CloseOnly),
             ledger: Ledger::new(&config, Carrier::Terminal),
             config,
             next_request: 0,
             inflight: BTreeMap::new(),
             terminals: BTreeMap::new(),
+            relay: None,
+            awaiting_challenge: None,
+            challenge_deadline: 0.0,
+            signing: None,
         }
     }
 
@@ -178,24 +317,20 @@ impl TerminalClient {
                     url: self.config.socket_url(Self::PATH),
                 }),
                 LinkEffect::Close(socket) => fx.push(Effect::Close { socket }),
-                LinkEffect::Authenticate(socket) => {
-                    let payload = AcpAuthenticatePayload {
-                        token: self.config.token.clone(),
-                        protocol_version: WS_PROTOCOL_VERSION,
-                        device_id: self.config.device_id.clone(),
-                        client_instance_id: self.config.client_instance_id.clone(),
-                        host_local_token: None,
-                    };
-                    let payload = serde_json::to_value(payload).unwrap_or(Value::Null);
-                    self.send(
-                        socket,
-                        Purpose::Authenticate,
-                        WebTerminalRequestType::Authenticate,
-                        payload,
-                        None,
-                        fx,
-                    );
+                LinkEffect::Authenticate(socket) if self.relay_host.is_some() => {
+                    // The host's challenge follows the handshake; it is answered
+                    // with this device's credential (`relay_authenticate`).
+                    self.awaiting_challenge = Some(socket);
                 }
+                LinkEffect::Authenticate(socket) if self.config.device.is_some() => {
+                    // As on `/ws`: a device-auth config answers the host's challenge
+                    // with its enrolled credential (`direct_authenticate`), and falls
+                    // back to the token when no challenge comes.
+                    self.awaiting_challenge = Some(socket);
+                    self.challenge_deadline = now + DEVICE_CHALLENGE_WAIT_S;
+                    fx.push(Effect::WakeAt(self.challenge_deadline));
+                }
+                LinkEffect::Authenticate(socket) => self.send_token_authenticate(socket, fx),
                 // `Liveness::CloseOnly` never probes: the protocol has no ping.
                 LinkEffect::Ping(_) => {}
                 LinkEffect::WakeAt(due) => fx.push(Effect::WakeAt(due)),
@@ -307,6 +442,11 @@ impl TerminalClient {
                 }
                 self.flush_calls(now, fx);
             }
+            Command::RetryHost => {
+                if matches!(self.link.state, crate::link::Link::HostOffline) {
+                    self.link_step(LinkEvent::Start, now, fx);
+                }
+            }
         }
     }
 
@@ -367,6 +507,13 @@ impl TerminalClient {
             }
         };
         match frame {
+            WebTerminalFrame::AuthChallenge(challenge) => {
+                if self.relay_host.is_some() {
+                    self.relay_authenticate(&challenge.payload, now, fx);
+                } else {
+                    self.direct_authenticate(&challenge.payload, now, fx);
+                }
+            }
             WebTerminalFrame::Reply(reply) => self.reply(reply, now, fx),
             WebTerminalFrame::Replay(replay) => {
                 let Some(t) = self.terminals.get_mut(&replay.terminal_id) else {

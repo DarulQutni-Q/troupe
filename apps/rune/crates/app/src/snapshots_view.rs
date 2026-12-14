@@ -3,6 +3,7 @@
 //! phone breakpoint it is the phone variant: a 48 px header, stacked cards with their actions
 //! always shown, and dialogs whose buttons stack full width with the confirm on top.
 
+use ui::overlay::FieldMenu as _;
 use model::snapshots::Snapshot;
 use rune::{El, Tx, col, icon, row, text, text_input};
 use theme::Tokens;
@@ -17,6 +18,9 @@ fn glyph(name: &str) -> &'static rune::Icon {
     theme::icons::named(name).unwrap_or(&theme::icons::X)
 }
 
+/// The phone card's inline rename field, as `WorkspaceSnapshots`' `MobileSnapshotCard` draws it.
+const RENAME_FIELD: &str = "snapshot-rename";
+
 fn camera_button(t: &Tokens, label: &str, phone: bool) -> El {
     let size = if phone { ButtonSize::Touch } else { ButtonSize::Sm };
     let mut button = Button::new(label).size(size).icon(glyph("Camera")).build(t);
@@ -26,8 +30,9 @@ fn camera_button(t: &Tokens, label: &str, phone: bool) -> El {
     button.on_press(|s: &mut State| s.open_create_snapshot())
 }
 
-/// The page, in place of the workspace's main area.
-pub fn page(s: &State, t: &'static Tokens, phone: bool) -> El {
+/// The page, in place of the workspace's main area. Its top row ends clear of `caption`, the
+/// caption buttons' width (`ui::shell::controls_inset`).
+pub fn page(s: &State, t: &'static Tokens, phone: bool, caption: f32) -> El {
     let c = &t.colors;
     let project = s.active_project();
     let dot_color = ui::shell::project_color(t, project.map_or("blue", |p| p.color.as_str()));
@@ -72,7 +77,7 @@ pub fn page(s: &State, t: &'static Tokens, phone: bool) -> El {
             .fill(c.card)
             .border_sides([0.0, 0.0, 1.0, 0.0], c.border)
             .child(title)
-            .child(camera_button(t, "Create New Snapshot", false))
+            .child(camera_button(t, "Create new snapshot", false))
     };
     let mut cards = col().key("snapshot-list").w_full().max_w(1024.0).gap(if phone { 12.0 } else { 16.0 });
     if list.is_empty() {
@@ -89,7 +94,7 @@ pub fn page(s: &State, t: &'static Tokens, phone: bool) -> El {
         .min_w(0.0)
         .border_sides([0.0, 0.0, 0.0, if phone { 0.0 } else { 1.0 }], c.border)
         // The desktop shell keeps its top row over the page, with no tabs.
-        .children((!phone).then(|| ui::shell::top_row(t, Vec::new(), Vec::new())))
+        .children((!phone).then(|| ui::shell::top_row(t, Vec::new(), ui::shell::controls_inset(caption).into_iter().collect())))
         .child(header)
         .child(
             col()
@@ -119,7 +124,7 @@ fn empty(t: &Tokens, phone: bool) -> El {
                 .color(c.muted_foreground)
                 .mb(16.0),
         )
-        .child(camera_button(t, "Create First Snapshot", phone))
+        .child(camera_button(t, "Create first snapshot", phone))
 }
 
 /// The terminal-ish thumbnail (`SnapshotThumbnail`): four bars whose colours follow the tag.
@@ -199,7 +204,7 @@ fn icon_button(t: &Tokens, name: &str, label: &str, key: String, shown: bool) ->
 
 fn card(s: &State, t: &Tokens, snapshot: &Snapshot) -> El {
     let c = &t.colors;
-    let hovered = s.snapshots.hovered.as_deref() == Some(snapshot.id.as_str());
+    let hovered = s.session.snapshots.hovered.as_deref() == Some(snapshot.id.as_str());
     let (restore_pick, delete_pick, hover_id) = (snapshot.clone(), snapshot.clone(), snapshot.id.clone());
     let mut name_row = row().gap(12.0).items_center().child(
         text(snapshot.name.clone()).font(sans(16.0, 600.0, 24.0)).color(c.foreground).role("heading"),
@@ -266,23 +271,24 @@ fn card(s: &State, t: &Tokens, snapshot: &Snapshot) -> El {
         )
         .on_hover_change(move |s: &mut State, on: bool, _tx: &mut Tx| {
             if on {
-                s.snapshots.hovered = Some(hover_id.clone());
-            } else if s.snapshots.hovered.as_deref() == Some(&hover_id) {
-                s.snapshots.hovered = None;
+                s.session.snapshots.hovered = Some(hover_id.clone());
+            } else if s.session.snapshots.hovered.as_deref() == Some(&hover_id) {
+                s.session.snapshots.hovered = None;
             }
         })
 }
 
 fn phone_card(s: &State, t: &Tokens, snapshot: &Snapshot) -> El {
     let c = &t.colors;
-    let renaming = s.snapshots.renaming.as_deref() == Some(snapshot.id.as_str());
+    let renaming = s.session.snapshots.renaming.as_deref() == Some(snapshot.id.as_str());
     let (restore_pick, delete_pick, rename_pick) = (snapshot.clone(), snapshot.clone(), snapshot.clone());
     let mut title = row().w_full().gap(8.0).items_center().mb(4.0);
     if renaming {
         title = title.child(
-            text_input(&s.snapshots.rename, sans(16.0, 400.0, 24.0))
+            text_input(&s.session.snapshots.rename, sans(16.0, 400.0, 24.0))
                 .single_line()
-                .key("snapshot-rename")
+                .align_y(rune::Align::Center)
+                .key(RENAME_FIELD)
                 .label("Rename snapshot")
                 .color(c.foreground)
                 .grow(1.0)
@@ -292,9 +298,8 @@ fn phone_card(s: &State, t: &Tokens, snapshot: &Snapshot) -> El {
                 .radius(4.0)
                 .fill(c.background)
                 .border(1.0, c.border)
-                .focus_ring(1.0, 0.0, c.focus_ring)
-                .autofocus()
-                .on_edit(|s: &mut State| &mut s.snapshots.rename)
+                .focus_within_ring(1.0, -1.0, c.focus_ring)
+                .on_edit_menu(|s: &mut State| &mut s.session.snapshots.rename)
                 .on_submit(|s: &mut State, _tx: &mut Tx| s.confirm_snapshot_rename()),
         );
     } else {
@@ -347,7 +352,13 @@ fn phone_card(s: &State, t: &Tokens, snapshot: &Snapshot) -> El {
     if !renaming {
         actions = actions.child(
             touch("Edit", "Rename snapshot", format!("rename-{}", snapshot.id))
-                .on_press(move |s: &mut State| s.start_snapshot_rename(&rename_pick)),
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.start_snapshot_rename(&rename_pick);
+                    // `autoFocus` on React's inline field: it takes the keyboard with the old
+                    // name in it. An inline field is no modal's, so rune's `autofocus()` does
+                    // nothing here; the press asks for the focus itself.
+                    tx.focus(RENAME_FIELD, false);
+                }),
         );
     }
     actions = actions.child(
@@ -390,12 +401,13 @@ fn create(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) {
         return;
     }
     let c = &t.colors;
-    let ui = &s.snapshots;
+    let ui = &s.session.snapshots;
     let field_font = sans(if phone { 16.0 } else { 14.0 }, 400.0, 20.0);
     let name = text_input(&ui.name, field_font)
         .single_line()
+        .align_y(rune::Align::Center)
         .key("snapshot-name")
-        .label("Snapshot Name")
+        .label("Snapshot name")
         .placeholder("Pre-deployment state".to_owned(), c.muted_foreground)
         .color(c.foreground)
         .w_full()
@@ -404,9 +416,9 @@ fn create(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) {
         .radius(4.0)
         .fill(c.secondary)
         .border(1.0, c.border)
-        .focus_ring(1.0, 0.0, c.focus_ring)
+        .focus_within_ring(1.0, -1.0, c.focus_ring)
         .autofocus()
-        .on_edit(|s: &mut State| &mut s.snapshots.name)
+        .on_edit_menu(|s: &mut State| &mut s.session.snapshots.name)
         .on_submit(|s: &mut State, _tx: &mut Tx| s.create_snapshot());
     let description = text_input(&ui.description, field_font)
         .key("snapshot-description")
@@ -420,8 +432,8 @@ fn create(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) {
         .radius(4.0)
         .fill(c.secondary)
         .border(1.0, c.border)
-        .focus_ring(1.0, 0.0, c.focus_ring)
-        .on_edit(|s: &mut State| &mut s.snapshots.description);
+        .focus_within_ring(1.0, -1.0, c.focus_ring)
+        .on_edit_menu(|s: &mut State| &mut s.session.snapshots.description);
     let can_create = !ui.name.text.trim().is_empty() && !ui.creating;
     let cancel = Button::new("Cancel")
         .variant(ButtonVariant::Ghost)
@@ -435,9 +447,9 @@ fn create(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) {
         .build(t)
         .key("create")
         .on_press(|s: &mut State| s.create_snapshot());
-    let modal = Modal::new(CREATE, "Create Snapshot")
+    let modal = Modal::new(CREATE, "Create snapshot")
         .width(480.0)
-        .child(col().w_full().child(caption(t, "Snapshot Name")).child(name))
+        .child(col().w_full().child(caption(t, "Snapshot name")).child(name))
         .child(col().w_full().child(caption(t, "Description (optional)")).child(description));
     footer(modal, phone, cancel, confirm)
         .open(true)
@@ -462,11 +474,11 @@ fn confirm_body(t: &Tokens, verb: &str, name: &str, rest: &str) -> El {
 }
 
 fn restore(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) {
-    let Some(snapshot) = s.snapshots.restore.as_ref().filter(|_| s.overlays.is_open(RESTORE)) else {
+    let Some(snapshot) = s.session.snapshots.restore.as_ref().filter(|_| s.overlays.is_open(RESTORE)) else {
         return;
     };
     let c = &t.colors;
-    let busy = s.snapshots.restoring;
+    let busy = s.session.snapshots.restoring;
     let plural = if snapshot.pane_count == 1 { "" } else { "s" };
     let rest = format!(
         "This will close all current terminals and recreate {} terminal{plural} from the snapshot.",
@@ -517,11 +529,11 @@ fn restore(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) {
 }
 
 fn delete(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) {
-    let Some(snapshot) = s.snapshots.delete.as_ref().filter(|_| s.overlays.is_open(DELETE)) else {
+    let Some(snapshot) = s.session.snapshots.delete.as_ref().filter(|_| s.overlays.is_open(DELETE)) else {
         return;
     };
     let c = &t.colors;
-    let busy = s.snapshots.deleting;
+    let busy = s.session.snapshots.deleting;
     let body = confirm_body(t, "delete", &snapshot.name, "This action cannot be undone.");
     let cancel = Button::new("Cancel")
         .variant(ButtonVariant::Ghost)

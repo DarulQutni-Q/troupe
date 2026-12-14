@@ -2,6 +2,7 @@
 //! and Worktree symlinks, and the footer that holds Save and Discard while the draft is dirty.
 //! Accounts and Browser are later units' pages. The window frame is `settings_view`.
 
+use ui::overlay::FieldMenu as _;
 use model::settings::project::{self, NO_SHELL};
 use rune::{El, TextEdit, col, icon, row, text, text_input};
 use theme::Tokens;
@@ -21,12 +22,15 @@ pub fn page(s: &State, t: &'static Tokens, id: &str, phone: bool, layer: &mut Ve
         "shell" => shell(s, t, phone, layer),
         "env-vars" => env_vars(s, t, phone),
         "symlinks" => symlinks(s, t),
+        crate::project_accounts::PAGE => crate::project_accounts::page(s, t, phone, layer),
+        crate::settings_browser::PAGE => crate::settings_browser::project_page(s, t, phone, layer),
+        crate::settings_comu::PAGE => crate::settings_comu::project_page(s, t, phone),
         _ => Vec::new(),
     }
 }
 
 /// `PANEL_FIELD_CLASS` at 32 px (44 px on touch), `font-mono` where the text is a path or a key.
-fn field(t: &Tokens, edit: &TextEdit, label: String, placeholder: &str, code: bool, coarse: bool) -> El {
+pub(crate) fn field(t: &Tokens, edit: &TextEdit, label: String, placeholder: &str, code: bool, coarse: bool) -> El {
     let c = &t.colors;
     let font = match (code, coarse) {
         (true, true) => mono(16.0, 400.0, 24.0),
@@ -36,6 +40,7 @@ fn field(t: &Tokens, edit: &TextEdit, label: String, placeholder: &str, code: bo
     };
     text_input(edit, font)
         .single_line()
+        .align_y(rune::Align::Center)
         .label(label)
         .placeholder(placeholder.to_owned(), c.muted_foreground)
         .color(c.foreground)
@@ -45,7 +50,7 @@ fn field(t: &Tokens, edit: &TextEdit, label: String, placeholder: &str, code: bo
         .radius(8.0)
         .fill(c.card)
         .border(1.0, c.border.alpha(0.6))
-        .focus_ring(2.0, -1.0, c.focus_ring)
+        .focus_within_ring(1.0, -1.0, c.focus_ring)
 }
 
 /// A `SettingsRow` that stacks under 35rem, as on a phone.
@@ -54,18 +59,18 @@ fn responsive(t: &Tokens, phone: bool, key: &str, label: &str, description: &str
 }
 
 fn general(s: &State, t: &'static Tokens, phone: bool) -> Vec<El> {
-    let ui = &s.project_ui;
+    let ui = &s.session.project_ui;
     let sized = |e: El| if phone { e.grow(1.0).min_w(0.0) } else { e.w(240.0) };
-    let name = sized(field(t, &ui.name, "Name".into(), "", false, phone).key("project-name").on_edit(|s: &mut State| &mut s.project_ui.name));
-    let root = sized(field(t, &ui.path, "Root directory".into(), "", true, phone).key("project-root-directory").on_edit(|s: &mut State| &mut s.project_ui.path));
+    let name = sized(field(t, &ui.name, "Name".into(), "", false, phone).key("project-name").on_edit_menu(|s: &mut State| &mut s.session.project_ui.name));
+    let root = sized(field(t, &ui.path, "Root directory".into(), "", true, phone).key("project-root-directory").on_edit_menu(|s: &mut State| &mut s.session.project_ui.path));
     let browse = Button::new("Browse")
         .variant(ButtonVariant::Outline)
         .size(ButtonSize::Sm)
         .build(t)
         .key("browse")
         .h(if phone { 44.0 } else { 32.0 })
-        .on_press(|s: &mut State| s.toast_later("Browsing the server's folders"));
-    let colours = crate::settings_pages::swatches(t, "Project color", &ui.color, phone, |s, colour| s.project_ui.color = colour.to_owned());
+        .on_press(|s: &mut State, tx: &mut rune::Tx| s.browse_folder(crate::new_project::PickFor::ProjectSettings, tx));
+    let colours = crate::settings_pages::swatches(t, "Project color", &ui.color, phone, |s, colour| s.session.project_ui.color = colour.to_owned());
     vec![described(
         t,
         "project",
@@ -85,15 +90,15 @@ fn general(s: &State, t: &'static Tokens, phone: bool) -> Vec<El> {
 }
 
 fn shell(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) -> Vec<El> {
-    let value = project::shell_value(&s.project_ui.shell, s.shells());
+    let value = project::shell_value(&s.session.project_ui.shell, s.shells());
     let options = project::shell_options(&value, s.shells(), "App default");
     let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
     let chosen = options.iter().position(|o| o.value == value);
-    let select = crate::settings_pages::select(s, t, layer, ("project-default-shell", "Shell"), &labels, chosen, |s, i| {
-        let value = project::shell_value(&s.project_ui.shell, s.shells());
+    let select = crate::settings_pages::select(s, t, phone, layer, ("project-default-shell", "Shell"), &labels, chosen, |s, i| {
+        let value = project::shell_value(&s.session.project_ui.shell, s.shells());
         let options = project::shell_options(&value, s.shells(), "App default");
         if let Some(picked) = options.get(i) {
-            s.project_ui.shell = project::shell_from_value(&picked.value);
+            s.session.project_ui.shell = project::shell_from_value(&picked.value);
         }
     });
     debug_assert_eq!(options[0].value, NO_SHELL);
@@ -118,7 +123,7 @@ fn small(t: &'static Tokens, label: &str, icon_name: &str, variant: ButtonVarian
 }
 
 fn env_vars(s: &State, t: &'static Tokens, phone: bool) -> Vec<El> {
-    let ui = &s.project_ui;
+    let ui = &s.session.project_ui;
     let actions = || {
         vec![
             small(t, "Import from .env", "Upload", ButtonVariant::Outline, "import-env").on_press(|s: &mut State| s.import_env()),
@@ -159,17 +164,17 @@ fn env_vars(s: &State, t: &'static Tokens, phone: bool) -> Vec<El> {
                 .items_center()
                 .child(
                     field(t, &v.key, format!("Name of {name}"), "KEY", true, phone)
-                        .key("key")
+                        .key(format!("env-key-{i}"))
                         .w_frac(0.4)
                         .min_w(0.0)
-                        .on_edit(move |s: &mut State| &mut s.project_ui.env[i].key),
+                        .on_edit_menu(move |s: &mut State| &mut s.session.project_ui.env[i].key),
                 )
                 .child(
                     field(t, &v.value, format!("Value of {name}"), "value", true, phone)
-                        .key("value")
+                        .key(format!("env-value-{i}"))
                         .grow(1.0)
                         .min_w(0.0)
-                        .on_edit(move |s: &mut State| &mut s.project_ui.env[i].value),
+                        .on_edit_menu(move |s: &mut State| &mut s.session.project_ui.env[i].value),
                 )
                 .child(remove_button(t, format!("Remove {name}"), phone).on_press(move |s: &mut State| s.remove_env_var(i)))
         })
@@ -182,7 +187,7 @@ fn env_vars(s: &State, t: &'static Tokens, phone: bool) -> Vec<El> {
 
 /// The rows stay 32 px on touch too, as `symlinks-section.tsx` draws them.
 fn symlinks(s: &State, t: &'static Tokens) -> Vec<El> {
-    let ui = &s.project_ui;
+    let ui = &s.session.project_ui;
     let can_sync = s.settings_project().is_some_and(|p| p.client.is_git_repo == Some(true));
     let actions = || {
         let sync = Button::new("Sync from .gitignore")
@@ -221,10 +226,10 @@ fn symlinks(s: &State, t: &'static Tokens) -> Vec<El> {
                 .items_center()
                 .child(
                     field(t, d, format!("Path of {name}"), "node_modules", true, false)
-                        .key("path")
+                        .key(format!("dir-path-{i}"))
                         .grow(1.0)
                         .min_w(0.0)
-                        .on_edit(move |s: &mut State| &mut s.project_ui.dirs[i]),
+                        .on_edit_menu(move |s: &mut State| &mut s.session.project_ui.dirs[i]),
                 )
                 .child(remove_button(t, format!("Remove {name}"), false).on_press(move |s: &mut State| s.remove_symlink_dir(i)))
         })

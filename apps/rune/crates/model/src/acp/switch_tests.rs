@@ -1,8 +1,9 @@
 //! What the recorder cannot show. The chain edges a history open heals
 //! (`healChainEdges`): a payload with switch markers or a continuation runs
-//! the switch redirect and re-splice, which are not ported. An arm on a chat
-//! with no folder: the TypeScript fails with the engine's `TypeError` text.
-//! The live-switch links (`liveSwitchSources`), which no vector state shows.
+//! the switch redirect and re-splice (`reopen_switch.rs`, `splice.rs`), which
+//! the vectors do not record. An arm on a chat with no folder: the TypeScript
+//! fails with the engine's `TypeError` text. The live-switch links
+//! (`liveSwitchSources`), which no vector state shows.
 
 use serde_json::{Value, json};
 
@@ -10,7 +11,7 @@ use super::{Effect, Env, Event, State, step};
 use crate::Ids;
 
 fn state_with_index(ids: &[(&str, &str)]) -> State {
-    let session_index = ids
+    let session_index: Vec<_> = ids
         .iter()
         .map(|(id, project)| {
             let Value::Object(row) = json!({ "id": id, "projectId": project }) else {
@@ -20,7 +21,7 @@ fn state_with_index(ids: &[(&str, &str)]) -> State {
         })
         .collect();
     State {
-        session_index,
+        session_index: session_index.into(),
         ..State::default()
     }
 }
@@ -101,7 +102,8 @@ fn an_arm_on_a_chat_with_no_folder_arms_and_then_fails() {
     assert_eq!(
         effects,
         vec![Effect::ActionRejected {
-            message: "TypeError: session s1 has no cwd to warm codex in".into()
+            message: "TypeError: session s1 has no cwd to warm codex in".into(),
+            request: None,
         }]
     );
     assert_eq!(

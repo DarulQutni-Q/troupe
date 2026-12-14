@@ -40,12 +40,66 @@ impl State {
                 WsRequestType::RespondElicitation,
                 json!({ "agentId": agent_id, "requestId": request_id, "action": action }),
             ),
+            Effect::Logout { agent_id } => (WsRequestType::LogoutAgent, json!({ "agentId": agent_id })),
+            Effect::AnswerBrowserConsent { request_id, option_id, agent_id, .. } => (
+                WsRequestType::RespondPermission,
+                json!({ "agentId": agent_id, "requestId": request_id, "optionId": option_id }),
+            ),
             Effect::Authenticate { agent_id, method_id, input, .. } => {
                 let mut payload = json!({ "agentId": agent_id, "methodId": method_id });
                 for (key, value) in input.as_ref().and_then(Value::as_object).into_iter().flatten() {
                     payload[key] = value.clone();
                 }
                 (WsRequestType::AuthenticateAgent, payload)
+            }
+            Effect::CloseAgentSession { agent_id, session_id } => {
+                // `acpCloseSession`: the chat's session on its agent; the answer closes it here.
+                let payload = json!({ "agentId": agent_id, "sessionId": session_id });
+                self.command(WsRequestType::CloseSession, payload, Pending::SessionCommand(Box::new(effect)));
+                return None;
+            }
+            // `acpDeleteAgentSession`, then `deleteSessionPayload` (`delete_session`): each
+            // answer goes back to the model, which runs the next step of the delete.
+            Effect::DeleteAgentSession { agent_id, session_id } => {
+                let payload = json!({ "agentId": agent_id, "sessionId": session_id });
+                self.command(WsRequestType::DeleteAgentSession, payload, Pending::SessionCommand(Box::new(effect)));
+                return None;
+            }
+            Effect::DeleteSessionPayload { session_id } => {
+                let payload = json!({ "sessionId": session_id });
+                self.command(WsRequestType::DeleteSession, payload, Pending::SessionCommand(Box::new(effect)));
+                return None;
+            }
+            // The tab goes (`removeTab`: the visible tree first, then a parked project's). The
+            // row and GitHub links go only when the host confirms a delete
+            // (`session_command_settled`), never on an index reload's close.
+            Effect::CloseChatTab { session_id } => {
+                let roots = std::iter::once(self.session.workspace.root()).chain(self.session.workspace.store.parked_trees.values().map(|tree| &tree.root));
+                let tab = roots.flat_map(model::workspace::leaves).flat_map(|leaf| leaf.tabs.iter()).find_map(|tab| match tab {
+                    model::workspace::Tab::AgentChat { id, session_id: shown, .. } if shown == session_id => Some(id.clone()),
+                    _ => None,
+                });
+                if let Some(tab) = tab {
+                    self.session.workspace.step(model::workspace::Event::RemoveTab(tab));
+                }
+                return None;
+            }
+            // `acpListSessions`: a read, outside the ledger.
+            Effect::ListSessions { agent_id, cwd, cursor, project_id, .. } => {
+                let payload = json!({ "agentId": agent_id, "cwd": cwd, "cursor": cursor, "projectId": project_id });
+                self.call(WsRequestType::ListSessions, payload, Pending::Agent(Box::new(effect)));
+                return None;
+            }
+            // `acpImportAgentSession`: the host captures the replayed history; `duplicate`
+            // when the chat history has it.
+            Effect::ImportAgentSession { agent_id, session_id, cwd, title, updated_at, project_id, .. } => {
+                let mut payload = json!({ "agentId": agent_id, "sessionId": session_id, "cwd": cwd });
+                for (key, value) in [("title", title.clone()), ("updatedAt", updated_at.map(|at| json!(at))), ("projectId", project_id.as_ref().map(|p| json!(p)))] {
+                    if let Some(value) = value {
+                        payload[key] = value;
+                    }
+                }
+                (WsRequestType::ImportAgentSession, payload)
             }
             Effect::PromoteSession { agent_id, session_id } => {
                 (WsRequestType::PromoteSession, json!({ "agentId": agent_id, "sessionId": session_id }))
@@ -67,20 +121,28 @@ impl State {
             }
             Effect::RemapChatTab { from, to } => {
                 log::info!("[chat] the tab of {from} now shows {to}");
-                self.workspace.step(model::workspace::Event::RemapAgentChatSession(from.clone(), to.clone(), None));
+                self.move_session_temps(from, to);
+                self.move_session_card(from, to);
+                self.session.workspace.step(model::workspace::Event::RemapAgentChatSession(from.clone(), to.clone(), None));
+                return None;
+            }
+            Effect::DeleteSessionTempFiles { session_id } => {
+                self.delete_session_temps(session_id);
+                // The chat closed: its worktree card and finished progress go with it.
+                self.forget_session_card(session_id);
                 return None;
             }
             Effect::RevealChatTab { session_id } => {
-                self.workspace.step(model::workspace::Event::AddAgentChatTab(session_id.clone(), None));
+                self.session.workspace.step(model::workspace::Event::AddAgentChatTab(session_id.clone(), None));
                 return None;
             }
-            Effect::Toast { level, message } => {
+            Effect::Toast { level, message, detail } => {
                 let kind = match level.as_str() {
                     "error" => ui::overlay::ToastKind::Error,
                     "success" => ui::overlay::ToastKind::Success,
                     _ => ui::overlay::ToastKind::Warning,
                 };
-                self.toasts.push(self.now, kind, message, None);
+                self.toasts.push(self.now, kind, message, detail.as_deref());
                 return None;
             }
             Effect::ActionResolved { value, .. } => {
@@ -94,8 +156,49 @@ impl State {
         None
     }
 
+    /// One confirmed delete of `session_id` settled (`pendingHistoryDeletes`' `finally`): its
+    /// count drops by one and goes at zero. True when the delete was one the user confirmed.
+    fn settle_delete(&mut self, session_id: &str) -> bool {
+        let Some(count) = self.rail.deleting.get_mut(session_id) else { return false };
+        *count -= 1;
+        if *count == 0 {
+            self.rail.deleting.remove(session_id);
+        }
+        true
+    }
+
+    /// The host's answer to a session close: the model finishes the close either way.
+    pub(crate) fn session_command_settled(&mut self, effect: Effect, result: Result<Option<Value>, WsError>) {
+        match result {
+            Ok(reply) => {
+                // The history is gone: a delete the user confirmed drops its row and GitHub
+                // links, then the model closes the tab.
+                if let Effect::DeleteSessionPayload { session_id } = &effect
+                    && self.settle_delete(session_id)
+                {
+                    self.session.chats.remove(session_id);
+                    self.remove_offline_cached_chat(session_id);
+                    self.github_unlink_chat(session_id);
+                }
+                self.acp_step(Event::SessionCommandDone(effect, reply.unwrap_or(Value::Null)));
+            }
+            Err(e) => {
+                log::warn!("[chat] a session close or delete was refused: {}", e.code);
+                // `deleteConversation`'s failure toast: the row stays, so say why.
+                if let Effect::DeleteSessionPayload { session_id } = &effect {
+                    self.settle_delete(session_id);
+                    self.toast_error("Could not delete that chat. Try again.", "");
+                }
+                self.acp_step(Event::SessionCommandFailed(effect, e.message));
+            }
+        }
+    }
+
     /// The host's answer to an agent, session or switch command.
     pub(crate) fn agent_command_settled(&mut self, effect: Effect, result: Result<Option<Value>, WsError>) {
+        if let Effect::DisposeEphemeralSession { session_id, .. } = &effect {
+            self.forget_oneshot_session(session_id);
+        }
         let authenticate = matches!(effect, Effect::Authenticate { .. });
         let sign_in_response = match &effect {
             Effect::RespondElicitation { agent_id, request_id, action } => Some((agent_id.clone(), request_id.clone(), action.clone())),
@@ -103,7 +206,11 @@ impl State {
         };
         let account_sign_in = if let Effect::Authenticate { agent_id, .. } = &effect {
             let outcome = result.as_ref().map(|_| ()).map_err(|e| e.message.clone());
-            self.accounts_agent_auth_settled(agent_id, outcome)
+            // An account dialog's sign-in, else the picker's; each settles only its own.
+            self.accounts_agent_auth_settled(agent_id, outcome.clone()) || {
+                self.selector_sign_in_settled(agent_id, outcome);
+                false
+            }
         } else {
             false
         };
@@ -137,10 +244,6 @@ impl State {
                 self.accounts_ui.auth_rejection = false;
                 self.agent_auth.response_rejection = false;
             }
-        }
-        // The selector's sign-in stops spinning and its agent starts again.
-        if authenticate {
-            self.selector_sign_in_settled();
         }
     }
 

@@ -3,6 +3,7 @@
 //! connection, its tools and Remove. The registry and its probes are the acp model's; the
 //! host side is `mcp_host`, and the Add and Edit dialog is `settings_mcp_dialog`.
 
+use ui::overlay::FieldMenu as _;
 use std::collections::VecDeque;
 
 use model::acp::Event;
@@ -93,21 +94,21 @@ fn tone(t: Tone) -> StatusTone {
     }
 }
 
-fn id_of(server: &Object) -> &str {
+pub(crate) fn id_of(server: &Object) -> &str {
     server.get("id").and_then(Value::as_str).unwrap_or_default()
 }
 
-fn name_of(server: &Object) -> &str {
+pub(crate) fn name_of(server: &Object) -> &str {
     server.get("name").and_then(Value::as_str).unwrap_or_default()
 }
 
-fn enabled(server: &Object) -> bool {
+pub(crate) fn enabled(server: &Object) -> bool {
     server.get("enabled") != Some(&json!(false))
 }
 
 impl State {
     pub(crate) fn mcp_servers(&self) -> &[Object] {
-        &self.chat.acp.mcp_servers
+        &self.session.chat.acp.mcp_servers
     }
 
     fn mcp_server(&self, id: &str) -> Option<&Object> {
@@ -115,12 +116,12 @@ impl State {
     }
 
     fn probe_status(&self, id: &str) -> Option<&str> {
-        self.chat.acp.mcp_probe_status.get(id).and_then(Value::as_str)
+        self.session.chat.acp.mcp_probe_status.get(id).and_then(Value::as_str)
     }
 
     fn server_status(&self, server: &Object) -> rules::Status {
         let id = id_of(server);
-        rules::status(enabled(server), self.mcp_flag(&self.chat.acp.mcp_probing, id), self.probe_status(id))
+        rules::status(enabled(server), self.mcp_flag(&self.session.chat.acp.mcp_probing, id), self.probe_status(id))
     }
 
     pub(crate) fn mcp_project(&self) -> String {
@@ -134,7 +135,7 @@ impl State {
     /// The page opened: read the registry once, then probe what it lists.
     pub(crate) fn mcp_page_opened(&mut self) {
         self.mcp_ui.probed = None;
-        if !self.chat.acp.mcp_servers_loaded {
+        if !self.session.chat.acp.mcp_servers_loaded {
             log::info!("[settings.McpServersSettings] reading the MCP registry");
             self.acp_step(Event::LoadMcpServers(Vec::new()));
         }
@@ -154,7 +155,7 @@ impl State {
         {
             self.mcp_ui.detail = None;
         }
-        if !self.mcp_page_open() || !self.chat.acp.mcp_servers_loaded {
+        if !self.mcp_page_open() || !self.session.chat.acp.mcp_servers_loaded {
             return;
         }
         let shape = self.mcp_servers().iter().map(id_of).collect::<Vec<_>>().join("|");
@@ -210,7 +211,7 @@ impl State {
         self.mcp_write(Action::Restore, Event::SaveMcpServer(server));
     }
 
-    fn toggle_mcp_server(&mut self, id: &str, next: bool) {
+    pub(crate) fn toggle_mcp_server(&mut self, id: &str, next: bool) {
         log::info!("[settings.McpServersSettings] {} {id}", if next { "enable" } else { "disable" });
         self.mcp_write(Action::Toggle, Event::SetMcpServerEnabled(id.to_owned(), json!(next)));
     }
@@ -254,7 +255,7 @@ pub fn page(s: &State, t: &'static Tokens, phone: bool) -> Vec<El> {
             .variant(ButtonVariant::Secondary)
             .size(ButtonSize::Xs)
             .icon(glyph("Plus"))
-            .disabled(!s.chat.acp.mcp_servers_loaded)
+            .disabled(!s.session.chat.acp.mcp_servers_loaded)
             .build(t)
             .key("add-server")
             .on_press(|s: &mut State| s.open_mcp_add())
@@ -318,7 +319,7 @@ fn server_card(s: &State, t: &'static Tokens, server: &Object) -> El {
     let on = enabled(server);
     let status = s.server_status(server);
     let probe = s.probe_status(&id);
-    let probing = s.mcp_flag(&s.chat.acp.mcp_probing, &id);
+    let probing = s.mcp_flag(&s.session.chat.acp.mcp_probing, &id);
     let open = id.clone();
     let name = text(name_of(server).to_owned())
         .font(sans(14.0, 500.0, 20.0))
@@ -335,13 +336,13 @@ fn server_card(s: &State, t: &'static Tokens, server: &Object) -> El {
     let target = text(rules::target(server).to_owned()).font(mono(12.0, 400.0, 16.0)).color(c.secondary_foreground).wrap().min_h(32.0).max_lines(2).key("target");
     let mut foot = row().key("foot").w_full().h(24.0).gap(8.0).items_center().child(status_word(t, "status", tone(status.tone), status.label, status.pending));
     if status.tone == Tone::Success
-        && let Some(tools) = s.chat.acp.mcp_tools.get(&id).and_then(Value::as_array)
+        && let Some(tools) = s.session.chat.acp.mcp_tools.get(&id).and_then(Value::as_array)
     {
         foot = foot.child(text(format!("· {}", rules::tool_count(tools.len()))).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).single_line());
     }
     foot = foot.child(rune::el().key("spacer").grow(1.0));
     if on && probe == Some("authRequired") {
-        let connecting = s.mcp_flag(&s.chat.acp.mcp_oauth_connecting, &id);
+        let connecting = s.mcp_flag(&s.session.chat.acp.mcp_oauth_connecting, &id);
         let target = id.clone();
         foot = foot.child(
             Button::new(if connecting { "Connecting…" } else { "Connect" })
@@ -410,9 +411,9 @@ fn detail(s: &State, t: &'static Tokens, server: &Object, phone: bool) -> Vec<El
     let on = enabled(server);
     let status = s.server_status(server);
     let probe = s.probe_status(&id);
-    let probing = s.mcp_flag(&s.chat.acp.mcp_probing, &id);
-    let connected = s.mcp_flag(&s.chat.acp.mcp_oauth_connected, &id);
-    let connecting = s.mcp_flag(&s.chat.acp.mcp_oauth_connecting, &id);
+    let probing = s.mcp_flag(&s.session.chat.acp.mcp_probing, &id);
+    let connected = s.mcp_flag(&s.session.chat.acp.mcp_oauth_connected, &id);
+    let connecting = s.mcp_flag(&s.session.chat.acp.mcp_oauth_connecting, &id);
     let remote = rules::is_remote(server);
     let back = row()
         .key("mcp-back")
@@ -472,7 +473,7 @@ fn detail(s: &State, t: &'static Tokens, server: &Object, phone: bool) -> Vec<El
     }
     if on && probe == Some("disconnected") {
         let mut body = "Troupe could not reach this server. Check the command, URL and environment values, then try again.".to_owned();
-        if let Some(error) = s.chat.acp.mcp_probe_error.get(&id).and_then(Value::as_str) {
+        if let Some(error) = s.session.chat.acp.mcp_probe_error.get(&id).and_then(Value::as_str) {
             body = format!("{body}\n{error}");
         }
         let target = id.clone();
@@ -498,11 +499,16 @@ fn detail(s: &State, t: &'static Tokens, server: &Object, phone: bool) -> Vec<El
         detail_row(t, "target", if remote { "URL" } else { "Command" }, mono_value(rules::target(server)), None),
     ];
     if remote {
-        let sign_in = match (probe == Some("authRequired"), connected) {
-            (true, true) => "OAuth · sign-in expired",
-            (true, false) => "OAuth · not signed in",
-            (false, true) => "OAuth · signed in",
-            (false, false) => "None needed",
+        let configured = match rules::auth_of(server) {
+            rules::Auth::Browser => "Browser sign-in, if the server asks",
+            rules::Auth::Token => "API key or token",
+        };
+        let sign_in = match (probe == Some("authRequired"), connected, probe.is_none()) {
+            (true, true, _) => "OAuth · sign-in expired",
+            (true, false, _) => "OAuth · not signed in",
+            (false, true, _) => "OAuth · signed in",
+            (false, false, true) => configured,
+            (false, false, false) => "None needed",
         };
         let target = id.clone();
         let disconnect = connected.then(|| {
@@ -564,9 +570,9 @@ fn tools(s: &State, t: &'static Tokens, server: &Object, phone: bool) -> El {
     let c = &t.colors;
     let id = id_of(server);
     let on = enabled(server);
-    let probing = s.mcp_flag(&s.chat.acp.mcp_probing, id);
+    let probing = s.mcp_flag(&s.session.chat.acp.mcp_probing, id);
     let probe = s.probe_status(id);
-    let list = s.chat.acp.mcp_tools.get(id).and_then(Value::as_array);
+    let list = s.session.chat.acp.mcp_tools.get(id).and_then(Value::as_array);
     let note = |body: String| {
         row().key("tools-note").w_full().px(16.0).py(12.0).radius(8.0).fill(c.card).border(1.0, c.border).child(text(body).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).wrap())
     };
@@ -604,7 +610,7 @@ fn tools(s: &State, t: &'static Tokens, server: &Object, phone: bool) -> El {
                 "Filter tools",
                 "Filter tools",
                 phone,
-                |e| e.on_edit(|s: &mut State| &mut s.mcp_ui.tools_filter),
+                |e| e.on_edit_menu(|s: &mut State| &mut s.mcp_ui.tools_filter),
                 |e| e.on_press(|s: &mut State| s.mcp_ui.tools_filter = TextEdit::new("")),
             )
             .w(208.0),

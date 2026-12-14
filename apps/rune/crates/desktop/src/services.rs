@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use rune::{AppHandle, FileDialogOptions, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, Tx};
 use troupe_app::State;
@@ -34,6 +34,36 @@ pub fn open_path(path: &Path) -> Result<(), String> {
     };
     log::info!("[opener] {program} {}", path.display());
     Command::new(program).arg(path).spawn().map(|_| ()).map_err(|e| format!("{program}: {e}"))
+}
+
+/// Shows `path` in the system file manager, selected where the platform can (Finder's `-R`,
+/// Explorer's `/select`); elsewhere its folder opens (a folder opens itself).
+pub fn reveal_path(path: &str) -> Result<(), String> {
+    let path = Path::new(path);
+    if cfg!(target_os = "macos") {
+        log::info!("[opener] open -R {}", path.display());
+        return Command::new("open").arg("-R").arg(path).spawn().map(|_| ()).map_err(|e| format!("open: {e}"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        // Explorer parses its own command line: `/select,` takes the rest verbatim, so it goes
+        // unquoted (`arg` would quote a path with spaces into `"/select,C:\a b"`, which
+        // Explorer does not read), with backslashes, quoted only around the path.
+        let windows_path = path.to_string_lossy().replace('/', "\\");
+        log::info!("[opener] explorer /select {windows_path}");
+        Command::new("explorer").raw_arg(format!("/select,\"{windows_path}\"")).spawn().map(|_| ()).map_err(|e| format!("explorer: {e}"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let dir = if path.is_dir() { path } else { path.parent().unwrap_or(path) };
+        open_path(dir)
+    }
+}
+
+/// Opens a file in its default app (`openWithExternalApp`).
+pub fn open_external(path: &str) -> Result<(), String> {
+    open_path(Path::new(path))
 }
 
 pub fn reveal_logs(s: &mut State) {
@@ -86,27 +116,128 @@ pub fn copy_log(s: &mut State, tx: &mut Tx) {
 
 /// Posts a system notification; false where none can show.
 pub fn notify(title: &str, body: &str) -> bool {
+    post(title, body, None)
+}
+
+/// The window a notification click brings forward, and whose state it opens the target in.
+static CLICKS: Mutex<Option<AppHandle<State>>> = Mutex::new(None);
+
+/// Routes notification clicks to `handle`'s window from now on.
+pub fn route_clicks(handle: AppHandle<State>) {
+    *CLICKS.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    rune_notify::on_click(|click| {
+        if click.action().is_none()
+            && let Some(target) = click.get(TARGET_KEY)
+        {
+            clicked(target.to_owned());
+        }
+    });
+}
+
+/// The user-info key a notification carries its click target under.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+const TARGET_KEY: &str = "target";
+
+/// A click on a notification: show and focus the window (`notification_show`'s click), then
+/// open what it names.
+fn clicked(target: String) {
+    let Some(handle) = CLICKS.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
+    handle.open();
+    handle.focus();
+    handle.update(move |s, _| s.notification_clicked(&target));
+}
+
+/// The app's chat and terminal notifications (`troupe_app::set_notifier`).
+pub fn notify_notice(notice: &troupe_app::notifications::Notice) {
+    let target = notice.target.as_ref().map(troupe_app::notifications::Target::encode);
+    post(&notice.title, &notice.body, target);
+}
+
+/// Per click target, the id of the Linux notice on screen and waited on. Its newer ping replaces
+/// it in place (`replaces_id`), so one waiting thread and one D-Bus connection serve each target,
+/// as one `troupe-rune-{target}` notice does on macOS and Windows.
+#[cfg(all(unix, not(target_os = "macos")))]
+static SHOWN: Mutex<std::collections::BTreeMap<String, u32>> = Mutex::new(std::collections::BTreeMap::new());
+
+/// Whether a notice the server showed as `id` needs a waiting thread of its own: not when it
+/// replaced the target's waited-on notice in place, whose thread goes on waiting for it.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+fn needs_waiter(waited: Option<u32>, id: u32) -> bool {
+    waited != Some(id)
+}
+
+/// The waiting thread of `target`'s notice ended (a click or a close): forget it, unless a
+/// newer notice of the target took its place meanwhile.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+fn forget_waiter(shown: &mut std::collections::BTreeMap<String, u32>, target: &str, id: u32) {
+    if shown.get(target) == Some(&id) {
+        shown.remove(target);
+    }
+}
+
+fn post(title: &str, body: &str, target: Option<String>) -> bool {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        match notify_rust::Notification::new().appname("Troupe").summary(title).body(body).show() {
-            Ok(_) => true,
+        let mut notification = notify_rust::Notification::new();
+        notification.appname("Troupe").summary(title).body(body);
+        let Some(target) = target else {
+            return notification.show().inspect_err(|e| log::warn!("[notify] {e}")).is_ok();
+        };
+        notification.action("default", "Open");
+        // Held across the show, so a waiter ending meanwhile cannot forget the notice we replace.
+        let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+        let waited = shown.get(&target).copied();
+        if let Some(id) = waited {
+            notification.id(id);
+        }
+        let handle = match notification.show() {
+            Ok(handle) => handle,
             Err(e) => {
                 log::warn!("[notify] {e}");
-                false
+                return false;
             }
+        };
+        let id = handle.id();
+        if !needs_waiter(waited, id) {
+            return true;
         }
+        // The old notice was gone (dismissed), so the server gave a new id: its thread is ending.
+        shown.insert(target.clone(), id);
+        drop(shown);
+        // Blocks until the notice is clicked or closed; a replacement keeps the same id.
+        let waiter = target.clone();
+        let spawned = std::thread::Builder::new().name("notify-click".into()).spawn(move || {
+            handle.wait_for_action(|action| {
+                if action == "default" {
+                    clicked(waiter.clone());
+                }
+            });
+            forget_waiter(&mut SHOWN.lock().unwrap_or_else(|e| e.into_inner()), &waiter, id);
+        });
+        if let Err(e) = spawned {
+            log::warn!("[notify] no click thread: {e}");
+            forget_waiter(&mut SHOWN.lock().unwrap_or_else(|e| e.into_inner()), &target, id);
+        }
+        true
     }
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         #[cfg(target_os = "windows")]
         {
             static REGISTERED: OnceLock<bool> = OnceLock::new();
-            let identity = rune_notify::Identity::new("com.termul-manager.preview", "Troupe Preview");
+            let identity = rune_notify::Identity::new("com.termul-manager.rune", "Troupe Rune");
             if !*REGISTERED.get_or_init(|| rune_notify::register(&identity).inspect_err(|e| log::warn!("[notify] {e}")).is_ok()) {
                 return false;
             }
         }
-        rune_notify::post(&rune_notify::Notification::new("troupe-preview", title).body(body))
+        // One notification per chat or terminal: its newer ping replaces the older one.
+        let id = target.as_deref().map_or_else(|| "troupe-rune".to_owned(), |t| format!("troupe-rune-{t}"));
+        let mut notification = rune_notify::Notification::new(id, title).body(body);
+        if let Some(target) = target {
+            notification = notification.info(TARGET_KEY, target);
+        }
+        rune_notify::post(&notification)
     }
 }
 
@@ -124,10 +255,59 @@ fn icon() -> TrayIcon {
     TrayIcon::rgba(SIZE, SIZE, pixels)
 }
 
+/// A value made once from a handle given earlier: `arm` keeps the handle, the first `fire`
+/// after it makes the value, and every other `fire` does nothing.
+pub(crate) struct Deferred<H, T> {
+    pending: Option<H>,
+    made: Option<T>,
+}
+
+impl<H, T> Deferred<H, T> {
+    pub(crate) const fn new() -> Self {
+        Self { pending: None, made: None }
+    }
+
+    pub(crate) fn arm(&mut self, handle: H) {
+        self.pending = Some(handle);
+    }
+
+    /// Makes the value from the armed handle; false when unarmed or already fired.
+    pub(crate) fn fire(&mut self, make: impl FnOnce(H) -> Option<T>) -> bool {
+        let Some(handle) = self.pending.take() else { return false };
+        self.made = make(handle);
+        true
+    }
+}
+
+thread_local! {
+    /// The macOS tray, made on the main thread once AppKit has launched (`tray_on_ready`).
+    static DEFERRED_TRAY: std::cell::RefCell<Deferred<AppHandle<State>, Tray>> =
+        const { std::cell::RefCell::new(Deferred::new()) };
+}
+
+/// Makes the tray at the first ready window instead of now. A macOS status item made before
+/// NSApplication launches aborts the app on macOS 15 (`CGSConnectionByID`), so it waits for
+/// `on_ready`, which runs on the main thread after launch. Call from the main thread.
+pub fn defer_tray(handle: AppHandle<State>) {
+    DEFERRED_TRAY.with(|t| t.borrow_mut().arm(handle));
+}
+
+/// From `on_ready`: makes the deferred tray the first time, and nothing after that or when
+/// none was deferred (headless, Linux, Windows).
+pub fn tray_on_ready() {
+    let made = DEFERRED_TRAY.with(|t| {
+        let mut t = t.borrow_mut();
+        t.fire(tray) && t.made.is_some()
+    });
+    if made {
+        log::info!("[tray] made after launch");
+    }
+}
+
 /// The tray: a click or Show brings the window back, Quit ends the app and its server. None
-/// where the platform has no tray (macOS).
+/// when the platform refuses one (no tray host on Linux, for one).
 pub fn tray(handle: AppHandle<State>) -> Option<Tray> {
-    let spec = TraySpec::new("troupe-preview", "Troupe", icon()).tooltip("Troupe").menu(vec![
+    let spec = TraySpec::new("troupe-rune", "Troupe", icon()).tooltip("Troupe").menu(vec![
         TrayItem::action("tray-show", "Show Troupe"),
         TrayItem::Separator,
         TrayItem::action("tray-quit", "Quit Troupe"),
@@ -145,4 +325,29 @@ pub fn tray(handle: AppHandle<State>) -> Option<Tray> {
         _ => {}
     });
     tray.inspect_err(|e| log::warn!("[tray] none: {e}")).ok()
+}
+
+#[cfg(test)]
+#[path = "services_tray_tests.rs"]
+mod tray_tests;
+
+#[cfg(test)]
+mod notify_tests {
+    use super::{forget_waiter, needs_waiter};
+
+    #[test]
+    fn a_replaced_notice_keeps_its_waiter() {
+        assert!(needs_waiter(None, 7), "the first notice of a target gets a waiter");
+        assert!(!needs_waiter(Some(7), 7), "a notice replaced in place keeps the waiting thread");
+        assert!(needs_waiter(Some(7), 9), "a dismissed notice's replacement is new and needs one");
+    }
+
+    #[test]
+    fn an_ended_waiter_forgets_only_its_own_notice() {
+        let mut shown = std::collections::BTreeMap::from([("chat:a".to_owned(), 9_u32)]);
+        forget_waiter(&mut shown, "chat:a", 7);
+        assert_eq!(shown.get("chat:a"), Some(&9), "a newer notice of the target stays");
+        forget_waiter(&mut shown, "chat:a", 9);
+        assert!(shown.is_empty());
+    }
 }

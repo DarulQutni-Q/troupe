@@ -13,7 +13,7 @@
 //!   `TROUPE_WEB_AUTH_TOKEN` and waits for `/health`.
 //!
 //! The runner thread supervises what it started or reused (`supervisor`) and stops a server
-//! it started when the app quits. `TROUPE_PREVIEW_KEEP_SERVER=1` starts one that outlives the
+//! it started when the app quits. `TROUPE_RUNE_KEEP_SERVER=1` starts one that outlives the
 //! app instead.
 
 pub mod process;
@@ -110,7 +110,7 @@ pub fn start(paths: &Paths) -> Result<Started, LaunchError> {
         let config = config(paths, base, env("TROUPE_SERVER_TOKEN"), false);
         return Ok(Started { config, mode: Mode::Attached, control: None });
     }
-    let keep_alive = env("TROUPE_PREVIEW_KEEP_SERVER").is_some_and(|v| v == "1" || v == "true");
+    let keep_alive = env("TROUPE_RUNE_KEEP_SERVER").is_some_and(|v| v == "1" || v == "true");
     if let Some((record, token)) = reusable(paths) {
         log::info!("[launcher] reusing server pid {} on 127.0.0.1:{}", record.pid, record.port);
         let runner = Runner::new(paths, record.binary.clone(), record.port, token.clone(), keep_alive, Proc::adopted(record.pid));
@@ -125,7 +125,7 @@ pub fn start(paths: &Paths) -> Result<Started, LaunchError> {
     let bin = process::server_binary()
         .ok_or_else(|| LaunchError::Failed("No troupe-server found beside the app or on PATH. Set TROUPE_SERVER_BIN.".into()))?;
     let token = process::new_token().map_err(LaunchError::Failed)?;
-    let pinned = env("TROUPE_PREVIEW_SERVER_PORT").and_then(|p| p.parse().ok());
+    let pinned = env("TROUPE_RUNE_SERVER_PORT").and_then(|p| p.parse().ok());
     let port = match pinned {
         Some(port) => port,
         None => process::pick_port(record::read_port(&paths.last_port_file()))
@@ -199,9 +199,18 @@ fn config(paths: &Paths, base_url: String, token: Option<String>, own: bool) -> 
         base_url,
         token,
         device_id: env("TROUPE_DEVICE_ID").unwrap_or_else(|| record::device_id(&paths.device_id_file())),
-        client_instance_id: format!("troupe-preview-{pid}-{nanos:x}"),
+        client_instance_id: format!("troupe-rune-{pid}-{nanos:x}"),
         seed: (u64::from(pid) << 32) | u64::from(nanos),
+        expected_host_id: None,
         host_local,
+        // The host-local desktop credential is a separate, stronger trust boundary.
+        // Signed remote-device enrollment would not inherit it, so the app's own
+        // server keeps legacy host-local auth; attached/remote hosts use device auth.
+        device: (!own).then(|| {
+            client::DeviceAuth::new(Arc::new(
+                client::device::native_file::FileDeviceStore::new(&paths.launcher_dir),
+            ))
+        }),
     }
 }
 

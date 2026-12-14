@@ -29,6 +29,10 @@ pub struct SessionCreatedEvent {
     pub models: Option<Value>,
     #[serde(default)]
     pub config_options: Option<Vec<Value>>,
+    /// The registry servers the app's launch started the session with
+    /// (`recordRegistryMcpServers`); the host's own event names none.
+    #[serde(default)]
+    pub registry_mcp_servers: Option<Vec<Value>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -224,7 +228,7 @@ fn activity(record: &Value) -> Option<&str> {
     record.get("activity").and_then(Value::as_str)
 }
 
-fn is_active(record: &Value) -> bool {
+pub(super) fn is_active(record: &Value) -> bool {
     matches!(activity(record), Some("running" | "requires_action"))
 }
 
@@ -290,6 +294,24 @@ impl State {
     }
 
     /// `runningBackgroundSubagents(...).length > 0` for the session.
+    /// `runningBackgroundSubagents(...).length`.
+    pub(crate) fn running_background_subagent_count(&self, session_id: &str) -> usize {
+        let Some(calls) = self.tool_calls.get(session_id) else {
+            return 0;
+        };
+        let boundary = self.messages.get(session_id).and_then(|messages| {
+            messages
+                .iter()
+                .rev()
+                .find(|message| message.role == super::types::Role::User)
+                .map(|message| Boundary {
+                    seq: message.seq,
+                    timestamp: Some(message.timestamp),
+                })
+        });
+        running_background(calls, boundary.as_ref()).len()
+    }
+
     pub(crate) fn runs_background_subagents(&self, session_id: &str) -> bool {
         let Some(calls) = self.tool_calls.get(session_id) else {
             return false;
@@ -319,6 +341,11 @@ impl State {
         fx: &mut Vec<Effect>,
     ) {
         let id = event.session_id.clone();
+        if let Some(servers) = &event.registry_mcp_servers {
+            self.book
+                .registry_mcp
+                .insert(id.clone(), super::warm::mcp_fingerprint(servers));
+        }
         if let Some(session) = self.sessions.get_mut(&id) {
             add_advertised_options(session, &event);
             if session
@@ -375,6 +402,13 @@ impl State {
             );
             self.messages.entry(id.clone()).or_default();
         }
+        if let (Some(servers), Some(session)) =
+            (&event.registry_mcp_servers, self.sessions.get_mut(&id))
+        {
+            session
+                .rest
+                .insert("mcpServerCount".into(), json!(servers.len()));
+        }
         self.cache_options_from_session(&id, env, fx);
         self.refresh_index(env, fx);
     }
@@ -395,6 +429,9 @@ impl State {
             return;
         }
         self.cancel_running_subagents(std::slice::from_ref(&id), env.now, fx);
+        if self.on_restarting_session_closed(&id, event.agent_id.as_deref()) {
+            return;
+        }
         let closed = Err("Error: The temporary ACP session closed unexpectedly".to_owned());
         if self.settle_collector(&id, closed) {
             return;
@@ -463,6 +500,7 @@ impl State {
         self.forget_prompt_turn(session_id);
         self.book.backfill_counts.remove(session_id);
         self.book.loading_older.remove(session_id);
+        self.book.at_oldest.remove(session_id);
         self.book.durability_probes.remove(session_id);
         self.book.untrimmable.remove(session_id);
         self.forget_composer_session(session_id);
@@ -480,6 +518,7 @@ impl State {
     /// whose last tab closed, and forget its clamp logs.
     pub(crate) fn drop_session_transcript(&mut self, session_id: &str) {
         self.drop_session_bookkeeping(session_id, false);
+        self.book.older_error.remove(session_id);
         for call in self.tool_calls.get(session_id).into_iter().flatten() {
             let key = clamp::log_key(&js::string_of(call.get("toolCallId")));
             self.book.clamp_logged.retain(|logged| *logged != key);

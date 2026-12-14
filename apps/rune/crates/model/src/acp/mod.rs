@@ -7,26 +7,47 @@
 //! reads no clock and draws no randomness: [`Env`] carries both.
 
 mod agent_commands;
+mod agent_update;
 #[cfg(test)]
 mod agent_commands_tests;
 pub mod agents;
 pub mod answer;
 #[cfg(test)]
+mod browser_open_tests;
+#[cfg(test)]
 mod answer_tests;
 pub mod approvals;
+pub mod asking;
+#[cfg(test)]
+mod asking_tests;
 mod auth_retry;
 #[cfg(test)]
 mod auth_retry_tests;
+mod chain;
+#[cfg(test)]
+mod chain_tests;
 mod clamp;
 mod close;
+pub mod codex_auth;
+#[cfg(test)]
+mod codex_auth_tests;
+mod comu_consent;
+#[cfg(test)]
+mod close_tests;
 pub mod controls;
 mod create;
+pub mod changed_files;
+#[cfg(test)]
+mod changed_files_tests;
 mod diff_stat;
 mod discovery;
 mod effect;
 mod ensure;
 mod event;
 mod handoff;
+pub mod mention_transcript;
+#[cfg(test)]
+mod mention_transcript_tests;
 mod history;
 mod history_install;
 mod host_error;
@@ -38,13 +59,21 @@ pub mod js;
 #[cfg(test)]
 mod js_tests;
 mod launch;
+#[cfg(test)]
+mod launch_failed_tests;
+pub mod launch_failed;
 mod launcher_options;
+pub mod limit_follow;
 pub mod mcp;
 mod mcp_install;
 mod mcp_oauth;
 #[cfg(test)]
 mod mcp_tests;
 mod older;
+pub mod older_chat;
+#[cfg(test)]
+mod older_chat_tests;
+mod older_band;
 #[cfg(test)]
 mod older_tests;
 mod oneshot;
@@ -61,10 +90,18 @@ mod reconcile;
 #[cfg(test)]
 mod reconcile_tests;
 mod reopen_switch;
+mod restart;
+#[cfg(test)]
+mod restart_tests;
+#[cfg(test)]
+mod reopen_prompt_tests;
 mod restore;
 #[cfg(test)]
 mod restore_tests;
 mod reuse_key;
+pub mod revised;
+#[cfg(test)]
+mod revised_tests;
 pub mod roster;
 pub mod session;
 #[cfg(test)]
@@ -75,6 +112,11 @@ mod setup_error_tests;
 mod spawn_env;
 mod splice;
 pub mod subagent;
+#[cfg(test)]
+mod subagent_tests;
+pub mod subagent_update;
+#[cfg(test)]
+mod subagent_update_tests;
 mod switch;
 mod switch_run;
 #[cfg(test)]
@@ -84,6 +126,14 @@ mod transcript;
 pub mod turn;
 pub mod types;
 mod warm;
+#[cfg(test)]
+mod wire_display_tests;
+mod wire_display;
+#[cfg(test)]
+mod wire_echo_tests;
+#[cfg(test)]
+mod wire_labels_tests;
+mod wire_labels;
 pub mod window;
 #[cfg(test)]
 mod window_tests;
@@ -96,17 +146,24 @@ use serde_json::Value;
 use crate::Ids;
 pub use agent_commands::{FlightId, Killer};
 use approvals::{PendingElicitation, PendingPermission, PendingQuestion};
-pub use create::{CreateOptions, CreateRequest};
+pub use create::{CreateOptions, CreateRequest, MCP_SKIPPED};
 pub use effect::Effect;
 pub use ensure::{EnsureId, Holder};
 pub use event::Event;
+pub use oneshot::BugReportInput;
+pub use chain::{ChainNode, fold_nodes, fold_rows, index_entry_from_summary};
+pub use handoff::{build_conversation_context, cap_context_fragment};
+pub use switch::agent_wide_values;
 pub use warm::{PrepareOptions, PrepareRequest, PrepareStatus};
 pub use history::{OpenHistoryOptions, OpenHistoryRequest};
-pub use import::RequestId;
+pub use restart::{RetryWire, reload_confirm_text};
+pub use import::{ImportRequest, RequestId};
+pub(crate) use import::date_parse;
 use mcp::{McpBook, RegistryOp};
-pub use plan::is_plan_tool;
+pub use plan::{entry_keys as plan_entry_keys, is_new_plan_list, is_plan_tool};
 use prompt::{BusyRetry, Dispatch, SendNow, SendOptions};
 use restore::Run;
+pub use launcher_options::launch_picks;
 pub use restore::RunId;
 pub use transcript::{
     CommandsUpdateEvent, CompactionNotice, HistoryPayload, MessageChunkEvent, PayloadMetadata,
@@ -121,14 +178,16 @@ use types::{ChatMessage, LogPoint, Object, PlanEntry, Session, Usage};
 #[serde(rename_all = "camelCase")]
 pub struct State {
     pub sessions: BTreeMap<String, Session>,
-    pub messages: BTreeMap<String, Vec<ChatMessage>>,
-    pub tool_calls: BTreeMap<String, Vec<Object>>,
+    /// Every mutable borrow moves its revision ([`revised::Revised`]): the transcript view keeps
+    /// its rows until one of these three moves.
+    pub messages: revised::Revised<BTreeMap<String, Vec<ChatMessage>>>,
+    pub tool_calls: revised::Revised<BTreeMap<String, Vec<Object>>>,
     pub plans: BTreeMap<String, Vec<PlanEntry>>,
     pub commands: BTreeMap<String, Vec<Value>>,
     pub commands_seq: BTreeMap<String, LogPoint>,
     pub session_usage: BTreeMap<String, Usage>,
     /// The persisted chat index; the model reads which sessions it holds.
-    pub session_index: Vec<Object>,
+    pub session_index: revised::Revised<Vec<Object>>,
     /// Waiting on the user, keyed by request id.
     pub pending_permissions: BTreeMap<String, PendingPermission>,
     /// Waiting on the user, keyed by question id.
@@ -136,6 +195,13 @@ pub struct State {
     pub pending_elicitations: BTreeMap<String, PendingElicitation>,
     /// The host's browser consent tickets, keyed by request id.
     pub pending_browser_consents: BTreeMap<String, Value>,
+    /// The host's Computer Use consent tickets, keyed by request id (`pendingConsents`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pending_comu_consents: BTreeMap<String, Value>,
+    /// Host tickets closed lately, newest last: an answer still out for one must not bring its
+    /// card back (`ticketGenerations`).
+    #[serde(skip)]
+    pub closed_consents: std::collections::VecDeque<String>,
     /// Per agent: `idle`, `spawning`, `connected` or `error`.
     pub agent_status: BTreeMap<String, Value>,
     /// Per session, the count and stop reason of the turns that closed.
@@ -154,7 +220,7 @@ pub struct State {
     /// Warm-slot key to the prepared session it holds.
     pub prepared_sessions: BTreeMap<String, String>,
     /// Per session, the durable in-chat agent switch markers.
-    pub agent_switches: BTreeMap<String, Vec<Value>>,
+    pub agent_switches: revised::Revised<BTreeMap<String, Vec<Value>>>,
     /// Registered agent processes: capabilities, auth methods, host auth.
     pub agents: BTreeMap<String, Value>,
     /// Per agent, the sign-in the user is asked for (a browser page or an
@@ -172,6 +238,10 @@ pub struct State {
     /// Per session, the prompt command waiting to be confirmed.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub prompt_command_states: BTreeMap<String, Value>,
+    /// Per agent config, the version an applied update installed that its running chats do
+    /// not run yet (`pendingRestartVersions`). Agent updates fill it.
+    #[serde(default, rename = "pendingRestartVersions", skip_serializing_if = "BTreeMap::is_empty")]
+    pub pending_restart_versions: BTreeMap<String, Value>,
     /// Warm-pool keys whose prepare is running.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub preparing_chat_keys: BTreeMap<String, Value>,
@@ -192,6 +262,10 @@ pub struct State {
     pub mcp_servers: Vec<Object>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mcp_servers_loaded: bool,
+    /// A registry read is in flight: another `loadMcpServers` is ignored until it answers, so
+    /// a late reply cannot replace an optimistic toggle with the list it read before the write.
+    #[serde(skip)]
+    pub mcp_read_pending: bool,
     /// The agent's MCP install requests, by request id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pending_mcp_installs: BTreeMap<String, Value>,
@@ -207,6 +281,10 @@ pub struct State {
     /// Per server id, the redacted reason a probe could not connect.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mcp_probe_error: BTreeMap<String, Value>,
+    /// Per server id, the trimmed `serverInfo` from a connected probe.
+    /// The icon route wants it back. Empty until a probe reports one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mcp_server_info: BTreeMap<String, Value>,
     #[serde(
         default,
         rename = "mcpOAuthConnecting",
@@ -273,13 +351,23 @@ pub struct Book {
     /// Send-nows waiting for the turn they stopped, by session.
     #[serde(skip)]
     pub send_now: BTreeMap<String, SendNow>,
+    /// The CAP-6 guard of each read-only GitHub chat (Ask, Review) this
+    /// client linked (`readOnlyGuardOfSession`): every turn carries it, the
+    /// first included. The app fills it from the project's chat links.
+    #[serde(skip)]
+    pub read_only_guards: BTreeMap<String, String>,
     /// Sessions a chat tab shows, in any project's tree. The app keeps this
     /// equal to the workspace; a closed session it lists keeps its transcript.
     #[serde(skip)]
     pub open_chat_tabs: BTreeSet<String>,
+    /// Chats that run an Account of their own (`readReuseScope`): a reopen keys their agent
+    /// to the chat, so the host starts it on that Account. The app sets it from the account
+    /// lists.
+    #[serde(skip)]
+    pub own_account_chats: BTreeSet<String>,
     /// Browser-open URLs caught before their agent registered, oldest first.
     #[serde(skip)]
-    pub early_browser_opens: VecDeque<(String, String)>,
+    pub early_browser_opens: VecDeque<(String, agents::EarlyBrowserOpen)>,
     /// The app shows native panes, such as an agent's browser tab
     /// (`isTauriContext`). The app sets it once.
     #[serde(skip)]
@@ -335,6 +423,14 @@ pub struct Book {
     /// Sessions whose `loadOlderMessages` is in flight.
     #[serde(skip)]
     pub(crate) loading_older: BTreeSet<String>,
+    /// Sessions whose last older-page read failed. The chat offers Try again.
+    #[serde(skip)]
+    pub(crate) older_error: BTreeSet<String>,
+    /// Per session, the window head that paging found no older history before. A load at
+    /// the same head does nothing until the window trims, so each streamed row seen with the
+    /// top on screen does not read the payload again.
+    #[serde(skip)]
+    pub(crate) at_oldest: BTreeMap<String, String>,
     /// Sessions whose history is known durable, so their window may trim.
     #[serde(skip)]
     pub(crate) durable_history: BTreeSet<String>,
@@ -379,6 +475,9 @@ pub struct Book {
     /// The import listings and imports in flight.
     #[serde(skip)]
     pub(crate) imports: import::ImportBook,
+    /// The reloads and crashed-chat retries in flight.
+    #[serde(skip)]
+    pub(crate) restarts: restart::RestartBook,
     /// Session calls waiting on an authenticate on demand.
     #[serde(skip)]
     pub(crate) auth_retry: auth_retry::AuthRetryBook,
@@ -387,6 +486,26 @@ pub struct Book {
     pub mcp_shared_sync: bool,
     #[serde(skip)]
     pub(crate) mcp: McpBook,
+}
+
+impl State {
+    /// `isHistoryHeadLoaded`: the loaded window starts at the session's durable head.
+    pub fn history_complete(&self, session_id: &str) -> bool {
+        let Some(head) = self.messages.get(session_id).and_then(|m| m.first()) else {
+            return false;
+        };
+        self.book.at_oldest.get(session_id) == Some(&head.id)
+    }
+
+    /// Whether an older-history page is in flight for `session_id`.
+    pub fn loading_older(&self, session_id: &str) -> bool {
+        self.book.loading_older.contains(session_id)
+    }
+
+    /// Whether the last older-page read failed. Cleared when the next page starts.
+    pub fn older_failed(&self, session_id: &str) -> bool {
+        self.book.older_error.contains(session_id)
+    }
 }
 
 impl Book {
@@ -478,6 +597,7 @@ pub fn step(state: &mut State, event: Event, env: &mut Env<'_>) -> Vec<Effect> {
         Event::SessionInfoUpdate(event) => state.on_session_info_update(event, &mut fx),
         Event::UsageUpdate(event) => state.on_usage_update(event, env),
         Event::PermissionRequest(event, seq) => state.on_permission_request(event, seq, &mut fx),
+        Event::PermissionResolved(event) => state.on_permission_resolved(event),
         Event::QuestionRequest(event, seq) => state.on_question_request(event, seq),
         Event::QuestionCancelled(event) => state.on_question_cancelled(event),
         Event::ElicitationRequest(event, seq) => state.on_elicitation_request(event, seq),
@@ -527,8 +647,8 @@ pub fn step(state: &mut State, event: Event, env: &mut Env<'_>) -> Vec<Effect> {
             state.on_session_call_failed(command, error, &mut fx)
         }
         Event::DiscoverSessions(agent_id, cwd) => state.discover_sessions(agent_id, cwd, &mut fx),
-        Event::ListImportableSessions(config_id, cwd, project_id, request) => {
-            state.list_importable_sessions(&config_id, &cwd, project_id, request, &mut fx);
+        Event::ListImportableSessions(config_id, cwd, project_id, request, known) => {
+            state.list_importable_sessions(&config_id, &cwd, project_id, request, known, &mut fx);
         }
         Event::ImportAgentSessions(request) => state.import_agent_sessions(request, &mut fx),
         Event::StopImport => state.stop_imports(),
@@ -578,6 +698,7 @@ pub fn step(state: &mut State, event: Event, env: &mut Env<'_>) -> Vec<Effect> {
         }
         Event::DraftBugReport(input, request) => state.draft_bug_report(input, request, &mut fx),
         Event::OneShotTimerDue(timer) => state.on_oneshot_timer(&timer, &mut fx),
+        Event::AbandonOneShot(request) => state.abandon_oneshot(request, &mut fx),
         Event::ReplayEnd(end) => state.on_replay_end(&end, &mut fx),
         Event::PrewarmAgent(config_id, cwd) => {
             let options = ensure::EnsureOptions {
@@ -591,7 +712,10 @@ pub fn step(state: &mut State, event: Event, env: &mut Env<'_>) -> Vec<Effect> {
             state.renew_agent_credentials(&config_id, &project_id);
         }
         Event::SetProjects(projects) => state.book.projects = projects,
+        Event::SetOwnAccountChats(chats) => state.book.own_account_chats = chats.into_iter().collect(),
         Event::AgentConfigsChanged(configs) => state.agent_configs = configs,
+        Event::AgentUpdateApplied(config_id, version) => state.agent_update_applied(&config_id, &version, &mut fx),
+        Event::AgentConfigDeleted(config_id) => state.agent_config_deleted(&config_id, &mut fx),
         Event::AuthenticateAgent(agent_id, method_id, input) => {
             state.authenticate_agent(agent_id, &method_id, input, &mut fx);
         }
@@ -624,6 +748,8 @@ pub fn step(state: &mut State, event: Event, env: &mut Env<'_>) -> Vec<Effect> {
         Event::MarkResumeFailed(session_id, reason) => {
             state.mark_resume_failed(&session_id, &reason);
         }
+        Event::ReloadChat(session_id) => state.reload_chat(session_id, env, &mut fx),
+        Event::RetryCrashedSession(session_id, wire) => state.retry_crashed_session(session_id, wire, env, &mut fx),
         Event::TurnEnd(end) => state.on_turn_end(end, env, &mut fx),
         Event::SendPrompt(session_id, text) => {
             let blocks = vec![serde_json::json!({ "type": "text", "text": text })];
@@ -701,6 +827,13 @@ pub fn step(state: &mut State, event: Event, env: &mut Env<'_>) -> Vec<Effect> {
         Event::CreateLaunchPlaceholder(launch) => state.create_launch_placeholder(launch, env),
         Event::DiscardLaunchPlaceholder(session_id) => {
             state.discard_launch_placeholder(&session_id);
+        }
+        Event::FailChatLaunch(failed) => state.fail_chat_launch(failed, env, &mut fx),
+        Event::RetryFailedLaunch(session_id) => {
+            state.begin_launch_retry(&session_id);
+        }
+        Event::RestampFailedLaunch(session_id, message) => {
+            state.restamp_failed_launch(&session_id, &message);
         }
         Event::SeedLaunchUserMessage(session_id, blocks) => {
             state.seed_launch_user_message(&session_id, blocks, env);

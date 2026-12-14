@@ -70,6 +70,9 @@ export const SETTINGS_TARGET_MS = 2000
  */
 export const SETTINGS_REVEAL_EVENT = 'settings:reveal'
 
+/** Frames a search jump waits for a row that mounts after its page loads (about two seconds). */
+export const SETTINGS_ANCHOR_WAIT_FRAMES = 120
+
 /** Width of the page column on every page, so nothing jumps sideways between pages. */
 export const SETTINGS_COLUMN_CLASS = '@container/settings mx-auto w-full max-w-[1080px]'
 
@@ -234,12 +237,23 @@ export function SettingsLayout({
       clearMark()
       cancelJump()
       if (!anchorId) return
-      // Wait one frame so the page is visible before measuring it.
-      rafRef.current = requestAnimationFrame(() => {
-        rafRef.current = null
+      // Wait one frame so the page is visible before measuring it. A row that
+      // mounts only after the page loads its data (Troupe Connect's This
+      // computer card waits for the host status) gets a bounded number of
+      // further frames to appear.
+      const seek = (framesLeft: number): void => {
+        rafRef.current = requestAnimationFrame(() => {
+          rafRef.current = null
+          jump(framesLeft)
+        })
+      }
+      const jump = (framesLeft: number): void => {
         clearMark()
         const target = bodyRef.current?.querySelector<HTMLElement>(`#${CSS.escape(anchorId)}`)
-        if (!target) return
+        if (!target) {
+          if (framesLeft > 0) seek(framesLeft - 1)
+          return
+        }
         const mark = (): void => {
           target.scrollIntoView({ behavior: 'smooth', block: 'start' })
           target.setAttribute('data-settings-target', '')
@@ -257,7 +271,8 @@ export function SettingsLayout({
           return
         }
         mark()
-      })
+      }
+      seek(SETTINGS_ANCHOR_WAIT_FRAMES)
     },
     [selectPage, clearMark, cancelJump]
   )
@@ -280,7 +295,7 @@ export function SettingsLayout({
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
         <aside className="flex flex-shrink-0 flex-col border-b border-border bg-sidebar md:w-60 md:border-b-0">
           {/* Narrow: a title bar with Close. Desktop: the window's drag row. */}
-          <div className="flex min-h-12 items-center gap-2 pl-4 pr-2.5 pt-[env(safe-area-inset-top)] md:hidden">
+          <div className="flex min-h-12 items-center gap-2 pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(0.625rem,env(safe-area-inset-right,0px))] pt-[env(safe-area-inset-top,0px)] md:hidden">
             <div className="min-w-0 flex-1 py-2">
               <h2 className="truncate text-sm font-semibold text-foreground">{title}</h2>
               {subtitle && <p className="truncate text-xs text-muted-foreground">{subtitle}</p>}
@@ -320,7 +335,7 @@ export function SettingsLayout({
             )}
           </div>
 
-          <div className="px-3 pb-2 md:pt-1">
+          <div className="pb-2 pl-[max(0.75rem,env(safe-area-inset-left,0px))] pr-[max(0.75rem,env(safe-area-inset-right,0px))] md:px-3 md:pt-1">
             <div className="relative">
               <Search size={13} aria-hidden className={PANEL_FIELD_ICON_CLASS} />
               <input
@@ -358,7 +373,7 @@ export function SettingsLayout({
           <nav
             ref={navRef}
             aria-label="Settings pages"
-            className="flex flex-1 gap-px overflow-x-auto px-3 pb-2 md:flex-col md:overflow-y-auto md:pb-3"
+            className="scrollbar-hide flex flex-1 gap-px overflow-x-auto overscroll-x-contain touch-pan-x pb-2 pl-[max(0.75rem,env(safe-area-inset-left,0px))] pr-[max(0.75rem,env(safe-area-inset-right,0px))] md:flex-col md:overflow-y-auto md:overscroll-y-contain md:touch-auto md:px-3 md:pb-3"
           >
             {isSearching ? (
               results.length === 0 ? (
@@ -425,7 +440,11 @@ export function SettingsLayout({
                       type="button"
                       data-category-button
                       aria-current={isActive ? 'page' : undefined}
-                      onClick={() => selectPage(category.id)}
+                      onClick={() => {
+                        cancelJump()
+                        clearMark()
+                        selectPage(category.id)
+                      }}
                       onKeyDown={(e) => handleCategoryKeyDown(e, index)}
                       className={cn(
                         RAIL_ROW_CLASS,
@@ -458,7 +477,7 @@ export function SettingsLayout({
           )}
           <div
             ref={bodyRef}
-            className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-20 pt-6 md:px-10 md:pt-5"
+            className="min-h-0 flex-1 overflow-y-auto overscroll-contain pt-6 pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))] pb-[calc(5rem+env(safe-area-inset-bottom,0px))] md:px-10 md:pt-5"
           >
             <div className={SETTINGS_COLUMN_CLASS}>
               {active && !activeIsSubpage && (

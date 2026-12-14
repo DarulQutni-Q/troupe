@@ -88,6 +88,8 @@ export const PersistenceKeys = {
     `chat-draft/${projectId}/${sessionId}`,
   // Chats started from a GitHub issue or PR, per project (device scope).
   githubChatLinks: (projectId: string): string => `github/chat-links/${projectId}`,
+  // Notes kept beside one chat in the right panel's Notes view (device scope).
+  threadNotes: (sessionId: string): string => `thread-notes/${sessionId}`,
   // ACP agent configuration (shared between devices, merged per field).
   acpAgents: 'acp/agents',
   acpAuthMethods: 'acp/auth-methods',

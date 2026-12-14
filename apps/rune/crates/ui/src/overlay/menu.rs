@@ -4,8 +4,9 @@
 //! labels, 0.5 px separators, shortcuts at the row end and submenus.
 //!
 //! Up and Down move between rows and wrap, Home and End jump, typing selects by name, Return
-//! and Space pick (Rune's `focus_group` on a `menu`). Escape and a press outside close the top
-//! menu only; focus returns to the trigger.
+//! and Space pick (Rune's `focus_group` on a `menu`). Right on a row with a submenu opens it,
+//! as Radix's `SubTrigger` does. Escape and a press outside close the top menu only; focus
+//! returns to the trigger.
 
 use rune::{El, PointerPress, col, el, icon, row, text};
 use theme::Tokens;
@@ -18,6 +19,8 @@ pub enum MenuEntry {
     Label(String),
     Item(Box<MenuItem>),
     Separator,
+    /// Content of the menu's own (a segmented control, a caption): drawn as given.
+    Custom(El),
 }
 
 /// One row. `checked` gives it the 32 px indicator lane (checkbox and radio rows).
@@ -26,11 +29,17 @@ pub struct MenuItem {
     icon: Option<&'static rune::Icon>,
     leading: Option<El>,
     shortcut: Option<String>,
+    /// A trailing word a reader hears. A keyboard chord stays in `shortcut` and out of the tree.
+    badge: Option<String>,
     checked: Option<bool>,
+    switch: Option<bool>,
     destructive: bool,
     disabled: bool,
     submenu: Option<Box<Menu>>,
-    select: Option<Box<dyn FnOnce(El) -> El>>,
+    /// Binds the row's pick; `true` when the row opens a submenu, so Right picks it too.
+    select: Option<Box<dyn FnOnce(El, bool) -> El>>,
+    help: Option<String>,
+    description: Option<String>,
 }
 
 impl MenuItem {
@@ -40,12 +49,27 @@ impl MenuItem {
             icon: None,
             leading: None,
             shortcut: None,
+            badge: None,
             checked: None,
+            switch: None,
             destructive: false,
             disabled: false,
             submenu: None,
             select: None,
+            help: None,
+            description: None,
         }
+    }
+    /// A muted second line under the label (`text-2xs text-muted-foreground`), such as what
+    /// a tool does. A reader hears it after the name.
+    pub fn description(mut self, d: impl Into<String>) -> Self {
+        self.description = Some(d.into());
+        self
+    }
+    /// The hover help, such as why a disabled row is off (a `title`).
+    pub fn help(mut self, h: impl Into<String>) -> Self {
+        self.help = Some(h.into());
+        self
     }
     /// A 14 px glyph before the label (`size-3.5 mr-2`).
     pub fn icon(mut self, i: &'static rune::Icon) -> Self {
@@ -61,9 +85,20 @@ impl MenuItem {
         self.shortcut = Some(s.into());
         self
     }
+    /// A muted word at the row end that stays in the accessibility tree, such as "Default".
+    /// A keyboard chord uses [`shortcut`](Self::shortcut), which is hidden as a duplicate.
+    pub fn badge(mut self, s: impl Into<String>) -> Self {
+        self.badge = Some(s.into());
+        self
+    }
     /// A checkbox or radio row: the tick shows when `on`.
     pub fn checked(mut self, on: bool) -> Self {
         self.checked = Some(on);
+        self
+    }
+    /// A checkbox row drawn as an on/off switch at the row end (`SwitchMark`), with no tick lane.
+    pub fn switch(mut self, on: bool) -> Self {
+        self.switch = Some(on);
         self
     }
     /// Deletes or discards something for good: the last row, after a separator.
@@ -80,25 +115,46 @@ impl MenuItem {
         self.submenu = Some(Box::new(menu));
         self
     }
-    pub fn on_select<S: 'static>(mut self, f: impl Fn(&mut S) + 'static) -> Self {
-        self.select = Some(Box::new(move |e: El| e.on_press(f)));
-        self
+    pub fn on_select<S: 'static>(self, f: impl Fn(&mut S) + 'static) -> Self {
+        self.on_select_tx(move |s: &mut S, _: &mut rune::Tx| f(s))
     }
     /// `on_select` with the frame's `Tx`, for a row that copies or moves focus.
     pub fn on_select_tx<S: 'static>(mut self, f: impl Fn(&mut S, &mut rune::Tx) + 'static) -> Self {
-        self.select = Some(Box::new(move |e: El| e.on_press_tx(f)));
+        let f = std::rc::Rc::new(f);
+        self.select = Some(Box::new(move |e: El, opens: bool| {
+            let e = if opens {
+                let open = f.clone();
+                e.chain_on_key(move |s: &mut S, k: &rune::KeyEvent, tx: &mut rune::Tx| {
+                    let plain = !k.mods.shift && !k.mods.cmd && !k.mods.ctrl && !k.mods.alt;
+                    if k.key == rune::Key::Right && plain {
+                        open(s, tx);
+                        return true;
+                    }
+                    false
+                })
+            } else {
+                e
+            };
+            e.on_press(move |s: &mut S, tx: &mut rune::Tx| f(s, tx))
+        }));
         self
     }
 
     fn build(self, t: &Tokens, key: String, layer: &mut Vec<El>) -> El {
         let c = &t.colors;
         let ink = if self.destructive { c.destructive } else { c.foreground };
-        let role = if self.checked.is_some() { "menuitemcheckbox" } else { "menuitem" };
+        let role = if self.checked.is_some() || self.switch.is_some() { "menuitemcheckbox" } else { "menuitem" };
         let lane = self.checked.is_some();
+        // The web mirror names a menu row from this label and drops the words inside it.
+        // A badge has to be part of the name, or a reader never hears it.
+        let name = match &self.badge {
+            Some(badge) => format!("{} {}", self.label, badge),
+            None => self.label.clone(),
+        };
         let mut e = row()
             .key(key.clone())
             .role(role)
-            .label(self.label.clone())
+            .label(name)
             .min_h(32.0)
             .pt(6.0)
             .pb(6.0)
@@ -122,15 +178,41 @@ impl MenuItem {
                     .child(icon(tick, 14.0).color(ink).opacity(if on { 1.0 } else { 0.0 })),
             );
         }
+        // A described row tops its glyph to the label line (`self-start pt-0.5`).
+        let described = self.description.is_some();
         if let Some(leading) = self.leading {
             e = e.child(leading.key("icon").mr(8.0).a11y_hidden());
         } else if let Some(glyph) = self.icon {
-            e = e.child(icon(glyph, 14.0).key("icon").mr(8.0).color(ink).a11y_hidden());
+            let glyph = icon(glyph, 14.0).key("icon").mr(8.0).color(ink).a11y_hidden();
+            e = e.child(if described { glyph.self_start().mt(1.0) } else { glyph });
         }
-        e = e.child(text(self.label).key("label").font(sans(12.0, 400.0, 16.0)).color(ink).truncate().shrink().grow(1.0));
+        // The label is content-sized, not a zero-basis grow item, so a menu sized to its rows
+        // grows to the whole label; a fixed-width menu cuts it with "…" inside its edge. The
+        // spacer after it pushes a shortcut to the row's end (`ml-auto`).
+        let label = text(self.label).key("label").font(sans(12.0, 400.0, 16.0)).color(ink).shrink().truncate();
+        e = match self.description {
+            Some(d) => e.description(d.clone()).child(
+                col()
+                    .key("label-stack")
+                    .shrink()
+                    .min_w(0.0)
+                    .child(label)
+                    .child(text(d).key("description").font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).truncate().a11y_hidden()),
+            ),
+            None => e.child(label),
+        };
+        e = e.child(el().key("label-space").grow(1.0));
+        if let Some(on) = self.switch {
+            let mark = crate::base::Switch::new(on).size(crate::base::SwitchSize::Sm).build(t).focusable(false);
+            e = e.checked(on).child(row().key("switch").pl(16.0).a11y_hidden().child(mark));
+        }
         if let Some(s) = self.shortcut {
             e = e.child(text(s).key("shortcut").font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).pl(16.0).a11y_hidden());
         }
+        if let Some(s) = self.badge {
+            e = e.child(text(s).key("badge").font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).pl(16.0));
+        }
+        let opens = self.submenu.is_some();
         if let Some(sub) = self.submenu {
             let chevron = theme::icons::named("ChevronRight").expect("bundled icon");
             e = e.expanded(sub.open).child(row().key("chevron").pl(16.0).a11y_hidden().child(icon(chevron, 14.0).color(c.muted_foreground)));
@@ -142,11 +224,14 @@ impl MenuItem {
                 layer.extend(deeper);
             }
         }
+        if let Some(h) = self.help {
+            e = e.help(h);
+        }
         if self.disabled {
             return e.opacity(0.5);
         }
         match self.select {
-            Some(select) => select(e),
+            Some(select) => select(e, opens),
             None => e,
         }
     }
@@ -161,6 +246,7 @@ pub struct Menu {
     open: bool,
     placement: Placement,
     width: Option<f32>,
+    min_width: f32,
     at: Option<PointerPress>,
     name: Option<String>,
     close: Option<Close>,
@@ -174,6 +260,7 @@ impl Menu {
             open: false,
             placement: Placement::BottomStart,
             width: None,
+            min_width: 128.0,
             at: None,
             name: None,
             close: None,
@@ -197,6 +284,11 @@ impl Menu {
         self.entries.push(MenuEntry::Separator);
         self
     }
+    /// Content that is not a row, such as `OutlineDepthMenu`'s heading-level track.
+    pub fn custom(mut self, e: El) -> Self {
+        self.entries.push(MenuEntry::Custom(e));
+        self
+    }
     pub fn open(mut self, o: bool) -> Self {
         self.open = o;
         self
@@ -205,9 +297,14 @@ impl Menu {
         self.placement = p;
         self
     }
-    /// A fixed width (`w-56`); otherwise the rows set it, 128 at least.
+    /// A fixed width (`w-56`); otherwise the rows set it, `min_width` at least.
     pub fn width(mut self, w: f32) -> Self {
         self.width = Some(w);
+        self
+    }
+    /// The rows' minimum width (`min-w-56` is 224).
+    pub fn min_width(mut self, w: f32) -> Self {
+        self.min_width = w;
         self
     }
     /// A context menu: opens at the window point a secondary press (or Shift+F10) gave.
@@ -228,7 +325,7 @@ impl Menu {
             .key(format!("{key}-menu"))
             .role("menu")
             .focus_group()
-            .min_w(128.0)
+            .min_w(self.min_width)
             .padding(5.0)
             .items_stretch();
         if let Some(w) = self.width {
@@ -244,11 +341,12 @@ impl Menu {
                     .child(text(l).font(sans(12.0, 500.0, 16.8)).color(c.muted_foreground)),
                 MenuEntry::Separator => el().key(format!("sep{i}")).h(0.5).mt(4.0).mb(4.0).ml(-4.0).mr(-4.0).fill(c.border).role("separator"),
                 MenuEntry::Item(item) => item.build(t, format!("{key}-item{i}"), layer),
+                MenuEntry::Custom(e) => e,
             });
         }
         let frame = popover_surface(t, frame, 12.0);
         match self.close {
-            Some(close) => close.modal(frame),
+            Some(close) => close.surface(frame),
             None => frame,
         }
     }
@@ -275,5 +373,18 @@ impl Menu {
         layer.push(anchor(surface, &anchor_to, placement, gap));
         layer.extend(subs);
         trigger
+    }
+
+    /// The open surface anchored to an element another view already drew (a menu whose state
+    /// lives above the trigger's view). Escape and a press outside close it through `on_close`.
+    pub fn overlay(self, t: &Tokens, layer: &mut Vec<El>, anchor_to: &str) {
+        if !self.open {
+            return;
+        }
+        let placement = self.placement;
+        let mut subs = Vec::new();
+        let surface = self.surface(t, &mut subs).focus_return(anchor_to);
+        layer.push(anchor(surface, anchor_to, placement, 4.0));
+        layer.extend(subs);
     }
 }

@@ -1,26 +1,34 @@
 //! Trigger pill, `AgentTabStrip`, and search bar for `SelectorPanelV2`.
 
+use crate::overlay::FieldMenu as _;
 use model::selector::{PanelView, agent_tab_selected};
 use rune::{El, KeyEvent, Tx, col, el, icon, row, text, text_input};
 use theme::Tokens;
 use theme::icons as i;
 
 use super::panel::selector_panel;
-use super::rows::agent_glyph;
+use super::rows::{agent_glyph, agent_glyph_or_bot, tab_icon_data};
 use super::{NavKey, SelectorAct, SelectorHooks, SelectorSpec};
 use crate::overlay::{Placement, Popover};
 use crate::type_::sans;
 
 /// The composer's agent/model trigger pill, its `SelectorPanelV2` popover (or phone sheet
-/// opener), and the cancel button when a mid-chat switch is armed.
+/// opener), and the cancel button when a mid-chat switch is armed. `compact` (the composer at
+/// rest) drops the effort and the chevron.
 pub fn selector_chip<S: 'static>(
     t: &'static Tokens,
     spec: &SelectorSpec<'_>,
+    compact: bool,
     hooks: &SelectorHooks<S>,
     on_close: impl Fn(&mut S) + Clone + 'static,
     layer: &mut Vec<El>,
 ) -> El {
     let c = &t.colors;
+    // `AgentGlyph` on the trigger: the shown agent's logo; React's `Bot` with no agent.
+    let chip_glyph = |size: f32| match &spec.chip_icon {
+        Some(data) => agent_glyph_or_bot(t, spec.agent_icons, data, size, c.muted_foreground),
+        None => icon(&i::BOT, size).color(c.muted_foreground).a11y_hidden(),
+    };
     let ink = if spec.armed {
         c.foreground
     } else {
@@ -43,10 +51,11 @@ pub fn selector_chip<S: 'static>(
             .radius(10.0)
             .hover(c.foreground.alpha(0.06))
             .disabled(spec.disabled)
-            .child(agent_glyph(t, 14.0, false))
+            .child(chip_glyph(14.0))
             .child(
+                // The phone text floor: `text-sm` reads 15/24 on a touch phone.
                 text(spec.pill_label.clone())
-                    .font(sans(14.0, 400.0, 20.0))
+                    .font(sans(15.0, 400.0, 24.0))
                     .color(ink)
                     .single_line()
                     .truncate()
@@ -57,13 +66,13 @@ pub fn selector_chip<S: 'static>(
         {
             pill = pill.child(
                 text(effort.clone())
-                    .font(sans(12.0, 400.0, 16.0))
+                    .font(sans(15.0, 400.0, 24.0))
                     .color(c.muted_foreground)
                     .single_line(),
             );
         }
         if !spec.disabled {
-            pill = pill.on_press_tx(move |s: &mut S, tx: &mut Tx| {
+            pill = pill.on_press(move |s: &mut S, tx: &mut Tx| {
                 on(s, SelectorAct::OpenSheet, tx);
             });
         }
@@ -84,7 +93,7 @@ pub fn selector_chip<S: 'static>(
             .radius(8.0)
             .hover(c.foreground.alpha(0.06))
             .disabled(spec.disabled)
-            .child(agent_glyph(t, 13.0, false))
+            .child(chip_glyph(13.0))
             .child(
                 text(spec.pill_label.clone())
                     .font(sans(12.0, 400.0, 16.0))
@@ -94,6 +103,7 @@ pub fn selector_chip<S: 'static>(
                     .min_w(0.0),
             );
         if !spec.armed
+            && !compact
             && let Some(effort) = &spec.effort_name
         {
             pill = pill.child(
@@ -103,23 +113,30 @@ pub fn selector_chip<S: 'static>(
                     .single_line(),
             );
         }
-        if !spec.armed {
+        if !spec.armed && (!compact || spec.pending) {
             pill = pill.child(icon(&i::CHEVRON_DOWN, 12.0).color(c.muted_foreground).a11y_hidden());
         }
         if !spec.disabled {
-            pill = pill.on_press_tx(move |s: &mut S, tx: &mut Tx| {
+            pill = pill.on_press(move |s: &mut S, tx: &mut Tx| {
                 on(s, SelectorAct::Open(next_open), tx);
             });
         }
-        Popover::new(format!("{}-agent-menu", spec.key), pill)
+        // The option flyouts anchor to rows inside the panel, so they mount after it.
+        let mut flyouts = Vec::new();
+        let panel = selector_panel(t, spec, hooks, &mut flyouts);
+        let trigger = Popover::new(format!("{}-agent-menu", spec.key), pill)
             .label("Agent and model selector")
             .width(300.0)
             .padding(0.0)
             .placement(Placement::TopEnd)
             .open(spec.open)
-            .child(selector_panel(t, spec, hooks))
+            .child(panel)
             .on_close(on_close)
-            .build(t, layer)
+            .build(t, layer);
+        if spec.open {
+            layer.extend(flyouts);
+        }
+        trigger
     };
 
     if !spec.armed {
@@ -145,7 +162,7 @@ pub fn selector_chip<S: 'static>(
                 .hover(c.foreground.alpha(0.1))
                 .child(icon(&i::X, 10.0).color(c.muted_foreground).a11y_hidden()),
         )
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+        .on_press(move |s: &mut S, tx: &mut Tx| {
             on_cancel(s, SelectorAct::CancelSwitch, tx);
         });
     row()
@@ -174,7 +191,7 @@ pub(super) fn search_bar<S: 'static>(
     .placeholder("Search models…", c.muted_foreground)
     .color(c.foreground)
     .w_full()
-    .on_edit(rune::edit_access(move |s: &mut S| edit_access(s)))
+    .on_edit_menu(rune::edit_access(move |s: &mut S| edit_access(s)))
     .on_input_change(move |s: &mut S, tx: &mut Tx| {
         on_change(s, SelectorAct::SearchChanged, tx);
     })
@@ -254,7 +271,13 @@ pub(super) fn tab_strip<S: 'static>(
             .hover(c.foreground.alpha(0.06))
             .focusable(!spec.disabled)
             .disabled(spec.disabled)
-            .child(agent_glyph(t, 15.0, selected));
+            .child(agent_glyph(
+                t,
+                spec.agent_icons,
+                &tab_icon_data(tab),
+                15.0,
+                if selected { c.foreground } else { c.muted_foreground },
+            ));
         if selected {
             btn = btn.child(
                 el().key("indicator")
@@ -266,7 +289,7 @@ pub(super) fn tab_strip<S: 'static>(
             );
         }
         if !spec.disabled {
-            btn = btn.on_press_tx(move |s: &mut S, tx: &mut Tx| {
+            btn = btn.on_press(move |s: &mut S, tx: &mut Tx| {
                 on(s, SelectorAct::SelectTab(cid.clone()), tx);
             });
         }
@@ -308,7 +331,7 @@ pub(super) fn tab_strip<S: 'static>(
             );
         }
         if !spec.disabled {
-            more_btn = more_btn.on_press_tx(move |s: &mut S, tx: &mut Tx| {
+            more_btn = more_btn.on_press(move |s: &mut S, tx: &mut Tx| {
                 on(s, SelectorAct::ShowMore, tx);
             });
         }

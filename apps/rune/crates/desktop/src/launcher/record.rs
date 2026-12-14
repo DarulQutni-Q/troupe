@@ -16,7 +16,7 @@ pub struct ServerRecord {
     pub port: u16,
     pub binary: PathBuf,
     pub data_dir: PathBuf,
-    /// Started to outlive the app (`TROUPE_PREVIEW_KEEP_SERVER=1`): no `--parent-pid`, left
+    /// Started to outlive the app (`TROUPE_RUNE_KEEP_SERVER=1`): no `--parent-pid`, left
     /// running at quit.
     pub keep_alive: bool,
 }
@@ -49,8 +49,8 @@ pub fn device_id(path: &Path) -> String {
         return id;
     }
     let id = crate::launcher::process::new_token()
-        .map(|t| format!("troupe-preview-{}", &t[..16]))
-        .unwrap_or_else(|_| format!("troupe-preview-{}", std::process::id()));
+        .map(|t| format!("troupe-rune-{}", &t[..16]))
+        .unwrap_or_else(|_| format!("troupe-rune-{}", std::process::id()));
     if let Err(e) = write_private(path, id.as_bytes()) {
         log::warn!("[launcher] cannot save the device id: {e}");
     }

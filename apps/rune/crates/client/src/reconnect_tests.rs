@@ -17,7 +17,9 @@ pub(crate) fn config() -> Config {
         device_id: "dev-1".into(),
         client_instance_id: "tab-1".into(),
         seed: 7,
+        expected_host_id: None,
         host_local: None,
+        device: None,
     }
 }
 
@@ -50,7 +52,7 @@ impl Host {
                     assert_eq!(Some(socket), self.socket, "sent on the current socket");
                     self.sent.push(serde_json::from_str(&text).unwrap());
                 }
-                Effect::Close { .. } | Effect::WakeAt(_) => {}
+                Effect::Close { .. } | Effect::Sign { .. } | Effect::WakeAt(_) => {}
                 Effect::Output(o) => out.push(o),
             }
         }
@@ -727,10 +729,12 @@ fn each_authenticate_reads_the_host_local_credential_again() {
     let counter = Arc::clone(&reads);
     let mut host = Host::new();
     host.client = WsClient::new(Config {
+        expected_host_id: None,
         host_local: Some(crate::machine::HostLocalCredential::new(move || {
             let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
             Some(format!("credential-{n}"))
         })),
+        device: None,
         ..config()
     });
     host.connect();

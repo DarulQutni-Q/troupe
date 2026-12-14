@@ -69,6 +69,7 @@ import {
   type ModelsUpdateEvent,
   type ModeUpdateEvent,
   type PermissionRequestEvent,
+  type PermissionResolvedEvent,
   type PlanUpdateEvent,
   type PromptCompleteEvent,
   type QuestionCancelledEvent,
@@ -153,6 +154,7 @@ export {
 } from '../acp-reuse-keys'
 export type { QueuedPrompt } from '../prompt-queue-orchestration'
 export * from './helpers'
+export { _resetHistoryHeadsForTesting, isHistoryHeadLoaded } from './history-head'
 export * from './live-turn'
 // Test + cross-module helpers living beside the slices (spec-04 PR B).
 export {
@@ -739,6 +741,9 @@ export function initAcpEventListeners(): () => void {
     ),
     acpApi.onEvent<PermissionRequestEvent>(ACP_EVENTS.permissionRequest, (e, eventSeq) =>
       useAcpStore.getState()._onPermissionRequest(e, eventSeq)
+    ),
+    acpApi.onEvent<PermissionResolvedEvent>(ACP_EVENTS.permissionResolved, (e) =>
+      useAcpStore.getState()._onPermissionResolved(e)
     ),
     acpApi.onEvent<AskUserQuestionEvent>(ACP_EVENTS.questionRequest, (e, eventSeq) =>
       useAcpStore.getState()._onQuestionRequest(e, eventSeq)

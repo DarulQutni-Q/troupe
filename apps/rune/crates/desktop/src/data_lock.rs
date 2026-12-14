@@ -27,7 +27,7 @@ impl Holder {
             None => "Troupe (the desktop app)".to_owned(),
         };
         format!(
-            "{who} is using {}. Quit it, then open Troupe Preview again. \
+            "{who} is using {}. Quit it, then open Troupe Rune again. \
              The lock is {}; a standalone troupe-server on the same folder holds it too.",
             data_dir.display(),
             self.lock_file.display()

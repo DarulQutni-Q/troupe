@@ -120,6 +120,21 @@ impl Viewers {
         self.effects.push(Effect::Read { path: path.to_owned() });
     }
 
+    /// Reads the file again (`reloadFile` for a media tab). Zoom stays.
+    pub fn reload(&mut self, path: &str) {
+        let Some(viewer) = self.files.get_mut(path) else { return };
+        if matches!(viewer.load, Load::Loading) {
+            return;
+        }
+        self.tickets += 1;
+        viewer.ticket = self.tickets;
+        let old = std::mem::replace(&mut viewer.load, Load::Loading);
+        if let Load::Ready { content: Content::Video(player), .. } = old {
+            player.stop();
+        }
+        self.effects.push(Effect::Read { path: path.to_owned() });
+    }
+
     pub fn close(&mut self, path: &str) {
         if let Some(viewer) = self.files.remove(path)
             && let Load::Ready { content: Content::Video(player), .. } = viewer.load
@@ -129,6 +144,12 @@ impl Viewers {
     }
 
     /// The read answered: the bytes, or the host's code and message.
+    /// Whether the media tab of `path` waits for its bytes.
+    #[must_use]
+    pub fn is_loading(&self, path: &str) -> bool {
+        self.files.get(path).is_some_and(|viewer| matches!(viewer.load, Load::Loading))
+    }
+
     pub fn loaded(&mut self, path: &str, result: Result<Vec<u8>, (String, String)>) {
         let Some(viewer) = self.files.get_mut(path) else { return };
         let log = |level, message| Effect::Log { level, message };

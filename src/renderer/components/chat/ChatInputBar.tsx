@@ -9,11 +9,11 @@ import { ClaudeLimitWarning } from '@/components/chat/claude-account/ClaudeLimit
 import { CodexAccountChip } from '@/components/chat/codex-account/CodexAccountChip'
 import { CodexLimitWarning } from '@/components/chat/codex-account/CodexLimitWarning'
 import { Paperclip } from '@/components/icons'
+import { useAcpStoreVisible } from '@/hooks/use-acp-visible-store'
 import { useAgentSkills } from '@/hooks/use-agent-skills'
 import { useAttachmentDropZone } from '@/hooks/use-attachment-drop-zone'
 import { useMentionRecents } from '@/hooks/use-mention-recents'
 import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
-import { useVisibleSnapshot } from '@/hooks/use-visible-snapshot'
 import type {
   AvailableCommand,
   ContentBlock,
@@ -24,8 +24,13 @@ import { registerSessionTempFiles } from '@/lib/attachment-temp-cleanup'
 import type { TermulToolId } from '@/lib/composer/termul-tools'
 import { isComposerOpensOnFocusEnabled } from '@/lib/composer-fold-flag'
 import { cn } from '@/lib/utils'
-import type { AcpSession, PendingPermission, QueuedPrompt } from '@/stores/acp-store'
-import { useAcpMessages, useSessionUsage } from '@/stores/acp-store'
+import {
+  type AcpSession,
+  type ChatMessage,
+  type PendingPermission,
+  type QueuedPrompt,
+  useSessionUsage
+} from '@/stores/acp-store'
 import type { OptionValues } from '@/stores/acp-store/composer-options'
 import { useAntigravityRestartingStore } from '@/stores/antigravity-account-restart'
 import { useCodexRestartingStore } from '@/stores/codex-account-restart'
@@ -63,6 +68,7 @@ import { ChatComposerEditor, focusComposerFromRowPress } from './composer/ChatCo
 import { ComposerAddMenu } from './composer/ComposerAddMenu'
 import { ComposerAddSheet } from './composer/ComposerAddSheet'
 import { ComposerConnectorsButton, ComposerFootRow, ComposerRaised } from './composer/ComposerFoot'
+import { ComposerHistoryHint } from './composer/ComposerHistoryHint'
 import { ComposerSendButton } from './composer/ComposerSendButton'
 import { blurComposerEditor, insertComposerTrigger } from './composer/insert-composer-trigger'
 import { insertComposerTool } from './composer/insert-pill'
@@ -70,6 +76,7 @@ import {
   type SelectionContextInsertRequest,
   useSelectionContextInsertRequest
 } from './composer/insert-selection-context'
+import { useNoteMentionInsert } from './composer/NotePillNode'
 import { useChatConnectors } from './composer/use-chat-connectors'
 import { COMPOSER_FOLD_MAX_HEIGHT, useComposerFold } from './composer/use-composer-fold'
 import { useMorphLanded } from './composer/use-morph-landed'
@@ -87,8 +94,11 @@ import { useComposerCaretRestore, useComposerMentionSelect } from './use-compose
 import { useComposerDraft } from './use-composer-draft'
 import { useComposerDraftStart } from './use-composer-draft-start'
 import { useComposerMentions } from './use-composer-mentions'
+import { useComposerPromptHistory } from './use-composer-prompt-history'
 import { useComposerSendLock } from './use-composer-send-lock'
 import { useScrollEditorOnOsk } from './use-scroll-editor-on-osk'
+
+export type ComposerSendResult = false | undefined | Promise<false | undefined>
 
 interface ChatInputBarProps {
   /** Active session — drives selector chips. */
@@ -110,8 +120,11 @@ interface ChatInputBarProps {
   imageCapable?: boolean
   /** Whether the agent accepts embedded `resource` blocks (drag/paste text files). */
   embedCapable?: boolean
-  /** Returns `false` when nothing was sent: the composer keeps its draft. */
-  onSend: (text: string) => false | undefined
+  /**
+   * Returns `false` (or a promise of it) when nothing was sent: the composer
+   * keeps its draft. A promise holds the composer until the send settles.
+   */
+  onSend: (text: string) => ComposerSendResult
   /**
    * Send a prompt carrying structured content blocks (text + attachments).
    * The first arg is the wire text dispatched to the agent; the optional second
@@ -120,7 +133,7 @@ interface ChatInputBarProps {
    * receives the path-based wire framing. When omitted, the wire blocks are
    * also used for display.
    */
-  onSendBlocks: (blocks: ContentBlock[], displayBlocks?: ContentBlock[]) => false | undefined
+  onSendBlocks: (blocks: ContentBlock[], displayBlocks?: ContentBlock[]) => ComposerSendResult
   onCancel: () => void
   /** Slash-menu data sources from the active session. */
   commands: AvailableCommand[]
@@ -195,6 +208,7 @@ interface ChatInputBarProps {
 }
 
 const NO_CONFIG_OPTIONS: SessionConfigOption[] = []
+const EMPTY_COMPOSER_MESSAGES: ChatMessage[] = []
 
 export function ChatInputBar({
   session,
@@ -268,10 +282,14 @@ export function ChatInputBar({
     }),
     [session.status, session.activeTurn, session.opencodeNotice?.compaction]
   )
-  // Render gate (multi-project perf): the live subscription stays, but the
-  // derived value freezes while the host panel is hidden (the composer only
-  // reads `messages` for the context-usage ring's bootstrap filter).
-  const messages = useVisibleSnapshot(isVisible, useAcpMessages(session.id))
+  // Render gate (multi-project perf): while the host panel is hidden the store
+  // does not notify this selector at all, so a background stream costs the
+  // hidden composer no render (the composer only reads `messages` for the
+  // context-usage ring's bootstrap filter).
+  const messages = useAcpStoreVisible(
+    (s) => s.messages?.[session.id] ?? EMPTY_COMPOSER_MESSAGES,
+    isVisible
+  )
   const {
     currentAgentConfigId,
     agentName: modeAgentName,
@@ -421,6 +439,18 @@ export function ChatInputBar({
     handlePaste
   })
 
+  const { onHistoryKeyDown, position: historyPosition } = useComposerPromptHistory({
+    sessionId: session.id,
+    messages,
+    value,
+    setValue,
+    editorRef,
+    scheduleRestoreCaret,
+    onRecall: (text) => updateMentionsStable(text, text.length),
+    menuOpen: slashOpen || mentionMenuOpen,
+    enabled: !disabled && !sending && draftHydrated && !isMobileShell
+  })
+
   const canSend = !disabled && !sending && (value.trim().length > 0 || attachments.length > 0)
   const showStop = busy && !canSend
 
@@ -442,12 +472,11 @@ export function ChatInputBar({
       }
       const send = buildComposerSend(parts, attachments)
       if (!send) return
-      const sent =
-        send.kind === 'text'
-          ? onSend(send.text)
-          : send.display
-            ? onSendBlocks(send.wire, send.display)
-            : onSendBlocks(send.wire)
+      const sent = await (send.kind === 'text'
+        ? onSend(send.text)
+        : send.display
+          ? onSendBlocks(send.wire, send.display)
+          : onSendBlocks(send.wire))
       if (sent === false) return
       // Register app-owned temp files (pasted screenshots) with the session so
       // they are deleted when the session closes; clearAttachments drops state
@@ -492,6 +521,7 @@ export function ChatInputBar({
       // surface-specific (the running chatbox cancels a busy turn on Escape
       // and morphs send/stop). Ctrl/Cmd+Enter is part of the frozen
       // accessibility baseline (parity with `AgentLauncher`).
+      if (onHistoryKeyDown(event) === true) return true
       if (onSlashOrMentionKeyDown(event) === true) return true
       if (event.key === 'Escape' && busy) {
         event.preventDefault()
@@ -524,7 +554,7 @@ export function ChatInputBar({
       }
       return undefined
     },
-    [onSlashOrMentionKeyDown, busy, showStop, onCancel, submit, isMobileShell]
+    [onSlashOrMentionKeyDown, onHistoryKeyDown, busy, showStop, onCancel, submit, isMobileShell]
   )
 
   // Load externally-seeded text (edit a message, pick a starter prompt), then
@@ -555,6 +585,9 @@ export function ChatInputBar({
     [value, setValue, updateMentionsStable, scheduleRestoreCaret, onRemoveQueued]
   )
   useSelectionContextInsertRequest(editorRef, selectionContextInsert, disabled)
+  // A note mention waits while the editor is locked by a send and until the
+  // stored draft is applied (a mention inserted before then is overwritten).
+  useNoteMentionInsert(editorRef, session.id, disabled || sending || !draftHydrated)
 
   useScrollEditorOnOsk(editorRef, isMobileShell)
 
@@ -649,13 +682,15 @@ export function ChatInputBar({
     <div
       ref={rootRef}
       className={cn(
-        isMobileShell ? COMPOSER_PHONE_GUTTER_X : CHAT_GUTTER_X,
-        !(startScreen && !isMobileShell) && 'pt-3',
-        // Phone: keep the composer clear of the home indicator. While the
-        // keyboard is open it covers the inset, so the keyboard height is
-        // taken off and the plain 24px floor wins (no double space).
         isMobileShell
-          ? 'pb-[max(1.5rem,calc(env(safe-area-inset-bottom,0px)-var(--termul-keyboard-height,0px)))]'
+          ? `${COMPOSER_PHONE_GUTTER_X} pl-[max(0.75rem,env(safe-area-inset-left,0px))] pr-[max(0.75rem,env(safe-area-inset-right,0px))]`
+          : CHAT_GUTTER_X,
+        !(startScreen && !isMobileShell) && 'pt-3',
+        // Phone/PWA: keep 1rem of air ABOVE the home indicator in standalone PWA
+        // (max(1.5rem, 34px) gave 0px gap above the 34px inset). While the keyboard
+        // is open it covers the inset, so the safe-area term clamps to 0.
+        isMobileShell
+          ? 'pb-[calc(1rem+max(0px,calc(env(safe-area-inset-bottom,0px)-var(--termul-keyboard-height,0px))))]'
           : !startScreen && 'pb-6',
         // The slash/mention menu overflows upward into the message list; lift
         // it above the list's jump-to-latest button (z-20).
@@ -733,6 +768,7 @@ export function ChatInputBar({
                   onRemove={removeAttachmentKeepFocus}
                   removeDisabled={disabled || sending}
                 />
+                {historyPosition && <ComposerHistoryHint {...historyPosition} />}
                 {/* Opens on focus: the body's height and the editor's place are
                   set by useComposerFold; the toolbar sits on the body's bottom. */}
                 <div

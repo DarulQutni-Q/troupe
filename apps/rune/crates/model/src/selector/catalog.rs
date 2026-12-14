@@ -174,8 +174,12 @@ impl PersistedCatalogs {
     }
 
     /// Records a completed read: the saved record, or `None` when nothing is saved.
+    /// A reply that a live persist overtook (the read is no longer in flight and the entry
+    /// is set) is older than the entry and is ignored.
     pub fn on_read(&mut self, config_id: &str, saved: Option<Value>) {
-        self.reading.remove(config_id);
+        if !self.reading.remove(config_id) && self.by_config.contains_key(config_id) {
+            return;
+        }
         self.by_config
             .insert(config_id.to_owned(), saved.filter(|v| !v.is_null()));
     }

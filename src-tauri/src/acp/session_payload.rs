@@ -261,6 +261,12 @@ pub struct MaterializedSessionPayload {
     /// are absent when no record carried any.
     #[serde(flatten)]
     pub controls: Option<SessionControls>,
+    /// A cursor page reached the first stored message (`Some(true)`), or a
+    /// page that still has older stored messages (`Some(false)`). Absent on a
+    /// full payload and on a tail. A page always serializes this flag,
+    /// including false, so a hidden-only page can keep scrolling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exhausted: Option<bool>,
 }
 
 /// The newest `commands_update` record's `availableCommands` and seq. The
@@ -348,6 +354,7 @@ pub fn materialize_session_payload(
         tool_calls,
         commands: last_command_list(records),
         controls: ControlsFold::of_records(records).controls(),
+        exhausted: None,
     }
 }
 
@@ -372,52 +379,105 @@ struct ToolSummaryFold {
     /// The first durable `claudeCode.parentToolUseId`.
     parent: Option<Value>,
     title: Option<String>,
-    content: Option<Value>,
+    content: Option<SummaryContent>,
     /// Subagent text written under this dispatch.
     messages: SubagentMessages,
     seq: u64,
     timestamp: u64,
 }
 
+/// The latest array `content` of a tool call. Only a subagent dispatch emits
+/// it, so a streaming scan of a long tool log keeps a reference to the line
+/// that carried it instead of the (often large) value, and resolves the
+/// dispatches' references once the fold is done.
+#[derive(Debug, Clone)]
+pub(crate) enum SummaryContent {
+    Value(Value),
+    /// `payload.<key>.content` of the JSONL line at `offset..offset + len`.
+    Line {
+        offset: u64,
+        len: u64,
+        key: &'static str,
+    },
+}
+
+/// The fields of one `toolCall`/`update` object the summary fold reads,
+/// borrowed from a parsed record or from a streaming scan's light parse.
+pub(crate) struct ToolSummaryFields<'a> {
+    pub tool_call_id: &'a str,
+    pub kind: Option<&'a Value>,
+    pub status: Option<&'a Value>,
+    pub locations: Option<&'a Value>,
+    pub diff_stat: Option<&'a Value>,
+    pub title: Option<&'a Value>,
+    /// Only array content (the fold ignores any other shape).
+    pub content: Option<SummaryContent>,
+    pub meta: Option<&'a Value>,
+}
+
 /// Newest restored tool calls kept per subagent.
 pub(crate) const MAX_RESTORED_CHILD_CALLS: usize = 100;
 
-/// Fold seq-sorted durable tool records into restored file-change summaries.
-///
-/// Mirrors the renderer's recovery fold (`installTransportRecovery`): a
-/// `tool_call` upserts by `toolCallId`, a `tool_call_update` folds into an
-/// already-seen id (updates for unknown ids are dropped), and per id the
-/// LATEST event carrying a field wins (`kind`, `status`, `locations`,
-/// `diffStat`, the subagent record) while `seq`/`timestamp` stay those of
-/// the first record. Only subagent dispatches and summaries whose final kind
-/// is edit/delete/move and that carry a path are emitted. Non-tool records are ignored, so callers may pass the full
-/// record set or just the tool-call log. Malformed fields degrade (skipped),
-/// never fail the fold.
-#[must_use]
-pub fn fold_tool_call_summaries(
-    records: &[PersistedEventRecord],
-) -> Vec<MaterializedToolCallSummary> {
-    let mut folds: Vec<ToolSummaryFold> = Vec::new();
-    let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    for record in records {
+/// Incremental form of [`fold_tool_call_summaries`]: feed seq-sorted records
+/// (or light-parsed tool fields) one at a time, then [`Self::finish`].
+#[derive(Default)]
+pub(crate) struct ToolSummaryFolder {
+    folds: Vec<ToolSummaryFold>,
+    index: std::collections::HashMap<String, usize>,
+}
+
+impl ToolSummaryFolder {
+    /// Fold one durable record (non-tool records are ignored).
+    pub(crate) fn push_record(&mut self, record: &PersistedEventRecord) {
         let key = match record.type_.as_str() {
             "tool_call" => "toolCall",
             "tool_call_update" => "update",
             "message_chunk" if is_subagent_chunk(&record.payload) => {
-                fold_subagent_text(&mut folds, &index, record);
-                continue;
+                fold_subagent_text(&mut self.folds, &self.index, record);
+                return;
             }
-            _ => continue,
+            _ => return,
         };
         let Some(tool) = record.payload.get(key).and_then(Value::as_object) else {
-            continue;
+            return;
         };
         let Some(tool_call_id) = tool.get("toolCallId").and_then(Value::as_str) else {
-            continue;
+            return;
         };
+        self.push_tool(
+            key == "toolCall",
+            ToolSummaryFields {
+                tool_call_id,
+                kind: tool.get("kind"),
+                status: tool.get("status"),
+                locations: tool.get("locations"),
+                diff_stat: tool.get("diffStat"),
+                title: tool.get("title"),
+                content: tool
+                    .get("content")
+                    .filter(|content| content.is_array())
+                    .map(|content| SummaryContent::Value(content.clone())),
+                meta: tool.get("_meta"),
+            },
+            record.seq,
+            record.recorded_at,
+        );
+    }
+
+    /// Fold one `toolCall` (`is_tool_call`) or `update` object.
+    pub(crate) fn push_tool(
+        &mut self,
+        is_tool_call: bool,
+        tool: ToolSummaryFields<'_>,
+        seq: u64,
+        recorded_at: u64,
+    ) {
+        let folds = &mut self.folds;
+        let index = &mut self.index;
+        let tool_call_id = tool.tool_call_id;
         let slot = match index.get(tool_call_id).copied() {
             Some(slot) => slot,
-            None if key == "toolCall" => {
+            None if is_tool_call => {
                 index.insert(tool_call_id.to_string(), folds.len());
                 folds.push(ToolSummaryFold {
                     tool_call_id: tool_call_id.to_string(),
@@ -430,34 +490,34 @@ pub fn fold_tool_call_summaries(
                     title: None,
                     content: None,
                     messages: SubagentMessages::default(),
-                    seq: record.seq,
-                    timestamp: record.recorded_at,
+                    seq,
+                    timestamp: recorded_at,
                 });
                 folds.len() - 1
             }
             // Renderer parity: an update for an unknown id is dropped.
-            None => continue,
+            None => return,
         };
         let fold = &mut folds[slot];
-        if let Some(kind) = tool.get("kind").and_then(Value::as_str) {
+        if let Some(kind) = tool.kind.and_then(Value::as_str) {
             fold.kind = Some(kind.to_string());
         }
-        if let Some(status) = tool.get("status").and_then(Value::as_str) {
+        if let Some(status) = tool.status.and_then(Value::as_str) {
             fold.status = Some(status.to_string());
         }
-        if let Some(locations) = summary_locations(tool.get("locations")) {
+        if let Some(locations) = summary_locations(tool.locations) {
             fold.locations = Some(locations);
         }
-        if let Some(diff_stat) = summary_diff_stat(tool.get("diffStat")) {
+        if let Some(diff_stat) = summary_diff_stat(tool.diff_stat) {
             fold.diff_stat = Some(diff_stat);
         }
-        if let Some(title) = tool.get("title").and_then(Value::as_str) {
+        if let Some(title) = tool.title.and_then(Value::as_str) {
             fold.title = Some(title.to_string());
         }
-        if let Some(content) = tool.get("content").filter(|content| content.is_array()) {
-            fold.content = Some(content.clone());
+        if let Some(content) = tool.content {
+            fold.content = Some(content);
         }
-        let meta = tool.get("_meta");
+        let meta = tool.meta;
         if let Some(subagent) = meta.and_then(|meta| meta.get(SUBAGENT_META_KEY)) {
             fold.subagent = Some(subagent.clone());
         }
@@ -478,6 +538,55 @@ pub fn fold_tool_call_summaries(
             }
         }
     }
+
+    /// Replace every [`SummaryContent::Line`] the finished fold emits (a
+    /// subagent dispatch's content) with the value `read` loads.
+    pub(crate) fn resolve_dispatch_content<E>(
+        &mut self,
+        mut read: impl FnMut(u64, u64, &'static str) -> std::result::Result<Option<Value>, E>,
+    ) -> std::result::Result<(), E> {
+        for fold in &mut self.folds {
+            if fold.subagent.is_none() {
+                continue;
+            }
+            if let Some(SummaryContent::Line { offset, len, key }) = fold.content {
+                fold.content = read(offset, len, key)?.map(SummaryContent::Value);
+            }
+        }
+        Ok(())
+    }
+
+    /// The restored summaries (see [`fold_tool_call_summaries`]). Content
+    /// still held as a line reference is dropped: resolve it first.
+    #[must_use]
+    pub(crate) fn finish(self) -> Vec<MaterializedToolCallSummary> {
+        finish_tool_summaries(self.folds)
+    }
+}
+
+/// Fold seq-sorted durable tool records into restored file-change summaries.
+///
+/// Mirrors the renderer's recovery fold (`installTransportRecovery`): a
+/// `tool_call` upserts by `toolCallId`, a `tool_call_update` folds into an
+/// already-seen id (updates for unknown ids are dropped), and per id the
+/// LATEST event carrying a field wins (`kind`, `status`, `locations`,
+/// `diffStat`, the subagent record) while `seq`/`timestamp` stay those of
+/// the first record. Only subagent dispatches and summaries whose final kind
+/// is edit/delete/move and that carry a path are emitted. Non-tool records are ignored, so callers may pass the full
+/// record set or just the tool-call log. Malformed fields degrade (skipped),
+/// never fail the fold.
+#[must_use]
+pub fn fold_tool_call_summaries(
+    records: &[PersistedEventRecord],
+) -> Vec<MaterializedToolCallSummary> {
+    let mut folder = ToolSummaryFolder::default();
+    for record in records {
+        folder.push_record(record);
+    }
+    folder.finish()
+}
+
+fn finish_tool_summaries(folds: Vec<ToolSummaryFold>) -> Vec<MaterializedToolCallSummary> {
     let dispatches: std::collections::HashSet<&str> = folds
         .iter()
         .filter(|fold| fold.subagent.is_some())
@@ -520,7 +629,10 @@ pub fn fold_tool_call_summaries(
                     locations: fold.locations.unwrap_or_default(),
                     diff_stat: fold.diff_stat,
                     title: None,
-                    content: fold.content,
+                    content: fold.content.and_then(|content| match content {
+                        SummaryContent::Value(value) => Some(value),
+                        SummaryContent::Line { .. } => None,
+                    }),
                     subagent_messages: fold.messages.finish(),
                     seq: fold.seq,
                     timestamp: fold.timestamp,
