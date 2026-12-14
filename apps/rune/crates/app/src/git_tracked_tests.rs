@@ -91,3 +91,11 @@ fn a_new_branch_is_copied_into_the_project_of_that_folder_only() {
     s.branch_synced("/w/nowhere", "ghost");
     assert_eq!(s.active_project().and_then(|p| p.client.git_branch.clone()).as_deref(), Some("topic"));
 }
+
+#[test]
+fn commit_is_not_offered_in_an_unlisted_managed_worktree() {
+    // `canCommit` starts with `!writesBlocked` (`use-git-actions.ts:284-290`).
+    let mut s = on_alpha();
+    s.session.git.summary = rune::TextEdit::new("fix");
+    assert!(!s.git_can_commit_in(GONE), "the commit buttons are disabled there");
+}

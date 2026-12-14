@@ -658,7 +658,9 @@ impl State {
         }
         let next = self.session.git.read.as_ref().map(|(_, at)| at + POLL_SECS).into_iter().chain(tab_next).reduce(f64::min);
         let trailing = self.session.git.due.iter().map(|(_, at)| at / 1000.0).reduce(f64::min);
-        [next, trailing].into_iter().flatten().reduce(f64::min)
+        // A tracked refresh's timeout wakes the loop on time, so a stuck read frees its slot.
+        let timeout = self.session.git.tracked_due.iter().map(|(_, at)| at / 1000.0).reduce(f64::min);
+        [next, trailing, timeout].into_iter().flatten().reduce(f64::min)
     }
 
     /// The working copies of the open Git tabs (`GitPanel cwd={tab.cwd}`), each once.
@@ -955,7 +957,9 @@ impl State {
     pub fn git_can_commit_in(&self, cwd: &str) -> bool {
         let context = self.session.git.cache.commit_context(cwd);
         let staged = context.map_or(0, |c| c.staged_count);
-        !self.git_summary(cwd).text.trim().is_empty()
+        // `canCommit` starts with `!writesBlocked` (`use-git-actions.ts:284-290`).
+        !self.git_write_blocked(cwd)
+            && !self.git_summary(cwd).text.trim().is_empty()
             && !self.session.git.committing
             && !self.session.git.generating
             && !self.session.git.pushing
