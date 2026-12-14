@@ -131,7 +131,7 @@ fn set_up_on_an_agent_without_a_config_installs_it_first() {
 /// (`partitionAuthMethods`, `auth-methods.ts`).
 fn method_kinds(methods: Value) -> Vec<(String, String)> {
     let mut s = loaded();
-    s.chat.acp.agents.insert("agent-live".into(), json!({ "id": "agent-live", "authMethods": methods }));
+    s.session.chat.acp.agents.insert("agent-live".into(), json!({ "id": "agent-live", "authMethods": methods }));
     s.auth_methods("agent-live").into_iter().map(|m| (m.id, m.kind)).collect()
 }
 

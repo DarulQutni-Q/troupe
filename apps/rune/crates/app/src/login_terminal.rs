@@ -95,6 +95,7 @@ impl State {
         // Project env, then the agent config's env, then the method's own (it is the auth flow's
         // contract and wins).
         let mut env: BTreeMap<String, String> = self
+            .session
             .projects
             .store
             .projects
