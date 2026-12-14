@@ -2829,7 +2829,7 @@ fn continuation_in_scope(
 #[cfg(test)]
 mod continued_from_tests;
 #[cfg(test)]
-pub(crate) use cursor_replay::{replay_reads, ReplayReads};
+pub(crate) use cursor_replay::replay_reads;
 #[cfg(test)]
 mod cursor_replay_tests;
 #[cfg(test)]
