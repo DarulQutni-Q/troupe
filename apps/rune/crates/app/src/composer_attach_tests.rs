@@ -805,7 +805,7 @@ fn a_picked_text_file_for_a_remote_host_is_embedded_not_linked_by_path() {
     let (mut s, host) = remote_chat(true, false);
     s.attach_paths(&host, &[dir.0.join("main.rs")]);
     assert!(staged(&s, &host).is_empty());
-    assert_eq!(toasts(&s), [NO_EMBED], "an agent that embeds nothing gets no path either");
+    assert_eq!(toasts(&s), [attach::NO_EMBED_REMOTE], "an agent that embeds nothing gets no path either, and no advice to link one");
 }
 
 #[test]

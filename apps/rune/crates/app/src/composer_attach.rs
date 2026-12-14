@@ -183,7 +183,10 @@ impl State {
     }
 
     fn toast_refusals(&mut self, refusals: &[&'static str]) {
+        let local = self.host_is_local();
         for title in attach::refusal_toasts(refusals) {
+            // A remote host cannot link by path, so its refusal drops that advice.
+            let title = if title == attach::NO_EMBED && !local { attach::NO_EMBED_REMOTE } else { title };
             self.toast_error(title, "");
         }
     }
