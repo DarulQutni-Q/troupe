@@ -290,6 +290,11 @@ fn classify_setup_error_matches_the_typescript_classifier() {
 fn missing_npx_executable_matches_the_typescript_classifier_on_every_shell() {
     let cases: Vec<(&str, Option<&str>, &str)> = vec![
         (
+            "agent initialize failed: Incoming transport closed\nagent stderr:\n/bin/bash: line 1: alpha: command not found\nsh: 1: beta: not found",
+            Some("npx"),
+            r#"{"category":"spawn","label":"Agent unavailable","detail":"npx started, but its package executable \"alpha\" was not found. The npx cache may be incomplete. Run `npm config get cache`, rename the `_npx` directory there as a backup, then retry."}"#,
+        ),
+        (
             "agent initialize failed: Incoming transport closed: {\n  \"reason\": \"incoming_transport_closed\",\n  \"method\": \"initialize\"\n}\nagent stderr:\n'codex-acp' is not recognized as an internal or external command,\noperable program or batch file.",
             Some("npx"),
             r#"{"category":"spawn","label":"Agent unavailable","detail":"npx started, but its package executable \"codex-acp\" was not found. The npx cache may be incomplete. Run `npm config get cache`, rename the `_npx` directory there as a backup, then retry."}"#,

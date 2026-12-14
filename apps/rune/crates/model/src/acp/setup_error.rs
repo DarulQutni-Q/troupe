@@ -177,39 +177,50 @@ fn cmd_not_recognized(message: &str) -> Option<String> {
 /// <bin>: command not found` (bash 4+ as sh), `sh: <bin>: command not
 /// found` (bash 3.2, macOS), also with a `bash:` / `dash:` or path shell name.
 fn sh_not_found(message: &str) -> Option<String> {
-    ["sh:", "bash:", "dash:"].iter().find_map(|shell| {
-        message.match_indices(shell).find_map(|(at, _)| {
-            let before = message[..at].chars().next_back();
-            if before.is_some_and(|c| !c.is_whitespace() && c != '/') {
-                return None;
-            }
-            let after_shell = &message[at + shell.len()..];
-            let mut rest = after_shell.trim_start_matches(char::is_whitespace);
-            if rest.len() == after_shell.len() {
-                return None;
-            }
-            let numbered = rest.strip_prefix("line ").unwrap_or(rest);
-            let digits = numbered.chars().take_while(char::is_ascii_digit).count();
-            if digits > 0 && numbered[digits..].starts_with(':') {
-                let after = &numbered[digits + 1..];
-                let trimmed = after.trim_start_matches(char::is_whitespace);
-                if trimmed.len() == after.len() {
-                    return None;
-                }
-                rest = trimmed;
-            }
-            let bin: String = rest
-                .chars()
-                .take_while(|c| !c.is_whitespace() && !matches!(c, ':' | '\'' | '"'))
-                .collect();
-            let after = rest[bin.len()..].strip_prefix(':')?.trim_start();
-            let after = after.strip_prefix("command ").unwrap_or(after);
-            let found = after
-                .strip_prefix("not found")
-                .is_some_and(|rest| rest.chars().next().is_none_or(|c| !word(c)));
-            (!bin.is_empty() && found).then_some(bin)
+    // The earliest match in the message wins, whichever shell wrote it, as
+    // the TypeScript regex does.
+    ["sh:", "bash:", "dash:"]
+        .iter()
+        .flat_map(|shell| {
+            message
+                .match_indices(shell)
+                .map(move |(at, _)| (at, *shell))
         })
-    })
+        .collect::<std::collections::BTreeMap<usize, &str>>()
+        .into_iter()
+        .find_map(|(at, shell)| sh_not_found_at(message, at, shell))
+}
+
+fn sh_not_found_at(message: &str, at: usize, shell: &str) -> Option<String> {
+    let before = message[..at].chars().next_back();
+    if before.is_some_and(|c| !c.is_whitespace() && c != '/') {
+        return None;
+    }
+    let after_shell = &message[at + shell.len()..];
+    let mut rest = after_shell.trim_start_matches(char::is_whitespace);
+    if rest.len() == after_shell.len() {
+        return None;
+    }
+    let numbered = rest.strip_prefix("line ").unwrap_or(rest);
+    let digits = numbered.chars().take_while(char::is_ascii_digit).count();
+    if digits > 0 && numbered[digits..].starts_with(':') {
+        let after = &numbered[digits + 1..];
+        let trimmed = after.trim_start_matches(char::is_whitespace);
+        if trimmed.len() == after.len() {
+            return None;
+        }
+        rest = trimmed;
+    }
+    let bin: String = rest
+        .chars()
+        .take_while(|c| !c.is_whitespace() && !matches!(c, ':' | '\'' | '"'))
+        .collect();
+    let after = rest[bin.len()..].strip_prefix(':')?.trim_start();
+    let after = after.strip_prefix("command ").unwrap_or(after);
+    let found = after
+        .strip_prefix("not found")
+        .is_some_and(|rest| rest.chars().next().is_none_or(|c| !word(c)));
+    (!bin.is_empty() && found).then_some(bin)
 }
 
 /// `npxDamagedCacheBin`: the package executable an npx child could not

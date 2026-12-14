@@ -97,8 +97,28 @@ fn valid_bin(bin: &str) -> Option<&str> {
     ok.then_some(bin)
 }
 
+/// npm/npx options that take the next argument as their value when written
+/// without `=`. Anything else starting with `-` is read as a flag.
+const VALUE_OPTIONS: [&str; 12] = [
+    "--registry",
+    "--cache",
+    "--userconfig",
+    "--globalconfig",
+    "--prefix",
+    "--loglevel",
+    "--workspace",
+    "-w",
+    "--node-options",
+    "--script-shell",
+    "--shell",
+    "--location",
+];
+
 /// Package specs npx installs for these launch args, in libnpmexec's terms:
 /// every `--package` / `-p` value, or else the first positional argument.
+/// Empty when the set cannot be read with certainty: `--call` / `-c` runs a
+/// shell line instead of a package bin, and local specs are hashed by npm
+/// after it resolves them, so a set containing one is never reduced.
 pub(super) fn npx_package_specs(args: &[String]) -> Vec<String> {
     let mut packages = Vec::new();
     let mut first_positional = None;
@@ -118,6 +138,13 @@ pub(super) fn npx_package_specs(args: &[String]) -> Vec<String> {
             packages.push(value.to_string());
             continue;
         }
+        if arg == "-c" || arg == "--call" || arg.starts_with("--call=") {
+            return Vec::new();
+        }
+        if VALUE_OPTIONS.contains(&arg.as_str()) {
+            iter.next();
+            continue;
+        }
         if arg.starts_with('-') {
             continue;
         }
@@ -127,9 +154,9 @@ pub(super) fn npx_package_specs(args: &[String]) -> Vec<String> {
     if packages.is_empty() {
         packages.extend(first_positional);
     }
-    // Directory and file specs are resolved by npm before hashing; this
-    // module does not repeat that, so it leaves them alone.
-    packages.retain(|spec| !looks_like_local_spec(spec));
+    if packages.iter().any(|spec| looks_like_local_spec(spec)) {
+        return Vec::new();
+    }
     packages
 }
 
@@ -142,22 +169,25 @@ fn looks_like_local_spec(spec: &str) -> bool {
         || spec.as_bytes().get(1) == Some(&b':')
 }
 
-/// libnpmexec's `_npx` entry name for `packages`.
+/// libnpmexec's `_npx` entry name for a single-package launch, which is how
+/// every built-in agent starts. npm sorts several specs with
+/// `localeCompare(b, 'en')`, which byte order does not reproduce, so a
+/// multi-package launch gets no name rather than a wrong one.
 pub(super) fn npx_entry_hash(packages: &[String]) -> Option<String> {
-    if packages.is_empty() {
+    let [spec] = packages else {
         return None;
-    }
-    let mut sorted: Vec<&str> = packages.iter().map(String::as_str).collect();
-    // npm sorts with `localeCompare(b, 'en')`. Byte order matches it for one
-    // spec, which is how every built-in agent launches.
-    sorted.sort_unstable();
-    let digest = Sha512::digest(sorted.join("\n").as_bytes());
+    };
+    let digest = Sha512::digest(spec.as_bytes());
     let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
     Some(hex[..NPX_HASH_LEN].to_string())
 }
 
-/// `_npx/<hash>` entries under `npx_roots` that exist for this launch, when
-/// the diagnostic names a missing package executable.
+/// This launch's `_npx/<hash>` location under each of `npx_roots`, when the
+/// diagnostic names a missing package executable. Roots where the entry
+/// exists come first, so the repair gate is taken on the entry that is
+/// there; a location whose entry another spawn just removed still counts,
+/// so that spawn's repair is found and retried. Bin ownership and the
+/// missing shim are checked under the gate, just before removal.
 pub(super) fn candidates(
     config: &AgentConfig,
     diagnostic: &str,
@@ -170,20 +200,10 @@ pub(super) fn candidates(
     let Some(hash) = npx_entry_hash(&packages) else {
         return Vec::new();
     };
-    npx_roots
-        .iter()
-        .map(|root| root.join(&hash))
-        .filter(|entry| entry.is_dir())
-        .filter(|entry| {
-            let owned = launch_owns_bin(entry, &packages, &bin);
-            if !owned {
-                log::info!(
-                    "[acp] npx self-heal: {bin} is not a bin of this launch's package; keeping {}",
-                    entry.display()
-                );
-            }
-            owned
-        })
+    let mut entries: Vec<PathBuf> = npx_roots.iter().map(|root| root.join(&hash)).collect();
+    entries.sort_by_key(|entry| !entry.is_dir());
+    entries
+        .into_iter()
         .map(|entry_dir| NpxCandidate {
             entry_dir,
             reason: NpxCorruptionReason::MissingBin,

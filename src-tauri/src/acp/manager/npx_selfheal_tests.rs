@@ -592,7 +592,7 @@ fn stale_broken_node_modules_failure_does_not_delete_repaired_entry() {
     let spawn_b_started = std::time::Instant::now();
 
     // Spawn A repairs the corrupt entry and repopulates it cleanly.
-    let first = heal_npx_cache_for_attempt(&config, &diag, spawn_a_started);
+    let first = heal_npx_cache_for_attempt(&config, &diag, spawn_a_started, None);
     assert!(matches!(first, Some(NpxHealDisposition::Removed(_))));
     assert!(!entry_dir.exists());
 
@@ -601,7 +601,7 @@ fn stale_broken_node_modules_failure_does_not_delete_repaired_entry() {
 
     // Spawn B arrives with its stale diagnostic from before Spawn A's repair:
     // it must NOT delete the freshly repaired entry, yet still signal a retry.
-    let second = heal_npx_cache_for_attempt(&config, &diag, spawn_b_started);
+    let second = heal_npx_cache_for_attempt(&config, &diag, spawn_b_started, None);
     assert!(matches!(
         second,
         Some(NpxHealDisposition::AlreadyRepaired(_))

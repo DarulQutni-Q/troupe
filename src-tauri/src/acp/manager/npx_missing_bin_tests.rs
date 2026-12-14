@@ -121,6 +121,11 @@ fn entry_hash_matches_real_npm() {
         Some("3ffa4a2c1859bbfd")
     );
     assert_eq!(npx_entry_hash(&[]), None);
+    // npm orders several specs with English collation; no name beats a wrong one.
+    assert_eq!(
+        npx_entry_hash(&["a-b@1".to_string(), "a_b@1".to_string()]),
+        None
+    );
 }
 
 #[test]
@@ -138,6 +143,35 @@ fn package_specs_follow_npx_argument_rules() {
         npx_package_specs(&args(&["--", "tool@3", "--flag"])),
         vec!["tool@3".to_string()]
     );
+    // A value-taking option's value is never read as the package.
+    assert_eq!(
+        npx_package_specs(&args(&[
+            "--registry",
+            "https://registry.npmjs.org",
+            "-y",
+            "pkg@1"
+        ])),
+        vec!["pkg@1".to_string()]
+    );
+    assert_eq!(
+        npx_package_specs(&args(&[
+            "--registry=https://registry.npmjs.org",
+            "-y",
+            "pkg@1"
+        ])),
+        vec!["pkg@1".to_string()]
+    );
+    // `--call` runs a shell line, not a package bin.
+    assert!(npx_package_specs(&args(&["-p", "pkg@1", "-c", "pkg --x"])).is_empty());
+    // A set with any local spec is never reduced to its registry specs.
+    assert!(npx_package_specs(&args(&[
+        "--package",
+        "./local-agent",
+        "--package",
+        "pkg@1",
+        "pkg"
+    ]))
+    .is_empty());
     // Local specs are hashed by npm after resolving them; skip rather than guess.
     assert!(npx_package_specs(&args(&["-y", "./local-agent"])).is_empty());
     assert!(npx_package_specs(&args(&["-y", r"C:\agents\x"])).is_empty());
@@ -270,6 +304,64 @@ fn reads_package_names_and_declared_bins() {
     );
     assert!(declared_bins(r#"{"name":"x"}"#, "x").is_empty());
     assert!(declared_bins("not json", "x").is_empty());
+}
+
+/// Two allowed cache roots hold the same launch's entry: only the one whose
+/// gate the caller holds is checked or removed.
+#[cfg(unix)]
+#[test]
+fn heals_only_the_entry_whose_gate_is_held() {
+    use crate::acp::manager::npx_selfheal::{heal_npx_cache_for_attempt, NpxHealDisposition};
+    use std::time::Instant;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cache_a = tmp.path().join("cache-a");
+    let home = tmp.path().join("home");
+    let cache_b = home.join(".npm");
+    let healthy = codex_entry(&cache_a, true);
+    let damaged = codex_entry(&cache_b, false);
+    let mut config = codex_config(&cache_a);
+    config
+        .env
+        .insert("HOME".to_string(), home.to_string_lossy().into_owned());
+
+    let held_a = fs::canonicalize(&healthy).expect("canonical a");
+    assert_eq!(
+        heal_npx_cache_for_attempt(&config, WINDOWS_REPORT, Instant::now(), Some(&held_a)),
+        None,
+        "holding A's gate never deletes B"
+    );
+    assert!(healthy.exists() && damaged.exists());
+
+    let held_b = fs::canonicalize(&damaged).expect("canonical b");
+    let outcome =
+        heal_npx_cache_for_attempt(&config, WINDOWS_REPORT, Instant::now(), Some(&held_b));
+    assert!(matches!(outcome, Some(NpxHealDisposition::Removed(_))));
+    assert!(healthy.exists() && !damaged.exists());
+}
+
+/// A spawn that failed before another spawn removed the entry still finds
+/// that repair once the entry is gone, and retries instead of giving up.
+#[test]
+fn a_concurrent_failure_sees_the_repair_after_the_entry_is_gone() {
+    use crate::acp::manager::npx_selfheal::{heal_npx_cache_for_attempt, NpxHealDisposition};
+    use std::time::Instant;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cache_dir = tmp.path().join("npm-cache");
+    let entry = codex_entry(&cache_dir, false);
+    let config = codex_config(&cache_dir);
+    let spawn_b_started = Instant::now();
+
+    let first = heal_npx_cache_for_attempt(&config, WINDOWS_REPORT, Instant::now(), None);
+    assert!(matches!(first, Some(NpxHealDisposition::Removed(_))));
+    assert!(!entry.exists());
+
+    let second = heal_npx_cache_for_attempt(&config, WINDOWS_REPORT, spawn_b_started, None);
+    assert!(
+        matches!(second, Some(NpxHealDisposition::AlreadyRepaired(_))),
+        "{second:?}"
+    );
 }
 
 #[cfg(unix)]

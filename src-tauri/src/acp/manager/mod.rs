@@ -1184,11 +1184,13 @@ impl AcpManager {
                 let _repair_gate = npx_selfheal::acquire_entry_gate(&canonical_target).await;
                 let heal_config = config.clone();
                 let heal_diagnostic = first_err.diagnostic;
+                let held_key = canonical_target.clone();
                 let disposition = match tokio::task::spawn_blocking(move || {
                     npx_selfheal::heal_npx_cache_for_attempt(
                         &heal_config,
                         &heal_diagnostic,
                         first_attempt_started,
+                        Some(&held_key),
                     )
                 })
                 .await

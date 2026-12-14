@@ -145,11 +145,13 @@ pub(super) fn find_valid_candidate_path(config: &AgentConfig, diagnostic: &str) 
 
 /// Inspect a failed `npx` spawn diagnostic under the per-entry repair gate,
 /// skipping deletion when another spawn already repaired the entry after
-/// `attempt_started`.
+/// `attempt_started`. With `gate_key`, only the entry whose gate the caller
+/// holds is checked or removed.
 pub(super) fn heal_npx_cache_for_attempt(
     config: &AgentConfig,
     diagnostic: &str,
     attempt_started: Instant,
+    gate_key: Option<&Path>,
 ) -> Option<NpxHealDisposition> {
     if !is_npx_command(&config.command) {
         return None;
@@ -177,8 +179,15 @@ pub(super) fn heal_npx_cache_for_attempt(
         return None;
     }
 
+    let packages = npx_missing_bin::npx_package_specs(&config.args);
     for candidate in candidates {
-        if let Ok(gate_key) = validate_candidate_location(&candidate.entry_dir, &allowed_roots) {
+        let location = validate_candidate_location(&candidate.entry_dir, &allowed_roots);
+        if let Some(held) = gate_key {
+            if location.as_deref() != Ok(held) {
+                continue;
+            }
+        }
+        if let Ok(gate_key) = location {
             if repaired_since(&gate_key, attempt_started) {
                 log::info!(
                     "[acp] npx self-heal: cache entry {} was already repaired after this spawn started; retrying without deleting",
@@ -187,7 +196,15 @@ pub(super) fn heal_npx_cache_for_attempt(
                 return Some(NpxHealDisposition::AlreadyRepaired(gate_key));
             }
         }
-        match validate_candidate(&candidate, &allowed_roots) {
+        let validated = validate_candidate(&candidate, &allowed_roots).and_then(|target| {
+            match candidate.missing_bin.as_deref() {
+                Some(bin) if !npx_missing_bin::launch_owns_bin(&target, &packages, bin) => {
+                    Err("the missing bin is not one this launch's package declares")
+                }
+                _ => Ok(target),
+            }
+        });
+        match validated {
             Ok(canonical_target) => match std::fs::remove_dir_all(&canonical_target) {
                 Ok(()) => {
                     record_repaired(&canonical_target, Instant::now());
@@ -228,7 +245,7 @@ pub(super) fn heal_npx_cache_for_attempt(
 /// Returns `Some(NpxHealOutcome)` only when a directory was actually removed.
 #[cfg(test)]
 pub(super) fn heal_npx_cache(config: &AgentConfig, diagnostic: &str) -> Option<NpxHealOutcome> {
-    match heal_npx_cache_for_attempt(config, diagnostic, Instant::now()) {
+    match heal_npx_cache_for_attempt(config, diagnostic, Instant::now(), None) {
         Some(NpxHealDisposition::Removed(outcome)) => Some(outcome),
         Some(NpxHealDisposition::AlreadyRepaired(_)) | None => None,
     }
