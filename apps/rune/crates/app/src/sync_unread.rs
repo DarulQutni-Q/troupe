@@ -42,7 +42,7 @@ impl State {
 
     /// Whether a read of the key is on the wire.
     fn shared_read_in_flight(&self, shared: Shared) -> bool {
-        self.sync.pending.values().any(|p| matches!(p, Pending::ReadShared(s) if *s == shared))
+        self.session.sync.pending.values().any(|p| matches!(p, Pending::ReadShared(s) if *s == shared))
     }
 
     fn request_shared_read(&mut self, shared: Shared) {
@@ -56,12 +56,12 @@ impl State {
             log::warn!("[app] not writing {}: it was never read", shared.host_key());
             return;
         };
-        let first = !self.sync.unread.contains_key(&shared);
+        let first = !self.session.sync.unread.contains_key(&shared);
         let key = shared.host_key();
-        match self.sync.unread.get_mut(&shared) {
+        match self.session.sync.unread.get_mut(&shared) {
             Some(held) => held.latest = data,
             None => {
-                self.sync.unread.insert(shared, Unread { latest: data, baseline });
+                self.session.sync.unread.insert(shared, Unread { latest: data, baseline });
             }
         }
         let coming = self.shared_read_in_flight(shared);
@@ -80,7 +80,7 @@ impl State {
     /// A read of a shared key landed: the value goes to its screen, with the user's held
     /// changes laid over it, and the held write goes out over the revision just read.
     pub(crate) fn shared_read_settled(&mut self, shared: Shared, fresh: Option<Value>) {
-        let Some(held) = self.sync.unread.remove(&shared) else {
+        let Some(held) = self.session.sync.unread.remove(&shared) else {
             return self.shared_loaded(shared, fresh);
         };
         let merged = merge_held(fresh.as_ref(), &held);
@@ -95,7 +95,7 @@ impl State {
     /// A read of a shared key failed. A held write stays held; the next write to the key (or
     /// the next link) reads again, so a host that is down is not asked in a loop.
     pub(crate) fn shared_read_failed(&mut self, shared: Shared, code: &str) {
-        if !self.sync.unread.contains_key(&shared) || code == CLOSED {
+        if !self.session.sync.unread.contains_key(&shared) || code == CLOSED {
             return;
         }
         self.toast_error(

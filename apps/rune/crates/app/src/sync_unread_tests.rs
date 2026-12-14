@@ -12,7 +12,7 @@ const SHORTCUTS: &str = "shared/lww/settings/keyboard-shortcuts";
 
 /// The call numbers of the reads of `key`, oldest first.
 fn reads(s: &State, key: &str) -> Vec<u64> {
-    s.sync
+    s.session.sync
         .sent
         .iter()
         .filter_map(|c| match c {
@@ -24,7 +24,7 @@ fn reads(s: &State, key: &str) -> Vec<u64> {
 
 /// The `(baseRevision, data)` of each write of `key`, oldest first.
 fn writes(s: &State, key: &str) -> Vec<(Value, Value)> {
-    s.sync
+    s.session.sync
         .sent
         .iter()
         .filter_map(|c| match c {
@@ -72,7 +72,7 @@ fn a_write_to_an_unread_key_is_held_with_a_toast_and_a_new_read() {
     assert!(writes(&s, SETTINGS).is_empty(), "never written without a base revision");
     assert_eq!(toasts(&s), ["Could not save the settings"]);
     assert_eq!(reads(&s, SETTINGS).len(), 2, "the read is asked for again");
-    assert_eq!(s.sync.unread[&Shared::AppSettings].latest["terminalFontSize"], json!(17));
+    assert_eq!(s.session.sync.unread[&Shared::AppSettings].latest["terminalFontSize"], json!(17));
 }
 
 #[test]
@@ -88,7 +88,7 @@ fn the_read_landing_writes_the_held_value_over_the_fresh_revision() {
     assert_eq!(data["colorTheme"], json!("nord"), "the host's value for a field the user did not touch");
     assert_eq!(s.settings.get("colorTheme"), &json!("nord"));
     assert_eq!(s.settings.get("terminalFontSize"), &json!(17));
-    assert!(s.sync.unread.is_empty());
+    assert!(s.session.sync.unread.is_empty());
 }
 
 #[test]
@@ -113,7 +113,7 @@ fn a_write_while_the_boot_read_is_still_out_waits_for_it_without_a_toast() {
     assert!(writes(&s, SETTINGS).is_empty());
     assert_eq!(reads(&s, SETTINGS), [4], "the boot read is the read that is coming");
     assert!(toasts(&s).is_empty());
-    assert!(s.sync.unread.contains_key(&Shared::AppSettings));
+    assert!(s.session.sync.unread.contains_key(&Shared::AppSettings));
     answer(&mut s, 4, 5, hosts_record());
     let sent = writes(&s, SETTINGS);
     let (base, data) = sent.last().expect("written");
@@ -145,7 +145,7 @@ fn a_dropped_link_keeps_the_held_value_without_a_toast() {
     let before = toasts(&s).len();
     fail(&mut s, call, crate::sync::CLOSED);
     assert_eq!(toasts(&s).len(), before);
-    assert!(s.sync.unread.contains_key(&Shared::AppSettings));
+    assert!(s.session.sync.unread.contains_key(&Shared::AppSettings));
 }
 
 #[test]
@@ -169,7 +169,7 @@ fn the_pinned_commands_and_agent_configs_keep_their_own_unread_handling() {
     let mut s = connected();
     s.write_shared(Shared::PinnedCommands, json!(["a"]));
     s.write_shared(Shared::AcpAgents, json!([]));
-    assert!(s.sync.unread.is_empty(), "their screens queue or refuse the edit themselves");
+    assert!(s.session.sync.unread.is_empty(), "their screens queue or refuse the edit themselves");
     assert!(toasts(&s).is_empty());
 }
 
