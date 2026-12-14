@@ -448,12 +448,12 @@ impl State {
     /// `load-failed`, and `startHeaderCreate` and `startCreateIn` toast it).
     pub(crate) fn explorer_listed(&mut self, dir: String, result: Result<Vec<Entry>, String>) {
         let waiting = result.is_err()
-            && matches!(&self.explorer.tree.inline, Some(model::explorer::Inline::Create { parent, .. }) if *parent == dir)
-            && !matches!(self.explorer.tree.listings.get(&dir), Some(model::explorer::Listing::Ready(_)));
-        self.explorer.step(Event::Listed { dir: dir.clone(), result });
+            && matches!(&self.session.explorer.tree.inline, Some(model::explorer::Inline::Create { parent, .. }) if *parent == dir)
+            && !matches!(self.session.explorer.tree.listings.get(&dir), Some(model::explorer::Listing::Ready(_)));
+        self.session.explorer.step(Event::Listed { dir: dir.clone(), result });
         if waiting {
             log::warn!("[explorer] the create target {dir} could not be opened");
-            self.explorer.step(Event::CancelInline);
+            self.session.explorer.step(Event::CancelInline);
             self.toasts.push(self.now, ToastKind::Error, TARGET_FAILED, Some(TARGET_FAILED_BODY));
         }
     }

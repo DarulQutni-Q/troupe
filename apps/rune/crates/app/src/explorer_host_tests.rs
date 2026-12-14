@@ -566,12 +566,12 @@ fn an_opener_press_on_a_remote_host_opens_nothing_and_on_the_local_host_opens_on
 fn a_new_file_in_a_folder_that_will_not_list_toasts_and_opens_no_input() {
     use crate::explorer_host::{TARGET_FAILED, TARGET_FAILED_BODY};
     let mut s = State::default();
-    s.explorer.step(Tree::Root(Some("/w/alpha".into())));
-    s.explorer.step(Tree::Listed { dir: "/w/alpha".into(), result: Ok(vec![]) });
-    s.explorer.step(Tree::StartCreate { parent: Some("/w/alpha/src".into()), kind: model::explorer::Kind::File });
-    assert!(s.explorer.tree.inline.is_some(), "the row waits on the folder's listing");
+    s.session.explorer.step(Tree::Root(Some("/w/alpha".into())));
+    s.session.explorer.step(Tree::Listed { dir: "/w/alpha".into(), result: Ok(vec![]) });
+    s.session.explorer.step(Tree::StartCreate { parent: Some("/w/alpha/src".into()), kind: model::explorer::Kind::File });
+    assert!(s.session.explorer.tree.inline.is_some(), "the row waits on the folder's listing");
     s.explorer_listed("/w/alpha/src".into(), Err("denied".into()));
-    assert!(s.explorer.tree.inline.is_none(), "no input row opens in a folder that is not on screen");
+    assert!(s.session.explorer.tree.inline.is_none(), "no input row opens in a folder that is not on screen");
     let toasts: Vec<_> = s.toasts.visible().iter().map(|t| (t.title.clone(), t.description.clone())).collect();
     assert_eq!(toasts, [(TARGET_FAILED.to_owned(), Some(TARGET_FAILED_BODY.to_owned()))]);
     assert_eq!(TARGET_FAILED, "Could not open the target directory");
@@ -581,12 +581,12 @@ fn a_new_file_in_a_folder_that_will_not_list_toasts_and_opens_no_input() {
 #[test]
 fn a_listing_that_answers_in_time_opens_the_row_and_a_refresh_failure_stays_silent() {
     let mut s = State::default();
-    s.explorer.step(Tree::Root(Some("/w/alpha".into())));
-    s.explorer.step(Tree::Listed { dir: "/w/alpha".into(), result: Ok(vec![]) });
-    s.explorer.step(Tree::StartCreate { parent: Some("/w/alpha/src".into()), kind: model::explorer::Kind::Folder });
+    s.session.explorer.step(Tree::Root(Some("/w/alpha".into())));
+    s.session.explorer.step(Tree::Listed { dir: "/w/alpha".into(), result: Ok(vec![]) });
+    s.session.explorer.step(Tree::StartCreate { parent: Some("/w/alpha/src".into()), kind: model::explorer::Kind::Folder });
     s.explorer_listed("/w/alpha/src".into(), Ok(vec![]));
-    assert!(s.explorer.tree.inline.is_some());
+    assert!(s.session.explorer.tree.inline.is_some());
     s.explorer_listed("/w/alpha/src".into(), Err("flaky".into()));
-    assert!(s.explorer.tree.inline.is_some(), "a refresh of a listed folder fails silently, as in React");
+    assert!(s.session.explorer.tree.inline.is_some(), "a refresh of a listed folder fails silently, as in React");
     assert!(s.toasts.visible().is_empty());
 }

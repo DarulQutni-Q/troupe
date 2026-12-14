@@ -22,7 +22,7 @@ fn shown(local: bool, code: &str) -> bool {
     s.host_switcher.active_host_id = model::remote_cache::LOCAL_HOST_ID.to_owned();
     s.host_switcher.is_local_supervised = local;
     s.open_file(PATH);
-    s.editors.step(Event::Loaded { path: PATH.to_owned(), result: Err((code.to_owned(), "gone".to_owned())) });
+    s.session.editors.step(Event::Loaded { path: PATH.to_owned(), result: Err((code.to_owned(), "gone".to_owned())) });
     let rt = runtime_with(s, (1280.0, 800.0));
     assert!(present(&rt, "editor-copy-path"), "Copy Path is always there");
     present(&rt, "editor-reveal")
