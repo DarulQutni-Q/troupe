@@ -36,7 +36,7 @@ impl State {
     pub(crate) fn branch_synced(&mut self, cwd: &str, name: &str) {
         let key = normalize_path(cwd);
         let ids: Vec<String> = self
-            .projects
+            .session.projects
             .store
             .projects
             .iter()

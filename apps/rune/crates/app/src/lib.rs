@@ -210,7 +210,6 @@ mod git_diff;
 #[cfg(test)]
 mod git_diff_tests;
 mod git_generate;
-mod git_diff_pane;
 mod git_gate;
 mod git_tracked;
 mod git_history;

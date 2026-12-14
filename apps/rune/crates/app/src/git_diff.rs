@@ -205,8 +205,8 @@ fn hunk_annotation(s: &State, t: &'static Tokens, view_id: &str, cwd: &str, path
         }
     };
     let label = format!("{verb} hunk");
-    let whole = gated(s, t, whole);
     let whole = hunk::button(t, &label, &label, busy).key(format!("git-hunk-{view_id}-{index}")).on_press(press(action.patch.clone()));
+    let whole = gated(s, t, whole);
     let mut bar = row().w_full().h(24.0).items_center().gap(8.0).pl(64.0).child(whole);
     if let Some(selected) = hunk::selected(&diff.view, action, path, staged) {
         let label = format!("{verb} selected lines");
