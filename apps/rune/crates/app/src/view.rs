@@ -165,6 +165,8 @@ fn screen(s: &State, t: &'static Tokens, cx: &mut Cx<State>, caption: Caption, l
         // `ComuConsentCardHost` mounts outside the router, so a consent stays answerable here.
         // No chat draws on this screen: every pending card goes to the corner.
         crate::consent_host::corner(s, t, phone, window, true, layer);
+        // The update toast draws here too, so its Install has its confirm here as well.
+        crate::updater_toast::confirm(s, t, layer);
         toaster(s, t, phone, layer);
         return root.child(banded(screen, caption));
     }
@@ -187,6 +189,8 @@ fn screen(s: &State, t: &'static Tokens, cx: &mut Cx<State>, caption: Caption, l
     }
     if let Some(screen) = crate::offline_host_view::offline_screen(s, t, phone, layer) {
         crate::settings_view::build(s, t, phone, window, caption.titlebar, layer);
+        // Settings opens here, and About's Install asks first.
+        crate::updater_toast::confirm(s, t, layer);
         return root.child(banded(screen, caption));
     }
     if let Route::NotFound(path) = &s.route {

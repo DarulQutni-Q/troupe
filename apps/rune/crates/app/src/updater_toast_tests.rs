@@ -223,6 +223,24 @@ fn the_confirm_draws_react_words_and_installs_on_the_next_poll() {
 }
 
 #[test]
+fn the_confirm_asked_from_settings_about_draws_above_settings() {
+    let mut s = state();
+    s.updater.phase = Phase::Ready { version: "0.7.1".into() };
+    s.open_settings(Some("about"));
+    let mut rt = runtime_with(s, (1280.0, 800.0));
+    rt.update_if(|s, _| {
+        s.updater_install_ask();
+        true
+    });
+    rt.frame(0.016);
+    assert!(rt.find("settings-window").is_some(), "Settings is open under the confirm");
+    // About's Install asks first; the confirm's button takes the press, not the page under it.
+    tap(&mut rt, "confirm");
+    assert!(!rt.state.overlays.is_open(INSTALL_CONFIRM));
+    assert!(rt.state.updater.toasts.install_confirmed);
+}
+
+#[test]
 fn a_failed_install_says_so_in_a_toast() {
     let mut s = state();
     s.updater.phase = Phase::Ready { version: "0.7.1".into() };
