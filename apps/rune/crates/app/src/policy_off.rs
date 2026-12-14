@@ -26,7 +26,7 @@ impl State {
     pub(crate) fn policy_off_halted(&mut self) {
         if self.first_run.gate != Gate::Off
             && matches!(self.first_run.auth, AuthGate::Ok | AuthGate::NetworkError)
-            && matches!(&self.status, client::link::Status::Halted { code, .. } if code == policy_off::CODE)
+            && matches!(&self.session.status, client::link::Status::Halted { code, .. } if code == policy_off::CODE)
         {
             self.policy_off_flag("the link");
         }

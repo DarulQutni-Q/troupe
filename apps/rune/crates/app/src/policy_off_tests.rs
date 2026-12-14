@@ -133,7 +133,7 @@ fn a_link_halted_for_policy_brings_the_gate_up() {
     s.first_run_replied(Ask::Health, Ok(json!({ "status": "ok" })));
     s.first_run_replied(Ask::Projects { submitted: false }, Err(HttpError::Network("blip".into())));
     assert_eq!(s.first_run.auth, AuthGate::NetworkError);
-    s.status = client::link::Status::Halted { code: "REMOTE_POLICY_OFF".into(), message: "off".into() };
+    s.session.status = client::link::Status::Halted { code: "REMOTE_POLICY_OFF".into(), message: "off".into() };
     s.first_run_tick(0.0);
     assert_eq!(s.first_run.auth, AuthGate::PolicyOff);
 }
