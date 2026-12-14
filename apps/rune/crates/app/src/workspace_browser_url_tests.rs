@@ -188,3 +188,15 @@ fn closing_a_restored_tab_before_it_is_shown_forgets_its_page() {
     s.close_browser_runtime(USER);
     assert!(s.browser.restored.is_empty());
 }
+
+#[test]
+fn a_restored_tab_not_shown_yet_keeps_its_saved_page_when_the_record_is_written() {
+    let mut s = reloaded(record_with_tab(USER, Some("https://example.com/saved")));
+    assert!(s.browser.session.tabs.get(USER).is_none(), "no session yet");
+    s.open_browser_tab(None, None);
+    s.persist_workspace();
+    let written = writes(&s).pop().expect("written");
+    let tabs = saved_tabs(&written);
+    let saved = tabs.iter().find(|(id, _)| id == USER).expect("the restored tab is saved");
+    assert_eq!(saved.1.as_deref(), Some("https://example.com/saved"));
+}

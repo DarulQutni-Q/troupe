@@ -74,10 +74,10 @@ pub(super) fn marks<S: 'static>(ctx: &Ctx<'_, S>, tab: &Tab) -> Option<El> {
                 .center()
                 .child(icon(&i::SQUARE, 10.0).color(c.destructive).a11y_hidden());
             button = if stop.pending {
-                button.disabled(true).opacity(0.5)
+                button.disabled(true).opacity(0.5).focusable(false)
             } else {
                 // A press here stops the agent and leaves the tab as it was (`stopPropagation`).
-                button.on_press(move |s: &mut S| {
+                button.focusable(true).on_press(move |s: &mut S| {
                     lens(s).requests.push(Request::StopBrowserAgent { session_id: session.clone() });
                 })
             };

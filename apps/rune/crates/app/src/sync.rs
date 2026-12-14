@@ -1545,8 +1545,12 @@ impl State {
         }
         // The browser session's page of each browser tab (`serializePaneTree`).
         if let Some(layout) = record.pane_layout.as_mut() {
+            // A tab whose session has not started yet keeps the page it was restored at.
             let session = &self.browser.session.tabs;
-            persistence::pane_tree::with_browser_urls(layout, &|id| session.get(id).map(|tab| tab.url.clone()));
+            let restored = &self.browser.restored;
+            persistence::pane_tree::with_browser_urls(layout, &|id| {
+                session.get(id).map(|tab| tab.url.clone()).or_else(|| restored.get(id).cloned())
+            });
         }
         let value = persistence::js_numbers(serde_json::to_value(record).unwrap_or(Value::Null));
         if self.session.sync.written.get(&project_id) == Some(&value) {
