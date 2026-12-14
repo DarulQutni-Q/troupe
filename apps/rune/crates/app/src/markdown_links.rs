@@ -29,7 +29,16 @@ pub(crate) fn editor_on_link() -> OnLink<State> {
 }
 
 /// A note's link hook. A bare path in a note's prose is linked too, but React's `NoteCard`
-/// only links a written URL, so a file link asks nothing.
+/// only links a written `http`, `https` or `mailto` URL, so any other link asks nothing.
 pub(crate) fn bind_note_links(hooks: &mut Hooks<State>) {
-    hooks.on_link = Rc::new(|s: &mut State, target, _tx| s.confirm_markdown_link(target, false));
+    hooks.on_link = Rc::new(|s: &mut State, target, _tx| match target {
+        LinkTarget::Url(url) if !note_links_url(&url) => log::info!("[link] a note link that is not http, https or mailto is not opened"),
+        target => s.confirm_markdown_link(target, false),
+    });
+}
+
+/// The schemes `NoteCard` renders as a link.
+fn note_links_url(url: &str) -> bool {
+    let scheme = url.split_once(':').map(|(scheme, _)| scheme.to_ascii_lowercase());
+    matches!(scheme.as_deref(), Some("http" | "https" | "mailto"))
 }

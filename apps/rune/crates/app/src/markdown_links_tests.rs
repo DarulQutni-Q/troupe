@@ -49,3 +49,14 @@ fn a_second_press_while_one_waits_asks_nothing_more() {
     on_link(&mut s, classify("https://b.example"), &mut Tx::default());
     assert_eq!(s.session.chat.link_confirm.as_deref(), Some("https://a.example"));
 }
+
+#[test]
+fn a_note_asks_only_for_the_links_notecard_renders() {
+    let mut hooks = Hooks::<State>::default();
+    bind_note_links(&mut hooks);
+    let mut s = loaded();
+    (hooks.on_link)(&mut s, classify("ssh://example.com"), &mut Tx::default());
+    assert!(s.session.chat.link_confirm.is_none(), "NoteCard shows an ssh: target as plain text");
+    (hooks.on_link)(&mut s, classify("mailto:a@example.com"), &mut Tx::default());
+    assert_eq!(s.session.chat.link_confirm.as_deref(), Some("mailto:a@example.com"));
+}

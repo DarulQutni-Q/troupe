@@ -567,3 +567,18 @@ fn a_link_press_in_the_document_view_reaches_the_apps_link_hook() {
     (inert.on_link)(&mut Editors::default(), classify("https://example.com"), &mut rune::Tx::default());
     assert_eq!(seen.borrow().len(), 1);
 }
+
+#[test]
+fn the_document_view_hands_its_confirm_the_href_as_written() {
+    use crate::markdown::{LinkTarget, link_target};
+
+    let on_link: crate::markdown::OnLink<Editors> = std::rc::Rc::new(|_, _, _| {});
+    assert!(super::markdown::hooks::<Editors>("/p/a.md", None, Some(&on_link)).href_as_written);
+    assert!(!super::markdown::hooks::<Editors>("/p/a.md", None, None).href_as_written);
+    // `createExternalLinkClickExtension` confirms the pressed href, query and fragment kept.
+    assert_eq!(link_target("./report.html?view=print#section", true), LinkTarget::Url("./report.html?view=print#section".into()));
+    assert_eq!(link_target("file:///tmp/a.md", true), LinkTarget::Url("file:///tmp/a.md".into()));
+    assert_eq!(link_target("#intro", true), LinkTarget::Fragment("intro".into()), "a fragment stays inside the document");
+    // Chat keeps classifying: a relative link names a file.
+    assert_eq!(link_target("./report.html?view=print", false), LinkTarget::File("./report.html".into()));
+}

@@ -175,6 +175,7 @@ pub(super) fn hooks<S>(path: &str, images: Option<&super::Images>, on_link: Opti
     let mut hooks = crate::markdown::Hooks::default();
     if let Some(on_link) = on_link {
         hooks.on_link = on_link.clone();
+        hooks.href_as_written = true;
     }
     if let Some(images) = images.cloned() {
         let file = path.to_owned();
