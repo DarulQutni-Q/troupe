@@ -140,11 +140,16 @@ impl State {
     }
 
     /// After a failed read reset the key's screen (to the defaults), the held changes stay and
-    /// the next write's changes count against what the screen shows now.
+    /// the next write's changes count against what the screen shows now, held or not.
     pub(crate) fn unread_rebase(&mut self, shared: Shared) {
         let Some(screen) = self.unread_screen(shared) else { return };
-        if let Some(held) = self.session.sync.unread.get_mut(&shared) {
-            held.shown = screen;
+        match self.session.sync.unread.get_mut(&shared) {
+            Some(held) => held.shown = screen,
+            // Nothing held yet: the first write's changes count against the reset screen, not
+            // against a snapshot taken before the failure (an in-place host switch).
+            None => {
+                self.session.sync.unread_screens.insert(shared, screen);
+            }
         }
     }
 
@@ -156,6 +161,11 @@ impl State {
                 self.session.sync.unread_screens.insert(shared, screen);
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn request_read_for_test(&mut self, shared: Shared) {
+        self.request_shared_read(shared);
     }
 
     /// The link is live again: a held key whose read was dropped with the old link is read again.

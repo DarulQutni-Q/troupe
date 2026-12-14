@@ -269,3 +269,27 @@ fn after_a_host_switch_only_the_users_edit_is_held_not_the_previous_hosts_values
     assert_eq!(held.set_field("editorAutoSave"), Some(&json!(true)));
     assert_eq!(held.set_field("terminalFontSize"), None, "the previous host's value is not an edit");
 }
+
+#[test]
+fn a_failed_read_before_the_first_edit_after_a_host_switch_refreshes_the_snapshot() {
+    let mut s = connected();
+    answer(&mut s, 4, 3, hosts_record());
+    s.set_setting("terminalFontSize", json!(20));
+    // An in-place switch: the reads reset with host A's 20 on screen.
+    s.session.sync = Default::default();
+    s.unread_note_screens();
+    s.request_read_for_test(Shared::AppSettings);
+    let call = *reads(&s, SETTINGS).last().expect("host B's read");
+    fail(&mut s, call, "internal");
+    // The failed read put the screen back on the defaults; then the user edits autosave.
+    s.set_setting("editorAutoSave", json!(true));
+    let held = &s.session.sync.unread[&Shared::AppSettings];
+    assert_eq!(held.set_field("terminalFontSize"), None, "the reset font size is not an edit");
+    let call = *reads(&s, SETTINGS).last().expect("read again");
+    let mut host_b = model::settings::defaults();
+    host_b.insert("terminalFontSize".into(), json!(18));
+    answer(&mut s, call, 4, Value::Object(host_b));
+    let (_, data) = writes(&s, SETTINGS).last().cloned().expect("written");
+    assert_eq!(data["terminalFontSize"], json!(18), "host B keeps its font size");
+    assert_eq!(data["editorAutoSave"], json!(true));
+}
