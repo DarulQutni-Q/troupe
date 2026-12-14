@@ -116,7 +116,7 @@ impl State {
             ..TerminalSpawnOptions::default()
         };
         let payload = serde_json::to_value(options).unwrap_or(Value::Null);
-        let call = self.session.terms.session_request(WebTerminalRequestType::Spawn, payload);
+        let call = self.session.terms.ledgered_request(WebTerminalRequestType::Spawn, payload);
         self.session.terms.sessions.spawn(call, &project, None);
         log::info!("[agent-auth] opening a login terminal for {agent_id} with method '{method_id}'");
         self.agent_auth.login.runs.insert(agent_id.to_owned(), Run { host: host.clone(), config_id: config_id.to_owned(), call, pty: None });

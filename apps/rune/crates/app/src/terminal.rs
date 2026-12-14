@@ -162,6 +162,11 @@ impl TerminalUi {
         self.request(kind, payload, false)
     }
 
+    /// A ledgered call: the host requires a `commandId` on it (a spawn), so a reconnect resends it.
+    pub(crate) fn ledgered_request(&mut self, kind: WebTerminalRequestType, payload: Value) -> CallId {
+        self.request(kind, payload, true)
+    }
+
     fn request(&mut self, kind: WebTerminalRequestType, payload: Value, ledgered: bool) -> CallId {
         let call = self.call();
         self.send(Command::Call { call, kind, payload, ledgered });

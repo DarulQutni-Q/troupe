@@ -113,6 +113,22 @@ fn pressing_a_terminal_method_spawns_the_agent_with_the_methods_args_and_env() {
 }
 
 #[test]
+fn the_login_spawn_is_ledgered_so_the_host_accepts_its_command_id() {
+    let (mut s, host) = signed_out();
+    s.selector_sign_in(&host, CONFIG, "terminal-login", None);
+
+    let ledgered: Vec<bool> = s.session.terms
+        .sent
+        .iter()
+        .filter_map(|c| match c {
+            Command::Call { kind: WebTerminalRequestType::Spawn, ledgered, .. } => Some(*ledgered),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ledgered, vec![true], "the host rejects an unledgered spawn with INVALID_COMMAND_ID");
+}
+
+#[test]
 fn the_login_terminal_opens_as_a_named_tab_and_exit_zero_authenticates_then_reads_the_models_again() {
     let (mut s, host) = opened();
     assert_eq!(s.session.terms.names.get("pty-1").map(String::as_str), Some("Sign in \u{2014} Devin"));
