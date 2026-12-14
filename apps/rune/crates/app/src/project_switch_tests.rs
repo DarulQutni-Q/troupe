@@ -15,14 +15,14 @@ fn alpha_with_terminal() -> State {
     let mut s = showing_alpha();
     s.apply(read_reply(8, Value::Null));
     s.apply(read_reply(9, Value::Null));
-    s.workspace.step(model::workspace::Event::AddTerminalTab("t1".into(), None));
-    assert_eq!(s.workspace.project(), Some("p-a"));
+    s.session.workspace.step(model::workspace::Event::AddTerminalTab("t1".into(), None));
+    assert_eq!(s.session.workspace.project(), Some("p-a"));
     s
 }
 
 /// The workspace record read the last pick sent.
 fn last_read(s: &State) -> u64 {
-    s.sync
+    s.session.sync
         .sent
         .iter()
         .rev()
@@ -34,11 +34,11 @@ fn last_read(s: &State) -> u64 {
 }
 
 fn tab_ids(s: &State) -> Vec<String> {
-    model::workspace::leaves(s.workspace.root()).iter().flat_map(|l| l.tabs.iter().map(|t| t.id().to_owned())).collect()
+    model::workspace::leaves(s.session.workspace.root()).iter().flat_map(|l| l.tabs.iter().map(|t| t.id().to_owned())).collect()
 }
 
 fn kills(s: &State) -> usize {
-    s.sync.sent.iter().filter(|c| matches!(c, Command::Call { kind: WsRequestType::KillAgent, .. } | Command::Call { kind: WsRequestType::CloseSession, .. })).count()
+    s.session.sync.sent.iter().filter(|c| matches!(c, Command::Call { kind: WsRequestType::KillAgent, .. } | Command::Call { kind: WsRequestType::CloseSession, .. })).count()
 }
 
 #[test]
@@ -62,7 +62,7 @@ fn a_quick_switch_shows_nothing() {
     s.apply(read_reply(call, Value::Null));
     let call = last_read(&s);
     s.apply(read_reply(call, Value::Null));
-    assert_eq!(s.workspace.project(), Some("p-b"));
+    assert_eq!(s.session.workspace.project(), Some("p-b"));
     assert_eq!(s.project_switch_tick(10.0 + DELAY * 2.0), (false, None));
     assert!(!s.project_switch.visible, "the pill never showed");
 }
@@ -144,9 +144,9 @@ fn a_failed_read_goes_back_to_the_shown_project_and_toasts() {
         call,
         result: Err(troupe_protocol::ws::WsError { code: "INTERNAL".into(), message: "disk full".into(), details: None }),
     });
-    assert_eq!(s.projects.store.active_project_id, "p-a", "the pick is undone");
-    assert_eq!(s.workspace.project(), Some("p-a"));
-    assert_eq!(s.sync.reading, None, "no read is left waiting");
+    assert_eq!(s.session.projects.store.active_project_id, "p-a", "the pick is undone");
+    assert_eq!(s.session.workspace.project(), Some("p-a"));
+    assert_eq!(s.session.sync.reading, None, "no read is left waiting");
     assert_eq!(s.project_switch_pending(), None);
     let toast = s.toasts.visible().last().expect("a toast");
     assert_eq!(s.toasts.visible().len(), toasts + 1);
@@ -168,7 +168,7 @@ fn a_failed_read_on_first_boot_opens_a_fresh_tree_with_no_toast() {
         call: 8,
         result: Err(troupe_protocol::ws::WsError { code: "INTERNAL".into(), message: "disk full".into(), details: None }),
     });
-    assert_eq!(s.workspace.project(), Some("p-a"));
+    assert_eq!(s.session.workspace.project(), Some("p-a"));
     assert_eq!(s.toasts.visible().len(), toasts);
 }
 
@@ -183,6 +183,6 @@ fn a_failure_of_a_superseded_pick_is_none_of_the_users_business() {
         call: first,
         result: Err(troupe_protocol::ws::WsError { code: "INTERNAL".into(), message: "disk full".into(), details: None }),
     });
-    assert_eq!(s.projects.store.active_project_id, "p-c", "the newer pick stays");
+    assert_eq!(s.session.projects.store.active_project_id, "p-c", "the newer pick stays");
     assert_eq!(s.toasts.visible().len(), toasts);
 }

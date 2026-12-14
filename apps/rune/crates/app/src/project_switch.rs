@@ -33,7 +33,7 @@ impl State {
     /// The project a switch is loading: it is selected, and its tree is not the one shown.
     pub(crate) fn project_switch_pending(&self) -> Option<&str> {
         let active = self.active_project()?;
-        (self.workspace.project() != Some(active.id.as_str())).then_some(active.id.as_str())
+        (self.session.workspace.project() != Some(active.id.as_str())).then_some(active.id.as_str())
     }
 
     /// Each poll: start timing a newly pending switch (a newer pick restarts the delay), show
@@ -69,14 +69,14 @@ impl State {
     /// and the caller opens a fresh tree or ignores the answer.
     pub(crate) fn project_switch_failed(&mut self, project_id: &str) -> bool {
         let still_picked = self.active_project().map(|p| p.id.as_str()) == Some(project_id);
-        let Some(committed) = self.workspace.project().map(str::to_owned).filter(|c| c != project_id) else {
+        let Some(committed) = self.session.workspace.project().map(str::to_owned).filter(|c| c != project_id) else {
             return false;
         };
         if !still_picked {
             return false;
         }
         log::warn!("[project-switch] switch to a project failed; going back to the shown project");
-        self.sync.reading = None;
+        self.session.sync.reading = None;
         self.toast_error(FAILED, "");
         self.projects_step(model::projects::Event::SelectProject(committed));
         true

@@ -1147,7 +1147,7 @@ impl State {
                         Pending::ReadTerminals { project_id, record },
                     );
                 }
-                Err(e) if self.sync.reading.as_deref() == Some(project_id.as_str()) && self.project_switch_failed(&project_id) => {
+                Err(e) if self.session.sync.reading.as_deref() == Some(project_id.as_str()) && self.project_switch_failed(&project_id) => {
                     log::warn!("[app] reading the workspace of {project_id} failed: {}; the switch went back", e.code);
                 }
                 Err(e) => {
