@@ -1,7 +1,7 @@
 //! `replay_after` with a cursor reads the logs backward to the cursor: the
 //! same records as a full read, failing closed on a corrupt line it visits.
 
-use super::cursor_replay::{load_jsonl_after, replay_reads};
+use super::cursor_replay::{forget_order_verdict, load_jsonl_after, replay_reads};
 use super::*;
 use serde_json::json;
 use std::io::Write;
@@ -119,6 +119,66 @@ async fn cursor_read_cost_follows_the_replay_not_the_log() {
     assert!(
         read < total / 4,
         "a 10-record catch-up read {read} of {total} bytes"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// After a host restart no order verdict is cached: the first cursor read
+/// checks the log's order once (a seq-only scan of the whole log), later
+/// reads, and reads after more appends, cost only the tail.
+#[tokio::test]
+async fn the_order_check_runs_once_then_reads_follow_the_replay() {
+    let (root, persistence, sid) = session("restart-cost", 600).await;
+    let paths = [MESSAGES_FILE, TOOL_CALLS_FILE].map(|file| log_path(&persistence, &sid, file));
+    let total: u64 = paths
+        .iter()
+        .map(|path| fs::metadata(path).unwrap().len())
+        .sum();
+    for path in &paths {
+        forget_order_verdict(path);
+    }
+
+    let before = replay_reads(&sid);
+    assert_eq!(persistence.replay_after(&sid, 590).unwrap().len(), 10);
+    let first = replay_reads(&sid).bytes - before.bytes;
+    assert!(
+        first >= total,
+        "the first read checks the whole log: {first} of {total}"
+    );
+    assert!(
+        first < total + total / 4,
+        "and then only the tail: {first} of {total}"
+    );
+
+    let before = replay_reads(&sid);
+    assert_eq!(persistence.replay_after(&sid, 590).unwrap().len(), 10);
+    let second = replay_reads(&sid).bytes - before.bytes;
+    assert!(
+        second < total / 4,
+        "a cached verdict reads only the tail: {second} of {total}"
+    );
+
+    for seq in 601..=606 {
+        persistence
+            .enqueue_event(record(
+                &sid,
+                seq,
+                "message_chunk",
+                json!({"text": "z".repeat(500)}),
+            ))
+            .unwrap();
+    }
+    persistence.flush_session(&sid).await.unwrap();
+    let before = replay_reads(&sid);
+    let tail = persistence.replay_after(&sid, 600).unwrap();
+    assert_eq!(
+        tail.iter().map(|record| record.seq).collect::<Vec<_>>(),
+        (601..=606).collect::<Vec<_>>()
+    );
+    let after_append = replay_reads(&sid).bytes - before.bytes;
+    assert!(
+        after_append < total / 4,
+        "appends keep the verdict: {after_append} of {total}"
     );
     fs::remove_dir_all(root).unwrap();
 }

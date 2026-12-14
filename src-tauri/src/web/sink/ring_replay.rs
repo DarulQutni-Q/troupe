@@ -13,7 +13,7 @@
 //! `sessions` lock registration takes, so no barrier is needed: an event
 //! published after this check lands after registration and arrives live.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -23,7 +23,7 @@ use tracing::{debug, info};
 use crate::web::ws::SequencedEvent;
 
 use super::fanout::Gaps;
-use super::session_log::{missing_seq_ranges, SessionState};
+use super::session_log::SessionState;
 use super::{ClientId, EventStream, LogHead, ReplayResult, StreamItem, WsRelaySink};
 
 /// What a subscribe answers: the client id, its stream, the replay outcome
@@ -38,18 +38,30 @@ pub(super) fn ring_covering(
     state: &SessionState,
     cursor: u64,
 ) -> Option<BTreeMap<u64, SequencedEvent>> {
-    if state.events.is_empty() || cursor.checked_add(1)? < state.base_seq {
+    let start = cursor.checked_add(1)?;
+    if state.events.is_empty() || start < state.base_seq {
         return None;
     }
-    let by_seq: BTreeMap<u64, SequencedEvent> = state
+    // Check coverage on the seqs alone: this runs under the global
+    // `sessions` lock, so a ring that cannot serve the cursor must not clone
+    // its events first.
+    let held: HashSet<u64> = state
         .events
         .iter()
-        .filter(|event| event.seq > cursor)
-        .map(|event| (event.seq, event.clone()))
+        .map(|event| event.seq)
+        .filter(|seq| *seq > cursor)
         .collect();
-    missing_seq_ranges(cursor, state.last_seq, &by_seq)
-        .is_empty()
-        .then_some(by_seq)
+    if !(start..=state.last_seq).all(|seq| held.contains(&seq)) {
+        return None;
+    }
+    Some(
+        state
+            .events
+            .iter()
+            .filter(|event| event.seq > cursor)
+            .map(|event| (event.seq, event.clone()))
+            .collect(),
+    )
 }
 
 /// Turn ids of the `prompt_complete` records among `events`, for the
