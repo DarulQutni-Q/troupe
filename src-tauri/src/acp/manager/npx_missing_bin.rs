@@ -97,8 +97,8 @@ fn valid_bin(bin: &str) -> Option<&str> {
     ok.then_some(bin)
 }
 
-/// npm/npx options that take the next argument as their value when written
-/// without `=`. Anything else starting with `-` is read as a flag.
+/// npm/npx options known to take the next argument as their value when
+/// written without `=`.
 const VALUE_OPTIONS: [&str; 12] = [
     "--registry",
     "--cache",
@@ -112,6 +112,24 @@ const VALUE_OPTIONS: [&str; 12] = [
     "--script-shell",
     "--shell",
     "--location",
+];
+
+/// npx/npm flags known to take no value. Any other option written without
+/// `=` may take the next argument (npm reads `--fetch-retries 5` that way),
+/// so it makes the package unreadable and inference is declined.
+const BOOLEAN_FLAGS: [&str; 12] = [
+    "-y",
+    "--yes",
+    "--no",
+    "-q",
+    "--quiet",
+    "-s",
+    "--silent",
+    "-d",
+    "--offline",
+    "--prefer-offline",
+    "--prefer-online",
+    "--ignore-scripts",
 ];
 
 /// Package specs npx installs for these launch args, in libnpmexec's terms:
@@ -146,6 +164,12 @@ pub(super) fn npx_package_specs(args: &[String]) -> Vec<String> {
             continue;
         }
         if arg.starts_with('-') {
+            let known_flag = BOOLEAN_FLAGS.contains(&arg.as_str())
+                || arg.starts_with("--no-")
+                || (arg.starts_with("--") && arg.contains('='));
+            if !known_flag {
+                return Vec::new();
+            }
             continue;
         }
         first_positional = Some(arg.clone());

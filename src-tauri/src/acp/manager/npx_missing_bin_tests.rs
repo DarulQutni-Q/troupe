@@ -161,6 +161,13 @@ fn package_specs_follow_npx_argument_rules() {
         ])),
         vec!["pkg@1".to_string()]
     );
+    // An option whose value handling is unknown may consume the next
+    // argument (`--fetch-retries 5`), so inference is declined.
+    assert!(npx_package_specs(&args(&["--fetch-retries", "5", "-y", "pkg@1"])).is_empty());
+    assert_eq!(
+        npx_package_specs(&args(&["--fetch-retries=5", "--no-audit", "-y", "pkg@1"])),
+        vec!["pkg@1".to_string()]
+    );
     // `--call` runs a shell line, not a package bin.
     assert!(npx_package_specs(&args(&["-p", "pkg@1", "-c", "pkg --x"])).is_empty());
     // A set with any local spec is never reduced to its registry specs.
