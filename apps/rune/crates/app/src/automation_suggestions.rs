@@ -38,59 +38,59 @@ pub enum SuggestFetch {
 impl State {
     /// The open suggestion with `fingerprint`, from the panel's list.
     pub(crate) fn panel_suggestion(&self, fingerprint: &str) -> Option<&Suggestion> {
-        self.automations.suggested.list.data.as_ref()?.iter().find(|s| s.fingerprint == fingerprint)
+        self.session.automations.suggested.list.data.as_ref()?.iter().find(|s| s.fingerprint == fingerprint)
     }
 
     /// Keeps the list read for the project the panel shows: read when the project or the
     /// setting turns on, dropped when it turns off, and the saved snoozes read once first.
     pub(crate) fn panel_suggestions_sync(&mut self) {
-        let Some(project) = self.automations.project.clone() else { return };
+        let Some(project) = self.session.automations.project.clone() else { return };
         if !self.suggestions_on() {
-            self.automations.suggested = SuggestedUi::default();
+            self.session.automations.suggested = SuggestedUi::default();
             return;
         }
-        if self.strips.snoozes_read == SnoozeRead::Unasked {
+        if self.session.strips.snoozes_read == SnoozeRead::Unasked {
             self.read_snoozes();
         }
-        if self.automations.suggested.list.key.as_deref() != Some(&project) {
+        if self.session.automations.suggested.list.key.as_deref() != Some(&project) {
             self.panel_suggestions_load(&project);
         }
     }
 
     fn panel_suggestions_load(&mut self, project: &str) {
-        let request = self.automations.next();
-        self.automations.suggested.list.start(project, request);
+        let request = self.session.automations.next();
+        self.session.automations.suggested.list.start(project, request);
         let call = Call::ListSuggestions { project_id: project.to_owned(), timezone: user_timezone() };
         self.automation_send(call, AutoFetch::Suggest(SuggestFetch::List { project: project.to_owned(), request }));
     }
 
     /// `suggestions.reload()`: read again, when the panel asks at all.
     pub(crate) fn panel_suggestions_reload(&mut self) {
-        let Some(project) = self.automations.project.clone() else { return };
-        if self.suggestions_on() && self.automations.suggested.list.key.is_some() {
+        let Some(project) = self.session.automations.project.clone() else { return };
+        if self.suggestions_on() && self.session.automations.suggested.list.key.is_some() {
             self.panel_suggestions_load(&project);
         }
     }
 
     /// The suggestions the section draws: this project's, not snoozed here.
     pub(crate) fn panel_suggestions_open(&self) -> Vec<&Suggestion> {
-        let (Some(project), Some(list)) = (self.automations.project.as_deref(), self.automations.suggested.list.data.as_ref()) else {
+        let (Some(project), Some(list)) = (self.session.automations.project.as_deref(), self.session.automations.suggested.list.data.as_ref()) else {
             return Vec::new();
         };
-        if self.automations.suggested.list.key.as_deref() != Some(project) || !self.suggestions_on() {
+        if self.session.automations.suggested.list.key.as_deref() != Some(project) || !self.suggestions_on() {
             return Vec::new();
         }
-        open(list, project, &self.strips.snoozes, crate::ids::now_ms())
+        open(list, project, &self.session.strips.snoozes, crate::ids::now_ms())
     }
 
     /// Whether an answer is in flight (`busy`).
     pub(crate) fn panel_suggestions_busy(&self) -> bool {
-        self.automations.suggested.dismissing.is_some() || self.strips.offers.is_busy(PANEL_KEY)
+        self.session.automations.suggested.dismissing.is_some() || self.session.strips.offers.is_busy(PANEL_KEY)
     }
 
     /// Create automation: the same launch as a chat's card; the host's accept follows it.
     pub(crate) fn panel_suggestion_create(&mut self, fingerprint: &str) {
-        let (Some(project), Some(s)) = (self.automations.project.clone(), self.panel_suggestion(fingerprint).cloned()) else { return };
+        let (Some(project), Some(s)) = (self.session.automations.project.clone(), self.panel_suggestion(fingerprint).cloned()) else { return };
         if self.panel_suggestions_busy() || !self.writes_admitted() {
             return;
         }
@@ -100,18 +100,18 @@ impl State {
 
     /// Not now: local to this device, so a read-only server keeps it.
     pub(crate) fn panel_suggestion_later(&mut self, fingerprint: &str) {
-        let (Some(project), true) = (self.automations.project.clone(), !self.panel_suggestions_busy()) else { return };
+        let (Some(project), true) = (self.session.automations.project.clone(), !self.panel_suggestions_busy()) else { return };
         self.snooze_suggestion(&project, fingerprint);
         self.panel_suggestions_reload();
     }
 
     /// Don't suggest this again: the host forgets it; the section re-reads once it did.
     pub(crate) fn panel_suggestion_dismiss(&mut self, fingerprint: &str) {
-        let Some(project) = self.automations.project.clone() else { return };
+        let Some(project) = self.session.automations.project.clone() else { return };
         if self.panel_suggestions_busy() || !self.writes_admitted() {
             return;
         }
-        self.automations.suggested.dismissing = Some(fingerprint.to_owned());
+        self.session.automations.suggested.dismissing = Some(fingerprint.to_owned());
         let call = Call::DismissSuggestion { project_id: project.clone(), fingerprint: fingerprint.to_owned() };
         self.automation_send(call, AutoFetch::Suggest(SuggestFetch::Dismiss { project, fingerprint: fingerprint.to_owned() }));
     }
@@ -119,7 +119,7 @@ impl State {
     pub(crate) fn suggest_replied(&mut self, fetch: SuggestFetch, result: Result<serde_json::Value, HttpError>) {
         match fetch {
             SuggestFetch::List { project, request } => {
-                if self.automations.suggested.list.key.as_deref() != Some(&project) {
+                if self.session.automations.suggested.list.key.as_deref() != Some(&project) {
                     return;
                 }
                 let parsed = match result {
@@ -130,10 +130,10 @@ impl State {
                         Err(why)
                     }
                 };
-                self.automations.suggested.list.land(request, parsed);
+                self.session.automations.suggested.list.land(request, parsed);
             }
             SuggestFetch::Dismiss { project, fingerprint } => {
-                let ui = &mut self.automations.suggested;
+                let ui = &mut self.session.automations.suggested;
                 if ui.dismissing.as_deref() == Some(&fingerprint) {
                     ui.dismissing = None;
                 }

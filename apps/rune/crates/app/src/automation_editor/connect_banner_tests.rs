@@ -16,7 +16,7 @@ fn editor(size: (f32, f32)) -> Runtime<State> {
     let mut s = on_alpha();
     answer_all(&mut s, &host);
     s.automation_edit();
-    s.automations.editor.as_mut().expect("editor").flow.size = [size.0, size.1];
+    s.session.automations.editor.as_mut().expect("editor").flow.size = [size.0, size.1];
     let mut rt = Runtime::new(s, crate::view, size, rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt.frame(0.016);
@@ -38,7 +38,7 @@ fn graph() -> model::automations::Graph {
     let mut s = on_alpha();
     answer_all(&mut s, &host);
     s.automation_edit();
-    s.automations.editor.as_ref().expect("editor").draft.doc.graph.clone()
+    s.session.automations.editor.as_ref().expect("editor").draft.doc.graph.clone()
 }
 
 #[test]
@@ -73,16 +73,16 @@ fn escape_drops_the_edge_and_the_banner_with_it() {
     rt.frame(0.3);
     rt.frame(0.32);
     assert!(!present(&rt, "automation-connect-banner"));
-    assert!(rt.state.automations.editor.as_ref().unwrap().flow.connecting().is_none());
+    assert!(rt.state.session.automations.editor.as_ref().unwrap().flow.connecting().is_none());
 }
 
 #[test]
 fn the_banners_cancel_drops_the_edge() {
     let mut rt = editor((1280.0, 800.0));
     start_drawing(&mut rt, "check", "true");
-    assert!(rt.state.automations.editor.as_ref().unwrap().flow.connecting().is_some());
+    assert!(rt.state.session.automations.editor.as_ref().unwrap().flow.connecting().is_some());
     rt.state.automation_cancel_connect();
-    assert!(rt.state.automations.editor.as_ref().unwrap().flow.connecting().is_none());
+    assert!(rt.state.session.automations.editor.as_ref().unwrap().flow.connecting().is_none());
 }
 
 #[test]

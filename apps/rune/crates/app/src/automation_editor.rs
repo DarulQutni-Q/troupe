@@ -281,7 +281,7 @@ impl State {
 
     /// The connect banner's Cancel: an edge being drawn is dropped.
     pub fn automation_cancel_connect(&mut self) {
-        if let Some(editor) = self.automations.editor.as_mut()
+        if let Some(editor) = self.session.automations.editor.as_mut()
             && editor.flow.cancel_connect()
         {
             log::info!("[automations] cancelled drawing an edge");

@@ -30,7 +30,7 @@ fn on_extract() -> State {
 }
 
 fn spec(s: &State) -> (String, Option<String>) {
-    let editor = s.automations.editor.as_ref().expect("editor");
+    let editor = s.session.automations.editor.as_ref().expect("editor");
     match &editor.draft.doc.graph.node("extract").expect("extract").spec {
         NodeSpec::Agent { agent_id, model, .. } => (agent_id.clone(), model.clone()),
         other => panic!("not an agent: {other:?}"),
@@ -40,7 +40,7 @@ fn spec(s: &State) -> (String, Option<String>) {
 #[test]
 fn opening_an_agent_step_lists_the_agents_and_shows_them_loading_until_they_land() {
     let s = on_extract();
-    let sent: Vec<String> = s.automations.unsent.iter().map(|(_, r)| r.path.clone()).collect();
+    let sent: Vec<String> = s.session.automations.unsent.iter().map(|(_, r)| r.path.clone()).collect();
     assert!(sent.contains(&"/api/automation-agents".to_owned()), "{sent:?}");
     let mut rt = runtime_with(s, (1280.0, 800.0));
     assert!(present(&rt, "automation-agent-trigger") && present(&rt, "automation-model-trigger"));
@@ -60,7 +60,7 @@ fn a_step_that_is_not_an_agent_lists_nothing() {
     answer_all(&mut s, &host);
     s.automation_edit();
     s.automation_inspect(Some("fetch".into()));
-    assert!(s.automations.unsent.iter().all(|(_, r)| r.path != "/api/automation-agents"));
+    assert!(s.session.automations.unsent.iter().all(|(_, r)| r.path != "/api/automation-agents"));
 }
 
 #[test]
@@ -70,10 +70,10 @@ fn picking_another_agent_stores_it_and_clears_the_model() {
     assert_eq!(spec(&s), ("claude".into(), Some("sonnet".into())));
     s.agent_pick(1);
     assert_eq!(spec(&s), ("codex".into(), None), "commit({{ ...spec, agent_id, model: null }})");
-    assert_eq!(s.automations.editor.as_ref().unwrap().draft.pending_ops().len(), 1);
+    assert_eq!(s.session.automations.editor.as_ref().unwrap().draft.pending_ops().len(), 1);
     // Picking what is already saved is no edit.
     s.agent_pick(1);
-    assert_eq!(s.automations.editor.as_ref().unwrap().draft.pending_ops().len(), 1);
+    assert_eq!(s.session.automations.editor.as_ref().unwrap().draft.pending_ops().len(), 1);
 }
 
 #[test]
@@ -100,7 +100,7 @@ fn an_empty_list_says_how_to_get_agents() {
 #[test]
 fn a_failed_list_names_the_error_and_retry_lists_again() {
     let mut s = on_extract();
-    for (tag, _) in std::mem::take(&mut s.automations.unsent) {
+    for (tag, _) in std::mem::take(&mut s.session.automations.unsent) {
         if let crate::automations::AutoFetch::Agents { .. } = tag {
             s.automation_replied(tag, Err(HttpError::Refused { status: 500, code: "IO".into(), message: "disk full".into() }));
         }
@@ -110,31 +110,31 @@ fn a_failed_list_names_the_error_and_retry_lists_again() {
     assert!(texts(&rt).iter().any(|t| t == "Could not list the agents: disk full"), "{:?}", texts(&rt));
     assert!(present(&rt, "automation-agents-retry"));
     tap(&mut rt, "automation-agents-retry");
-    let sent: Vec<String> = rt.state.automations.unsent.iter().map(|(_, r)| r.path.clone()).collect();
+    let sent: Vec<String> = rt.state.session.automations.unsent.iter().map(|(_, r)| r.path.clone()).collect();
     assert!(sent.contains(&"/api/automation-agents".to_owned()), "{sent:?}");
     // A reply of another shape is a failure too, not an empty list.
     answer_all(&mut rt.state, &|_, _| json!({ "agents": [] }));
-    assert!(matches!(rt.state.automations.agents.known, model::automations::agents::KnownAgents::Failed(_)));
+    assert!(matches!(rt.state.session.automations.agents.known, model::automations::agents::KnownAgents::Failed(_)));
 }
 
 #[test]
 fn only_the_latest_list_reply_lands() {
     let mut s = on_extract();
-    let first = std::mem::take(&mut s.automations.unsent);
+    let first = std::mem::take(&mut s.session.automations.unsent);
     s.agents_load();
     for (tag, _) in first {
         if let crate::automations::AutoFetch::Agents { .. } = tag {
             s.automation_replied(tag, Ok(json!([{ "agent_id": "stale", "name": "Stale" }])));
         }
     }
-    assert_eq!(s.automations.agents.known, model::automations::agents::KnownAgents::Loading);
+    assert_eq!(s.session.automations.agents.known, model::automations::agents::KnownAgents::Loading);
 }
 
 #[test]
 fn the_model_picker_lists_the_agents_live_models_and_default_clears_it() {
     let mut s = on_extract();
     answer_all(&mut s, &agents_host);
-    s.chat.acp.agent_options_cache.insert(
+    s.session.chat.acp.agent_options_cache.insert(
         "claude".into(),
         json!({ "models": { "currentModelId": "sonnet", "availableModels": [{ "modelId": "sonnet", "name": "Sonnet" }, { "modelId": "opus", "name": "Opus" }] } }),
     );
@@ -162,7 +162,7 @@ fn a_saved_model_the_agent_does_not_list_stays_and_an_unknown_list_says_to_run_i
 fn the_models_saved_on_this_device_fill_in_when_no_chat_has_run() {
     let mut s = on_extract();
     answer_all(&mut s, &agents_host);
-    s.composer.selector.catalogs.on_persisted("claude", json!({ "models": { "availableModels": [{ "modelId": "sonnet", "name": "Sonnet (saved)" }] } }));
+    s.session.composer.selector.catalogs.on_persisted("claude", json!({ "models": { "availableModels": [{ "modelId": "sonnet", "name": "Sonnet (saved)" }] } }));
     let mut rt = runtime_with(s, (1280.0, 800.0));
     rt.frame(0.1);
     assert!(texts(&rt).iter().any(|t| t == "Sonnet (saved)"), "{:?}", texts(&rt));

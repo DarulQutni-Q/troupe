@@ -33,19 +33,19 @@ impl State {
     /// `useKnownAgents`: list the agents again, as a form that mounts does. The agent's saved
     /// model list is read from this device too, so the model picker has its options.
     pub(crate) fn agents_load(&mut self) {
-        self.automations.agents.known = KnownAgents::Loading;
-        let request = self.automations.next();
-        self.automations.agents.request = request;
+        self.session.automations.agents.known = KnownAgents::Loading;
+        let request = self.session.automations.next();
+        self.session.automations.agents.request = request;
         log::info!("[automations] listing the agents");
         self.automation_send(Call::ListAgents, AutoFetch::Agents { request });
     }
 
     /// The reply to [`Self::agents_load`]; a superseded one is dropped.
     pub(crate) fn agents_replied(&mut self, request: u64, result: Result<Value, HttpError>) {
-        if request != self.automations.agents.request {
+        if request != self.session.automations.agents.request {
             return;
         }
-        self.automations.agents.known = match decode::<Vec<KnownAgent>>("list_agents", result) {
+        self.session.automations.agents.known = match decode::<Vec<KnownAgent>>("list_agents", result) {
             Ok(agents) => {
                 log::info!("[automations] listed {} agents", agents.len());
                 KnownAgents::Ready(agents)
@@ -56,9 +56,9 @@ impl State {
 
     /// The models of `agent_id`: its chats' live list when there is one, else the saved one.
     fn agent_models(&self, agent_id: &str) -> Vec<Choice> {
-        let live = self.chat.acp.agent_options_cache.get(agent_id).and_then(|entry| entry.get("models"));
+        let live = self.session.chat.acp.agent_options_cache.get(agent_id).and_then(|entry| entry.get("models"));
         let saved = self
-            .composer
+            .session.composer
             .selector
             .catalogs
             .by_config
@@ -74,7 +74,7 @@ impl State {
     }
 
     fn agent_spec(&self) -> Option<(String, Option<String>)> {
-        let editor = self.automations.editor.as_ref()?;
+        let editor = self.session.automations.editor.as_ref()?;
         let id = editor.inspected.as_deref()?;
         match &editor.draft.doc.graph.node(id)?.spec {
             NodeSpec::Agent { agent_id, model, .. } => Some((agent_id.clone(), model.clone())),
@@ -85,11 +85,11 @@ impl State {
     /// The Agent picker's pick: another agent, and no model (`commit({ ...spec, agent_id, model: null })`).
     pub(crate) fn agent_pick(&mut self, index: usize) {
         let Some((value, _)) = self.agent_spec() else { return };
-        let picker = agent_picker(&self.automations.agents.known, &value);
+        let picker = agent_picker(&self.session.automations.agents.known, &value);
         let Some(picked) = picked_agent(&picker, index, &value).map(str::to_owned) else { return };
         log::info!("[automations] picked another agent for the step");
         self.agent_models_read(&picked);
-        let Some(id) = self.automations.editor.as_ref().and_then(|e| e.inspected.clone()) else { return };
+        let Some(id) = self.session.automations.editor.as_ref().and_then(|e| e.inspected.clone()) else { return };
         self.automation_set_spec(&id, |spec| {
             if let NodeSpec::Agent { agent_id, model, .. } = spec {
                 *agent_id = picked;
@@ -103,7 +103,7 @@ impl State {
         let Some((agent_id, value)) = self.agent_spec() else { return };
         let picker = model_picker(&agent_id, &self.agent_models(&agent_id), value.as_deref());
         let Some(picked) = picked_model(&picker, index, value.as_deref()).map(|m| m.map(str::to_owned)) else { return };
-        let Some(id) = self.automations.editor.as_ref().and_then(|e| e.inspected.clone()) else { return };
+        let Some(id) = self.session.automations.editor.as_ref().and_then(|e| e.inspected.clone()) else { return };
         self.automation_set_spec(&id, |spec| {
             if let NodeSpec::Agent { model, .. } = spec {
                 *model = picked;
@@ -179,7 +179,7 @@ pub fn pickers(
     agent_id: &str,
     model: Option<&str>,
 ) -> El {
-    let agent = agent_picker(&s.automations.agents.known, agent_id);
+    let agent = agent_picker(&s.session.automations.agents.known, agent_id);
     let models = model_picker(agent_id, &s.agent_models(agent_id), model);
     let agent = choice_field(t, layer, ed, phone, AGENT_MENU, "Agent", &agent, |s, i| s.agent_pick(i));
     let models = choice_field(t, layer, ed, phone, MODEL_MENU, "Model", &models, |s, i| s.model_pick(i));
