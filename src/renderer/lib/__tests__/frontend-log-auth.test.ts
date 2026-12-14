@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   loadDeviceCredential: vi.fn(),
   listDeviceCredentialHostIds: vi.fn(),
-  signDeviceChallenge: vi.fn()
+  signDeviceChallenge: vi.fn(),
+  flagDeviceTrustRefusal: vi.fn()
 }))
 
 vi.mock('../device-credential-store', () => ({
@@ -27,6 +28,7 @@ vi.mock('../tauri-runtime', () => ({
 
 vi.mock('@/lib/web-auth-gate', () => ({
   flagDeviceAuthenticated: vi.fn(),
+  flagDeviceTrustRefusal: mocks.flagDeviceTrustRefusal,
   flagDeviceWaiting: vi.fn(),
   flagWebAuthUnauthorized: vi.fn(),
   flagRemotePolicyOff: vi.fn(),
@@ -55,7 +57,7 @@ function frontendLogCalls(): Array<[RequestInfo | URL, RequestInit | undefined]>
   return fetchMock.mock.calls.filter(([input]) => String(input).includes('/log/frontend-error'))
 }
 
-function mockHostFetch(logStatus = 200): void {
+function mockHostFetch(logStatus = 200, logCode = 'UNAUTHORIZED'): void {
   fetchMock.mockImplementation(async (input) => {
     const url = String(input)
     if (url.endsWith('/api/auth/session/challenge')) {
@@ -68,7 +70,7 @@ function mockHostFetch(logStatus = 200): void {
       return jsonResponse(
         logStatus === 200
           ? { success: true }
-          : { success: false, error: 'Unauthorized', code: 'UNAUTHORIZED' },
+          : { success: false, error: 'Unauthorized', code: logCode },
         logStatus
       )
     }
@@ -148,5 +150,14 @@ describe('frontend log authentication', () => {
     await expect(webServerLog.frontendError({ message: 'boom' })).rejects.toThrow('Unauthorized')
 
     expect(frontendLogCalls()).toHaveLength(1)
+  })
+
+  it('reports a device-trust 401 from the log post with the non-logging source', async () => {
+    mockHostFetch(401, 'DEVICE_REVOKED')
+
+    await expect(webServerLog.frontendError({ message: 'boom' })).rejects.toThrow('Unauthorized')
+
+    expect(frontendLogCalls()).toHaveLength(1)
+    expect(mocks.flagDeviceTrustRefusal).toHaveBeenCalledWith('DEVICE_REVOKED', 'frontend-log')
   })
 })

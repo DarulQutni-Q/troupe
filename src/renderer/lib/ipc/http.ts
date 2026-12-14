@@ -431,7 +431,13 @@ async function invokeOverRelaySocket(
   signal?: AbortSignal | null
 ): Promise<Response | null> {
   const res = await invokeOverSocket(path, buildInit(undefined), signal, e2eeOnlyResponse)
-  if (res) await noteDeviceTrustRefusal(remote, res, 'remote-http-socket')
+  if (res) {
+    await noteDeviceTrustRefusal(
+      remote,
+      res,
+      path === '/log/frontend-error' ? 'frontend-log' : 'remote-http-socket'
+    )
+  }
   return res
 }
 
@@ -464,7 +470,8 @@ export async function fetchServerWithAuth(
   }
   if (!remote) {
     return deviceFetch(`${base}${path}`, buildInit, signal, {
-      refreshOn401: opts?.refreshAuthOn401
+      refreshOn401: opts?.refreshAuthOn401,
+      trustRefusalSource: path === '/log/frontend-error' ? 'frontend-log' : undefined
     })
   }
   const admission = await relayPlaintextAdmission(remote, signal)
@@ -491,14 +498,26 @@ export async function fetchServerWithAuth(
     if (!isActiveRemoteRoute(remote)) return routeChangedResponse()
     return (await invokeOverRelaySocket(remote, path, buildInit, signal)) ?? res
   }
-  if (await noteDeviceTrustRefusal(remote, res, 'remote-http')) return res
+  if (
+    await noteDeviceTrustRefusal(
+      remote,
+      res,
+      path === '/log/frontend-error' ? 'frontend-log' : 'remote-http'
+    )
+  ) {
+    return res
+  }
   if (res.status === 401 && opts?.refreshAuthOn401 !== false) {
     if (!isActiveRemoteRoute(remote)) return routeChangedResponse()
     clearActiveRemoteDeviceSession()
     if (await mintActiveRemoteDeviceSession(signal, remote)) {
       if (!isActiveRemoteRoute(remote)) return routeChangedResponse()
       res = await fetch(`${base}${path}`, buildInit(currentHttpAuthHeaders()))
-      await noteDeviceTrustRefusal(remote, res, 'remote-http')
+      await noteDeviceTrustRefusal(
+        remote,
+        res,
+        path === '/log/frontend-error' ? 'frontend-log' : 'remote-http'
+      )
     }
   }
   return res
