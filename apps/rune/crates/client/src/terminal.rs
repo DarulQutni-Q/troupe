@@ -150,13 +150,6 @@ impl RelayChannel {
     }
 }
 
-/// The host id of a Troupe Connect relay endpoint base URL, if it is one.
-fn relay_host_id(base_url: &str) -> Option<String> {
-    let rest = base_url.split_once("/v1/relay/")?.1;
-    let id = rest.split(['/', '?', '#']).next()?;
-    (!id.is_empty()).then(|| id.to_owned())
-}
-
 impl Machine for TerminalClient {
     type Command = Command;
     type Output = Output;
@@ -294,7 +287,7 @@ impl TerminalClient {
     pub fn new(config: Config) -> Self {
         // #2844 review: a relay endpoint needs E2EE and signed device auth; a
         // direct endpoint keeps the plain token path, unchanged.
-        let relay_host = relay_host_id(&config.base_url).filter(|_| config.device.is_some());
+        let relay_host = crate::host_pin::relay_host_id(&config.base_url).filter(|_| config.device.is_some());
         Self {
             relay_host,
             link: LinkMachine::new(config.seed ^ 0x7465_726d, Liveness::CloseOnly),

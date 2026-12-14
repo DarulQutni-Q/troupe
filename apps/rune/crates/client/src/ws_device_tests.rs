@@ -648,3 +648,44 @@ fn the_authenticate_reply_says_whether_this_device_may_ask_to_make_changes() {
     assert_eq!(open.changes_code.as_deref(), Some("482913"));
     assert!(!decode(json!({})).can_request_changes);
 }
+
+/// A `/ws` route pinned to one host never signs a challenge that names another: a server
+/// relaying that host's challenge gets no signed authenticate to replay.
+#[test]
+fn a_route_pinned_to_another_host_halts_before_signing() {
+    let mut host = paired_host();
+    // An enrolled credential for "host" that a relayed challenge could otherwise get signed.
+    let mut record = crate::device::generate_device_key().unwrap();
+    record.host_public_spki = Some(HOST_KEY.into());
+    record.credential = Some("host-credential".into());
+    record.device_id = Some("registry-device".into());
+    host.store.install("host", record);
+    let device = host.client.config().device.clone().unwrap();
+    device.pin_route_host("http://host.test:8080", "host-x");
+    host.open();
+    let out = host.frame(challenge());
+    assert!(host.requests("authenticate").is_empty(), "no authentication material leaves");
+    assert!(
+        out.iter().any(|output| matches!(output, Output::Status(Status::Halted { code, .. }) if code == "HOST_ID_MISMATCH")),
+        "{out:?}"
+    );
+    assert!(host.store.load("host").is_some(), "the other host's credential is kept");
+}
+
+#[test]
+fn a_signed_in_route_is_pinned_to_the_host_it_signed_in_to() {
+    let mut host = paired_host();
+    let device = host.client.config().device.clone().unwrap();
+    assert_eq!(device.pinned_route_host("http://host.test:8080"), None);
+    signed_connect(&mut host, false);
+    host.reply("authenticate", success("approved"));
+    assert_eq!(device.pinned_route_host("http://host.test:8080/"), Some("host".to_owned()));
+    // The next challenge on this route for the same host signs as before.
+    host.close();
+    host.now += 10.0;
+    host.step(Event::Tick);
+    let socket = host.socket.unwrap();
+    host.step(Event::Socket(SocketEvent::Opened(socket)));
+    host.frame(challenge());
+    assert_eq!(host.requests("authenticate").len(), 2);
+}

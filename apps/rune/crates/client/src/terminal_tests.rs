@@ -505,6 +505,35 @@ mod direct {
     }
 
     #[test]
+    fn a_direct_terminal_pinned_to_another_host_does_not_sign_the_challenge() {
+        let (device, _) = device(true);
+        // This route belongs to host-x; its server relays HOST's challenge.
+        device.pin_route_host("http://127.0.0.1:8190", "host-x");
+        let mut client = TerminalClient::new(direct_config(device));
+        let (socket, _) = open(&mut client);
+        let fx: Vec<_> =
+            client.step(Event::Socket(SocketEvent::Text(socket, challenge_frame())), 0.1).into_iter().collect();
+        let sent = sends(&fx);
+        assert_eq!(sent.len(), 1, "{fx:?}");
+        let payload = &sent[0]["payload"];
+        assert!(payload.get("credential").is_none() && payload.get("signature").is_none(), "{payload}");
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Sign { .. })), "no signature asked for");
+        assert_eq!(payload["token"], "t0ken", "only this route's own token goes");
+    }
+
+    #[test]
+    fn a_direct_terminal_pinned_to_the_challenging_host_signs() {
+        let (device, _) = device(true);
+        device.pin_route_host("http://127.0.0.1:8190", HOST);
+        let mut client = TerminalClient::new(direct_config(device));
+        let (socket, _) = open(&mut client);
+        let fx: Vec<_> =
+            client.step(Event::Socket(SocketEvent::Text(socket, challenge_frame())), 0.1).into_iter().collect();
+        let sent = sends(&fx);
+        assert_eq!(sent[0]["payload"]["credential"], "device-credential");
+    }
+
+    #[test]
     fn a_direct_host_that_sends_no_challenge_gets_the_token_after_the_wait() {
         let (device, _) = device(true);
         let mut client = TerminalClient::new(direct_config(device));

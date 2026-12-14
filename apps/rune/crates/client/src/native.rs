@@ -403,10 +403,9 @@ struct NativeExchange<'a> {
 }
 
 impl crate::session::Exchange for NativeExchange<'_> {
-    type Guard = std::sync::MutexGuard<'static, ()>;
-    fn guard(&self) -> Self::Guard {
-        static EXCHANGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        EXCHANGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    type Guard = crate::session::ThreadFlight;
+    fn guard(&self, key: &str) -> impl std::future::Future<Output = Self::Guard> {
+        std::future::ready(crate::session::ThreadFlight::acquire(key))
     }
     fn now_ms(&self) -> u64 {
         std::time::SystemTime::now()

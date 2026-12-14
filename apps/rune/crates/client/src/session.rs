@@ -68,12 +68,17 @@ pub fn global() -> &'static Sessions {
     SESSIONS.get_or_init(Sessions::default)
 }
 
+/// How long the host's challenge lives (`src-tauri/src/web/auth/session.rs`): its `expiresAt`
+/// minus this is the host's clock when it answered.
+pub const CHALLENGE_TTL_MS: u64 = 30_000;
+
 /// The transport the exchange runs on, bound to one base URL (and the Connect edge header on a
 /// relay route).
 pub trait Exchange {
-    /// Held while one exchange runs, so concurrent native requests share one session.
+    /// Held while one exchange for a session key runs, so concurrent requests for that key
+    /// wait for it and share its session instead of each running their own.
     type Guard;
-    fn guard(&self) -> Self::Guard;
+    fn guard(&self, key: &str) -> impl Future<Output = Self::Guard>;
     fn now_ms(&self) -> u64;
     /// `POST path` on the base URL with a JSON body: `(status, body)`, or a network error.
     fn post(&self, path: &str, body: Option<String>) -> impl Future<Output = Result<(u16, Vec<u8>), String>>;
@@ -216,7 +221,7 @@ impl Sessions {
         if !auth.has_stored_credential() {
             return Ok(None);
         }
-        let _guard = exchange.guard();
+        let _guard = exchange.guard(base).await;
         // Another request may have refreshed it while this one waited.
         if let Some(bearer) = self.usable(base, exchange.now_ms(), failed) {
             return Ok(Some(bearer));
@@ -226,7 +231,8 @@ impl Sessions {
         }
         let refresh = failed.is_some() || self.cached(base).is_some();
         self.forget(base, None);
-        match self.issue(auth, base, exchange).await {
+        let expected = crate::host_pin::expected_host_id(config);
+        match self.issue(auth, base, expected.as_deref(), exchange).await {
             Ok(issued) => {
                 log::info!(
                     "[client] HTTP device session {} for host {} on {base}, expires at {}",
@@ -264,8 +270,10 @@ impl Sessions {
         &self,
         auth: &crate::DeviceAuth,
         base: &str,
+        expected_host: Option<&str>,
         exchange: &E,
     ) -> Result<Issued, Failure> {
+        let asked_at = exchange.now_ms();
         let reply = post_json(exchange, CHALLENGE_PATH, None).await?;
         let host_id = text(&reply, "hostId").ok_or(Failure::Skipped("SESSION_CHALLENGE_INVALID".into()))?;
         let nonce = text(&reply, "nonce").ok_or(Failure::Skipped("SESSION_CHALLENGE_INVALID".into()))?;
@@ -273,22 +281,30 @@ impl Sessions {
             .get("expiresAt")
             .and_then(Value::as_u64)
             .ok_or(Failure::Skipped("SESSION_CHALLENGE_INVALID".into()))?;
+        if let Some(expected) = expected_host.filter(|expected| *expected != host_id) {
+            log::warn!(
+                "[client] HTTP session challenge on {base} names host {host_id}, but this route is pinned to host {expected}; not signing"
+            );
+            return Err(Failure::Skipped("SESSION_HOST_MISMATCH".into()));
+        }
         let Some(record) = auth.enrolled_record(&host_id) else {
             log::info!("[client] no device credential for host {host_id} on {base}; HTTP goes without a session");
             return Err(Failure::NoCredential);
         };
         let body = session_request(exchange, &record, &host_id, &nonce, expires_at).await?;
-        let issued_at = exchange.now_ms();
+        // The host's clock alone gives the lifetime: from when it issued the challenge to when
+        // the session expires.
         let reply = post_json(exchange, SESSION_PATH, Some(body.to_string())).await?;
         let bearer = text(&reply, "session").ok_or(Failure::Skipped("SESSION_REPLY_INVALID".into()))?;
         let expires_at_ms = reply
             .get("expiresAt")
             .and_then(Value::as_u64)
             .ok_or(Failure::Skipped("SESSION_REPLY_INVALID".into()))?;
+        let lifetime_ms = expires_at_ms.saturating_sub(asked_at);
         Ok(Issued {
             cached: Cached {
                 bearer,
-                refresh_at_ms: refresh_at(issued_at, expires_at_ms),
+                refresh_at_ms: refresh_at(asked_at, lifetime_ms),
             },
             host_id,
             expires_at_ms,
@@ -296,12 +312,14 @@ impl Sessions {
     }
 }
 
-/// When a session issued at `issued_at` is replaced: 30 s before it expires, or a fifth of
-/// its life for a shorter one (React's `computeRefreshAt`).
+/// When a session that lives `lifetime_ms` from `asked_at_ms` (this client's clock when it
+/// asked for the challenge) is replaced: 30 s before it expires, or a fifth of its life for a
+/// shorter one (React's `computeRefreshAt`). The lifetime is measured on the host's clock alone
+/// (the session's `expiresAt` minus the challenge's issue time), so a client clock that is off
+/// from the host's does not move the refresh point.
 #[must_use]
-pub fn refresh_at(issued_at_ms: u64, expires_at_ms: u64) -> u64 {
-    let lifetime = expires_at_ms.saturating_sub(issued_at_ms);
-    expires_at_ms - REFRESH_MARGIN_MS.min(lifetime / 5)
+pub fn refresh_at(asked_at_ms: u64, lifetime_ms: u64) -> u64 {
+    asked_at_ms + lifetime_ms - REFRESH_MARGIN_MS.min(lifetime_ms / 5)
 }
 
 struct Issued {
@@ -371,6 +389,79 @@ async fn session_request<E: Exchange>(
         "signature": signature,
         "nonce": nonce,
     }))
+}
+
+/// One exchange at a time per session key on a single-threaded runtime (the browser): a request
+/// that finds its key's exchange running waits for it, then takes the session it stored.
+#[derive(Default)]
+pub struct LocalFlights {
+    /// Keys with an exchange running, and the requests waiting on each.
+    running: std::cell::RefCell<HashMap<String, Vec<std::task::Waker>>>,
+}
+
+impl LocalFlights {
+    /// Wait until no exchange for `key` runs, then hold `key` until the guard drops.
+    pub fn acquire(self: &std::rc::Rc<Self>, key: &str) -> impl Future<Output = LocalFlight> + use<> {
+        let flights = std::rc::Rc::clone(self);
+        let key = key.to_owned();
+        std::future::poll_fn(move |cx| {
+            let mut running = flights.running.borrow_mut();
+            let _ = (&mut running, cx);
+            std::task::Poll::Ready(LocalFlight { flights: std::rc::Rc::clone(&flights), key: key.clone() })
+        })
+    }
+}
+
+/// Holds one session key's exchange on a [`LocalFlights`].
+pub struct LocalFlight {
+    flights: std::rc::Rc<LocalFlights>,
+    key: String,
+}
+
+impl Drop for LocalFlight {
+    fn drop(&mut self) {
+        let waiters = self.flights.running.borrow_mut().remove(&self.key).unwrap_or_default();
+        for waker in waiters {
+            waker.wake();
+        }
+    }
+}
+
+/// One exchange at a time per session key across native threads: a request that finds its
+/// key's exchange running blocks until it ends. Other keys never wait on it.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct ThreadFlight {
+    key: String,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn thread_flights() -> &'static (Mutex<std::collections::HashSet<String>>, std::sync::Condvar) {
+    static FLIGHTS: std::sync::OnceLock<(Mutex<std::collections::HashSet<String>>, std::sync::Condvar)> =
+        std::sync::OnceLock::new();
+    FLIGHTS.get_or_init(Default::default)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ThreadFlight {
+    #[must_use]
+    pub fn acquire(key: &str) -> Self {
+        let (running, done) = thread_flights();
+        let mut running = running.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while running.contains(key) {
+            running = done.wait(running).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        running.insert(key.to_owned());
+        Self { key: key.to_owned() }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for ThreadFlight {
+    fn drop(&mut self) {
+        let (running, done) = thread_flights();
+        running.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.key);
+        done.notify_all();
+    }
 }
 
 /// Run a future whose every await is already ready (native's blocking exchange).

@@ -97,7 +97,9 @@ impl TerminalClient {
         if self.link.socket() != Some(socket) {
             return;
         }
+        let pinned = crate::host_pin::admits(&self.config, &challenge.host_id, "/terminal/ws");
         let payload = match &self.config.device {
+            Some(_) if !pinned => Err("the challenge names another host".to_owned()),
             Some(device) if device.restore(&challenge.host_id) => device
                 .route_payload_factory(
                     self.config.client_instance_id.clone(),

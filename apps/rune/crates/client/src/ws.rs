@@ -426,6 +426,19 @@ impl WsClient {
         let Some(device) = &self.config.device else {
             return self.send_legacy_authenticate(socket, fx);
         };
+        if !crate::host_pin::admits(&self.config, &challenge.host_id, "/ws") {
+            self.link_step(
+                LinkEvent::AuthRefused {
+                    socket,
+                    code: "HOST_ID_MISMATCH".into(),
+                    message: "the host asked to sign in for another host".into(),
+                    fatal: true,
+                },
+                now,
+                fx,
+            );
+            return;
+        }
         let _ = device.restore(&challenge.host_id);
         let mut payload = match device.payload(&challenge, self.config.token.as_deref(), false) {
             Ok(payload) => payload,
@@ -975,6 +988,9 @@ impl WsClient {
         }
         if let Some(device) = &self.config.device {
             device.enrolled(&challenge.host_id, &raw);
+            if crate::host_pin::relay_host_id(&self.config.base_url).is_none() {
+                device.pin_route_host(&self.config.base_url, &challenge.host_id);
+            }
         }
         let approval = raw
             .get("device")

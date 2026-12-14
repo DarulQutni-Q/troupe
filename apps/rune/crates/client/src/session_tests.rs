@@ -41,6 +41,14 @@ struct FakeHost {
     /// What a workspace request answers instead of its route (status, code), every time.
     route_refusal: RefCell<Option<(u16, &'static str)>>,
     public_spki: String,
+    /// The host id the challenge names (a relaying server names another host's).
+    challenge_host: Cell<&'static str>,
+    /// How far the host's clock runs ahead of the client's.
+    server_ahead: Cell<u64>,
+    /// Each exchange `POST` yields once before it answers, like a browser `fetch`.
+    slow_posts: Cell<bool>,
+    /// The browser build's single-flight (`web.rs`).
+    flights: Rc<LocalFlights>,
 }
 
 impl FakeHost {
@@ -56,6 +64,10 @@ impl FakeHost {
             no_session_route: Cell::new(false),
             route_refusal: RefCell::default(),
             public_spki: public_spki.to_owned(),
+            challenge_host: Cell::new(HOST),
+            server_ahead: Cell::new(0),
+            slow_posts: Cell::new(false),
+            flights: Rc::default(),
         })
     }
 
@@ -68,9 +80,9 @@ impl FakeHost {
         if self.no_session_route.get() {
             return Ok((404, b"not found".to_vec()));
         }
-        let now = self.now.get();
+        let now = self.now.get() + self.server_ahead.get();
         if path == CHALLENGE_PATH {
-            return Self::json(200, &json!({"hostId": HOST, "nonce": format!("n{now}"), "expiresAt": now + 30_000}));
+            return Self::json(200, &json!({"hostId": self.challenge_host.get(), "nonce": format!("n{now}"), "expiresAt": now + 30_000}));
         }
         assert_eq!(path, SESSION_PATH);
         if let Some((status, code)) = *self.exchange_refusal.borrow() {
@@ -106,7 +118,7 @@ impl FakeHost {
         if let Some((status, code)) = *self.route_refusal.borrow() {
             return Err(HttpError::Refused { status, code: code.into(), message: code.into() });
         }
-        let now = self.now.get();
+        let now = self.now.get() + self.server_ahead.get();
         let ok = bearer.is_some_and(|b| self.live.borrow().iter().any(|(s, exp)| *s == b && now < *exp));
         if ok {
             Ok(json!({"branch": "dev"}))
@@ -125,13 +137,26 @@ impl FakeHost {
 }
 
 impl Exchange for Rc<FakeHost> {
-    type Guard = ();
-    fn guard(&self) {}
+    type Guard = LocalFlight;
+    fn guard(&self, key: &str) -> impl Future<Output = LocalFlight> {
+        self.flights.acquire(key)
+    }
     fn now_ms(&self) -> u64 {
         self.now.get()
     }
     fn post(&self, path: &str, body: Option<String>) -> impl Future<Output = Result<(u16, Vec<u8>), String>> {
-        std::future::ready(self.answer(path, body))
+        let mut yielded = !self.slow_posts.get();
+        let host = Rc::clone(self);
+        let path = path.to_owned();
+        let mut body = Some(body);
+        std::future::poll_fn(move |cx| {
+            if !yielded {
+                yielded = true;
+                cx.waker().wake_by_ref();
+                return std::task::Poll::Pending;
+            }
+            std::task::Poll::Ready(host.answer(&path, body.take().flatten()))
+        })
     }
     fn sign_external(&self, _: &str, _: &str) -> impl Future<Output = Option<String>> {
         std::future::ready(None)
@@ -349,4 +374,97 @@ fn session_keys_and_refresh_points() {
     assert_eq!(session_key("wss://host"), None);
     assert_eq!(refresh_at(0, TTL), TTL - REFRESH_MARGIN_MS);
     assert_eq!(refresh_at(0, 50_000), 40_000, "a short session refreshes at four fifths of its life");
+}
+
+/// The host a `send` signs for must be the host the route is pinned to: a server that relays
+/// another host's challenge gets no signature, so it has nothing to replay to that host.
+fn refused_relayed_challenge(base: &'static str, device: DeviceAuth, spki: &str) {
+    let host = FakeHost::new(base, spki);
+    // The device holds a credential for HOST; this server relays HOST's challenge.
+    host.challenge_host.set(HOST);
+    let result = get_status(&Sessions::default(), &config(base, Some(device)), &host);
+    assert!(matches!(result, Err(HttpError::Refused { status: 401, .. })), "{result:?}");
+    assert_eq!(
+        *host.exchanges.borrow(),
+        vec![format!("POST {base}/api/auth/session/challenge")],
+        "no signed POST /api/auth/session"
+    );
+    assert_eq!(host.headers(), vec![None], "the request goes without a session");
+}
+
+#[test]
+fn a_relay_route_refuses_a_challenge_for_another_host() {
+    let (device, spki) = enrolled_device();
+    refused_relayed_challenge("https://connect.usetroupe.dev/v1/relay/host-x", device, &spki);
+}
+
+#[test]
+fn a_pinned_direct_route_refuses_a_challenge_for_another_host() {
+    let (device, spki) = enrolled_device();
+    device.pin_route_host(A, "host-x");
+    refused_relayed_challenge(A, device, &spki);
+}
+
+#[test]
+fn a_challenge_for_the_pinned_host_signs_as_before() {
+    let (device, spki) = enrolled_device();
+    device.pin_route_host(A, HOST);
+    let relay = "https://connect.usetroupe.dev/v1/relay/host-1";
+    for base in [A, relay] {
+        let host = FakeHost::new(base, &spki);
+        assert_eq!(get_status(&Sessions::default(), &config(base, Some(device.clone())), &host), Ok(json!({"branch": "dev"})));
+        assert_eq!(host.exchange_count(), 2, "{base}: challenge and session");
+        assert_eq!(host.headers(), vec![bearer("s1")], "{base}");
+    }
+}
+
+/// Poll every future in turn until all are done (the browser's single-threaded runtime).
+fn run_all<F: Future>(futures: Vec<F>) -> Vec<F::Output> {
+    let mut futures: Vec<_> = futures.into_iter().map(Box::pin).collect();
+    let mut out: Vec<Option<F::Output>> = futures.iter().map(|_| None).collect();
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    for _ in 0..1000 {
+        for (future, slot) in futures.iter_mut().zip(out.iter_mut()) {
+            if slot.is_none()
+                && let std::task::Poll::Ready(value) = future.as_mut().poll(&mut cx)
+            {
+                *slot = Some(value);
+            }
+        }
+        if out.iter().all(Option::is_some) {
+            return out.into_iter().map(Option::unwrap).collect();
+        }
+    }
+    panic!("the requests never finished");
+}
+
+#[test]
+fn concurrent_requests_with_no_session_share_one_exchange() {
+    let (device, spki) = enrolled_device();
+    let host = FakeHost::new(A, &spki);
+    host.slow_posts.set(true);
+    let sessions = Sessions::default();
+    let config = config(A, Some(device));
+    let requests: Vec<_> = (0..5)
+        .map(|_| send(&sessions, &config, &host, |bearer| std::future::ready(host.route(bearer))))
+        .collect();
+    for result in run_all(requests) {
+        assert_eq!(result, Ok(json!({"branch": "dev"})));
+    }
+    assert_eq!(host.exchange_count(), 2, "one challenge and one session for all five");
+    assert_eq!(host.headers(), vec![bearer("s1"); 5], "every request carries the one session");
+}
+
+#[test]
+fn a_host_clock_ahead_of_the_client_does_not_delay_the_refresh() {
+    let (device, spki) = enrolled_device();
+    let host = FakeHost::new(A, &spki);
+    host.server_ahead.set(3_600_000);
+    let sessions = Sessions::default();
+    let config = config(A, Some(device));
+    get_status(&sessions, &config, &host).unwrap();
+    host.now.set(T0 + TTL - REFRESH_MARGIN_MS);
+    get_status(&sessions, &config, &host).unwrap();
+    assert_eq!(host.exchange_count(), 4, "refreshed at the client's issue time plus the host's TTL minus 30 s");
+    assert_eq!(host.headers(), vec![bearer("s1"), bearer("s2")]);
 }

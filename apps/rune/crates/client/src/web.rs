@@ -386,8 +386,13 @@ struct WebExchange<'a> {
 }
 
 impl crate::session::Exchange for WebExchange<'_> {
-    type Guard = ();
-    fn guard(&self) {}
+    type Guard = crate::session::LocalFlight;
+    fn guard(&self, key: &str) -> impl std::future::Future<Output = Self::Guard> {
+        thread_local! {
+            static FLIGHTS: std::rc::Rc<crate::session::LocalFlights> = std::rc::Rc::default();
+        }
+        FLIGHTS.with(|flights| flights.acquire(key))
+    }
     fn now_ms(&self) -> u64 {
         js_sys::Date::now() as u64
     }
