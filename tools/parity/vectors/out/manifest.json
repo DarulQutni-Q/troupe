@@ -167,7 +167,7 @@
       "sources": {
         "src/renderer/lib/git-api.ts": "a359c581abb4405f9bb9e71035999d72670afe6a",
         "src/renderer/lib/web-server-api.ts": "e5ecfd03efa89ed4a6ea5208350a15c4413fbdeb",
-        "src/renderer/lib/ipc/http.ts": "3b1218d90b762b7c2e3602974d5f53bd1a53dbd9"
+        "src/renderer/lib/ipc/http.ts": "bc265729f1f0b2b8be85bc6fd512c1711cda8fbb"
       },
       "vectors": [
         "reads",
@@ -197,8 +197,8 @@
     },
     "settings-routes": {
       "sources": {
-        "src/renderer/lib/acp-transport/ws-transport.ts": "187878fbcc04b0ee3f4d6d6f688a5bce94e8f8ca",
-        "src/renderer/lib/ipc/http.ts": "3b1218d90b762b7c2e3602974d5f53bd1a53dbd9"
+        "src/renderer/lib/acp-transport/ws-transport.ts": "b8fdc3c797260dc066fe616b6fd95f36135701a9",
+        "src/renderer/lib/ipc/http.ts": "bc265729f1f0b2b8be85bc6fd512c1711cda8fbb"
       },
       "vectors": [
         "idle_window"
@@ -364,7 +364,7 @@
       "sources": {
         "src/renderer/components/automations/canvas/run/run-overlay.ts": "bf0154c60f85338d779d65a91e5d15405ef26282",
         "src/renderer/components/automations/canvas/inspector/template-scope.ts": "4ebf1a09cdae69ba7a130db7fa4d7167af52124b",
-        "src/renderer/components/automations/automation-format.ts": "1a317817080e47ac24de6c6ccd3f3f7791922aa3"
+        "src/renderer/components/automations/automation-format.ts": "0c62e81c24aaa20245f7d4548864e0d630f5bb2f"
       },
       "vectors": [
         "the fixture runs on their own graphs",
@@ -375,7 +375,7 @@
     "automation-routes": {
       "sources": {
         "src/renderer/lib/automation-api.ts": "3eabd5fbed55e434697c4f559fa6b7439bb431bb",
-        "src/renderer/lib/ipc/http.ts": "3b1218d90b762b7c2e3602974d5f53bd1a53dbd9"
+        "src/renderer/lib/ipc/http.ts": "bc265729f1f0b2b8be85bc6fd512c1711cda8fbb"
       },
       "vectors": [
         "every route the Rune client calls"

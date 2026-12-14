@@ -39,6 +39,7 @@ use crate::pty::manager::{PtyManager, SpawnOptions};
 use crate::web::auth::principal::{state_refusal, DevicePrincipal, RemoteAuth, AUTH_STATUS_REQUEST, DEVICE_PENDING_CODE, DEVICE_PENDING_MESSAGE, DEVICE_REVOKED_CODE, DEVICE_REVOKED_MESSAGE};
 use crate::web::capabilities::{terminal_request_is_view, Capabilities, CapabilityPolicy, Carrier};
 use crate::web::connection_runtime::{send_going_away, SocketLease};
+use crate::web::keepalive::{PING_INTERVAL, PING_PAYLOAD};
 use crate::web::presence::PresenceGuard;
 use crate::web::ws::{validate_authenticate_handshake, AppState, ClientIdentity};
 
@@ -105,9 +106,10 @@ async fn serve_socket<S>(
     lease.run(run(socket, state, peer, proxied, rate_peer, stop)).await;
 }
 
-/// The write half: forwards queued frames to the socket. A host stop jumps the
-/// queue (`Close(1001)`, bounded by the close drain timeout) and ends the
-/// loop, even while a send to a peer that stopped reading is pending.
+/// The write half: forwards queued frames to the socket and emits keepalive
+/// Pings. A host stop jumps the queue (`Close(1001)`, bounded by the close
+/// drain timeout) and ends the loop, even while a send to a peer that stopped
+/// reading is pending.
 async fn write_loop<K>(
     mut sink: K,
     mut rx: mpsc::Receiver<Message>,
@@ -116,13 +118,24 @@ async fn write_loop<K>(
 ) where
     K: Sink<Message, Error = axum::Error> + Unpin,
 {
+    let mut ping = tokio::time::interval(PING_INTERVAL);
+    // Steady, not bursty: if a slow client stalls the write loop, do not
+    // ping-storm it on recovery; delay missed ticks to the next period.
+    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Discard the immediate first tick so the first keepalive lands one full
+    // interval after connect. A fresh connection needs no keepalive yet.
+    ping.tick().await;
     loop {
-        let message = tokio::select! {
+        // The keepalive arm precedes the queue: a queue that never empties
+        // must not starve it, or an otherwise healthy busy peer still looks
+        // idle to the proxies in the network path.
+        let (message, keepalive) = tokio::select! {
             biased;
             () = stop.cancelled() => break,
             () = force_close.cancelled() => return,
+            _ = ping.tick() => (Message::Ping(PING_PAYLOAD.to_vec().into()), true),
             message = rx.recv() => match message {
-                Some(message) => message,
+                Some(message) => (message, false),
                 None => return,
             },
         };
@@ -133,7 +146,13 @@ async fn write_loop<K>(
             () = force_close.cancelled() => return,
             sent = sink.send(message) => sent,
         };
-        if sent.is_err() || closing {
+        if let Err(error) = sent {
+            if keepalive {
+                tracing::debug!("[terminal-ws] keepalive ping failed to send: {error}");
+            }
+            return;
+        }
+        if closing {
             return;
         }
     }
@@ -746,6 +765,7 @@ async fn handle(
                     ctx.capability_policy.peer,
                     ctx.capability_policy.flags,
                     ctx.capability_policy.remote_policy,
+                    ctx.capability_policy.proxied,
                 );
                 let (device, reply) = ctx.challenge.as_mut().ok_or(("AUTH_UNAVAILABLE", "Challenge unavailable".into()))?
                     .authenticate_with_legacy_token(&payload, legacy_token, legacy_access)
@@ -780,8 +800,19 @@ async fn handle(
                     return Err(("UNAUTHORIZED", "Unauthorized".to_string()));
                 }
             }
+            // Same rule as `/ws`: a signed v2 authenticate may carry the
+            // host-local credential. It grants the desktop write exception
+            // only for a direct loopback peer (`direct_desktop`), and that
+            // peer is the operator: it gets no compat row, so a revoked row
+            // under its device id cannot lock it out.
+            let host_credential = state.web_auth.as_ref().is_some_and(|gate| {
+                gate.accepts_host_local(request.payload["hostLocalToken"].as_str().unwrap_or(""))
+            });
             let mut compat_credential = None;
-            if !v2 && state.web_auth.is_some() {
+            if !v2
+                && state.web_auth.is_some()
+                && !ctx.capability_policy.direct_desktop(host_credential)
+            {
                 let auth = ctx
                     .challenge
                     .as_ref()
@@ -795,6 +826,7 @@ async fn handle(
                             ctx.capability_policy.peer,
                             ctx.capability_policy.flags,
                             ctx.capability_policy.remote_policy,
+                            ctx.capability_policy.proxied,
                         ),
                         crate::web::auth::challenge::now(),
                         ctx.capability_policy.remote_policy,
@@ -817,12 +849,6 @@ async fn handle(
                     }
                 }
             }
-            // Same rule as `/ws`: a signed v2 authenticate may carry the
-            // host-local credential. It grants the desktop write exception
-            // only for a direct loopback peer (`direct_desktop`).
-            let host_credential = state.web_auth.as_ref().is_some_and(|gate| {
-                gate.accepts_host_local(request.payload["hostLocalToken"].as_str().unwrap_or(""))
-            });
             ctx.authed = true;
             ctx.capabilities = ctx.capability_policy.resolve(host_credential);
             let pending_signed = signed.as_ref().is_some_and(|(device, _)| {

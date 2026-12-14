@@ -112,7 +112,7 @@ fn messages(tool: &Object) -> Vec<Message<'_>> {
 }
 
 fn small(t: &Tokens, words: impl Into<String>) -> El {
-    text(words).font(sans(12.0, 400.0, 16.0)).color(t.colors.muted_foreground).wrap()
+    text(words.into()).font(sans(12.0, 400.0, 16.0)).color(t.colors.muted_foreground).wrap()
 }
 
 fn section(t: &Tokens, title: &str, body: Vec<El>) -> El {
@@ -342,7 +342,7 @@ pub fn panel<S: 'static>(t: &'static Tokens, state: &S, p: PanelSpec, hooks: Hoo
     let st = status(p.tool, p.parent);
     let wait = waiting(p.tool, st);
     let id = tool_id(p.tool);
-    let ctx = Ctx { t, session: p.session.to_owned(), rows: Vec::new(), lenses, hooks, phone: p.phone, marks: Default::default() };
+    let ctx = Ctx { t, session: p.session.to_owned(), rows: std::rc::Rc::default(), lenses, hooks, phone: p.phone, marks: Default::default() };
     let children = child_calls(ctx.tools(state), &id).len();
     let close = {
         let session = p.session.to_owned();

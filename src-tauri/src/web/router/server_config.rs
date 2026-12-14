@@ -40,6 +40,9 @@ pub(crate) struct ServerConfigResponse {
     /// phone-scannable QR code. Omitted on loopback binds or when undetectable.
     #[serde(skip_serializing_if = "Option::is_none")]
     lan_host: Option<String>,
+    /// Whether new Troupe Connect devices wait for the owner's approval
+    /// (`POST /server/device-approval`). Off: they get full access at once.
+    require_device_approval: bool,
 }
 
 /// `POST /server/config` validation-failure body — the `{ok, fieldErrors}`
@@ -137,9 +140,14 @@ pub(super) async fn server_config_get(State(state): State<AppState>) -> Response
     } else {
         None
     };
+    let require_device_approval = state
+        .connections
+        .remote_auth()
+        .is_some_and(|auth| auth.require_approval());
     Json(IpcBody::ok(ServerConfigResponse {
         config: admin.current.clone(),
         lan_host,
+        require_device_approval,
     }))
     .into_response()
 }
@@ -393,6 +401,11 @@ const REMOTE_WRITES_ADMIN: AdminRoute = AdminRoute {
     refusal: "changing Allow full control requires the host-local desktop client",
 };
 
+const DEVICE_APPROVAL_ADMIN: AdminRoute = AdminRoute {
+    route: "/server/device-approval",
+    refusal: "changing Require approval for new devices requires the host-local desktop client",
+};
+
 fn tunnel_admin_refusal(
     peer: SocketAddr,
     headers: &HeaderMap,
@@ -551,6 +564,39 @@ pub(super) async fn server_remote_writes_post(
             let code = error.code();
             Json(IpcBody::<serde_json::Value>::err(error.into_message(), code)).into_response()
         }
+    }
+}
+
+/// Body of `POST /server/device-approval`, and its reply.
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DeviceApprovalSetting {
+    /// `true`: new devices wait for the owner. `false`: a device signed in to
+    /// the owner's Troupe Connect account gets full access at once.
+    pub require_approval: bool,
+}
+
+/// Change "Require approval for new devices" while the server runs. Same
+/// gate as `POST /server/remote-writes`: host-local proof and an
+/// unrestricted administrator policy.
+pub(super) async fn server_device_approval_post(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(body): Json<DeviceApprovalSetting>,
+) -> Response {
+    if state.web_auth.is_none() && !state.allow_remote_writes && !origin_is_loopback(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if let Some(forbidden) = tunnel_admin_refusal(peer, &headers, &state, host_policy::current(), &DEVICE_APPROVAL_ADMIN) {
+        return Json(forbidden).into_response();
+    }
+    let Some(auth) = state.connections.remote_auth() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match auth.set_require_approval(body.require_approval) {
+        Ok(require_approval) => Json(IpcBody::ok(DeviceApprovalSetting { require_approval })).into_response(),
+        Err(error) => Json(IpcBody::<serde_json::Value>::err(error.message, error.code)).into_response(),
     }
 }
 

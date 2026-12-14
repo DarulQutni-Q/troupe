@@ -37,7 +37,7 @@ pub(super) struct RunScope<'a> {
 impl RunScope<'_> {
     /// Why `cancel` fired: the host shutting down, or a person's cancel.
     fn stop_reason(&self) -> &'static str {
-        if self.engine.shutdown.is_cancelled() {
+        if self.engine.host_stopped(self.run) {
             HOST_STOPPED_REASON
         } else {
             CANCELLED

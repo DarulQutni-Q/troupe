@@ -108,6 +108,8 @@ function connect(over: {
     loading: false,
     linkingHost: false,
     error: null,
+    signInContinueUrl: null,
+    signingIn: false,
     savingConnectUrl: false,
     connectUrl: 'https://connect.usetroupe.dev',
     meta: null,
@@ -203,6 +205,40 @@ describe('Set up remote access (#2840 spec section 3.2)', () => {
       expect(actions.signInViaSystemBrowser).toHaveBeenCalled()
       expect(await screen.findByText('Finish signing in in your browser…')).toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      expect(actions.cancelSignIn).toHaveBeenCalled()
+    })
+
+    it('offers Continue to GitHub while it waits when the sign-in tab was blocked', async () => {
+      connect({})
+      const url = 'https://connect.usetroupe.dev/v1/auth/github/start?poll_ticket=t1'
+      actions.signInViaSystemBrowser.mockImplementationOnce(async () => {
+        useTroupeConnectStore.setState({ loading: true, signInContinueUrl: url })
+        return false
+      })
+      renderFlow()
+      fireEvent.click(screen.getByRole('button', { name: 'Sign in with GitHub' }))
+      const link = await screen.findByRole('link', { name: 'Continue to GitHub' })
+      expect(link).toHaveAttribute('href', url)
+      expect(link).toHaveAttribute('target', '_blank')
+      expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+      expect(screen.getByText('Finish signing in in your browser…')).toBeInTheDocument()
+      // The opened tab spent the single-use start ticket, so the link goes away.
+      fireEvent.click(link)
+      await waitFor(() =>
+        expect(screen.queryByRole('link', { name: 'Continue to GitHub' })).toBeNull()
+      )
+      expect(screen.getByText('Finish signing in in your browser…')).toBeInTheDocument()
+    })
+
+    it('opened while a sign-in started elsewhere still waits: Continue, and closing cancels it', async () => {
+      connect({})
+      const url = 'https://connect.usetroupe.dev/v1/auth/github/start?poll_ticket=t2'
+      useTroupeConnectStore.setState({ signingIn: true, signInContinueUrl: url })
+      renderFlow()
+      expect(screen.getByText('Finish signing in in your browser…')).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: 'Continue to GitHub' })).toHaveAttribute('href', url)
+      expect(screen.queryByRole('button', { name: 'Sign in with GitHub' })).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Not now' }))
       expect(actions.cancelSignIn).toHaveBeenCalled()
     })
 

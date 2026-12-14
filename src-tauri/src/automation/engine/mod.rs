@@ -92,6 +92,8 @@ pub struct EngineDeps {
 struct ActiveRun {
     run_id: RunId,
     cancel: CancellationToken,
+    /// The host's shutdown, not a person, cancelled the run first.
+    host_stopped: bool,
 }
 
 pub struct Engine {
@@ -308,6 +310,7 @@ impl Engine {
             ActiveRun {
                 run_id: run.id.clone(),
                 cancel: cancel.clone(),
+                host_stopped: false,
             },
         );
         drop(active);
@@ -434,6 +437,14 @@ impl Engine {
         self.active.lock().contains_key(automation_id)
     }
 
+    /// Whether the host's shutdown, rather than a person, cancelled `run`.
+    fn host_stopped(&self, run: &Run) -> bool {
+        self.active
+            .lock()
+            .get(&run.automation_id)
+            .is_some_and(|entry| entry.run_id == run.id && entry.host_stopped)
+    }
+
     fn release_active(&self, run: &Run) {
         forget(&mut self.active.lock(), run);
     }
@@ -464,8 +475,13 @@ impl Engine {
     /// Parked runs stay parked and resume at the next boot.
     async fn shutdown(&self) {
         self.shutdown.cancel();
-        for entry in self.active.lock().values() {
-            entry.cancel.cancel();
+        // Under the lock `cancel_run` takes, so a person's earlier cancel
+        // keeps its cause.
+        for entry in self.active.lock().values_mut() {
+            if !entry.cancel.is_cancelled() {
+                entry.host_stopped = true;
+                entry.cancel.cancel();
+            }
         }
         self.tasks.close();
         if tokio::time::timeout(SHUTDOWN_GRACE, self.tasks.wait())

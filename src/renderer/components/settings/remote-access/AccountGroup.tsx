@@ -5,6 +5,7 @@ import { SettingsNotice } from '@/components/settings/SettingsNotice'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
+import { ContinueToGithub } from './parts'
 import { fillCopy, REMOTE_ACCESS_ANCHORS, REMOTE_ACCESS_COPY } from './remote-access-copy'
 
 export type AccountState = 'signed-out' | 'signing-in' | 'signed-in' | 'error'
@@ -22,6 +23,8 @@ export interface AccountGroupProps {
   devAuthEnabled?: boolean
   devLogin?: string
   onDevLoginChange?: (login: string) => void
+  /** Web poll sign-in whose tab was blocked: the GitHub start URL to open on a tap. */
+  continueUrl?: string | null
   onSignIn: () => void
   onCancelSignIn: () => void
   onSignOut: () => void
@@ -75,9 +78,12 @@ export function AccountGroup(props: AccountGroupProps): React.JSX.Element {
               <Spinner size={12} decorative />
               {REMOTE_ACCESS_COPY['account.signingIn']}
             </span>
-            <Button type="button" variant="ghost" size="xs" onClick={props.onCancelSignIn}>
-              {REMOTE_ACCESS_COPY['account.cancel']}
-            </Button>
+            <span className="flex items-center gap-2">
+              <ContinueToGithub url={props.continueUrl ?? null} />
+              <Button type="button" variant="ghost" size="xs" onClick={props.onCancelSignIn}>
+                {REMOTE_ACCESS_COPY['account.cancel']}
+              </Button>
+            </span>
           </div>
         ) : (
           <div className="flex flex-col gap-2.5 px-4 py-3">

@@ -88,6 +88,11 @@ export type ApproveHostRequestResult =
   | { outcome: 'code_invalid'; attempts: number }
   | { outcome: 'too_many_attempts' }
 
+export type RedeemHostLinkCodeResult =
+  | { outcome: 'approved'; hostId: string; displayName: string }
+  | { outcome: 'not_found' }
+  | { outcome: 'expired' }
+
 export const INIT_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS kv_meta (
   key TEXT PRIMARY KEY,
@@ -174,6 +179,7 @@ CREATE TABLE IF NOT EXISTS host_link_requests (
   approved_github_user_id INTEGER,
   host_link_token TEXT,
   failed_attempts INTEGER NOT NULL DEFAULT 0,
+  link_code_hash TEXT,
   expires_at_ms INTEGER NOT NULL,
   created_at_ms INTEGER NOT NULL
 );
@@ -232,6 +238,13 @@ export function ensureConnectSchema(sql: SqlDriver): void {
       )
     }
   }
+
+  if (!getTableColumns(sql, 'host_link_requests').has('link_code_hash')) {
+    sql.run('ALTER TABLE host_link_requests ADD COLUMN link_code_hash TEXT')
+  }
+  sql.run(
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_host_requests_link_code ON host_link_requests(link_code_hash)'
+  )
 
   if (!getTableColumns(sql, 'oauth_browser_polls').has('claim_secret_hash')) {
     throw new Error('ConnectStore schema verification failed: oauth_browser_polls malformed')

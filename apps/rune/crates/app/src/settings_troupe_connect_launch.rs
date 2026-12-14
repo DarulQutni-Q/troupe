@@ -35,7 +35,7 @@ impl State {
             return None;
         }
         let current = self
-            .remote_host
+            .session.remote_host
             .as_ref()
             .map(|h| h.id.as_str())
             .or_else(|| {
@@ -58,7 +58,7 @@ impl State {
         if !self.on_connect_relay() {
             return PlaintextHttp::Allowed;
         }
-        let Some(saved) = &self.remote_host else {
+        let Some(saved) = &self.session.remote_host else {
             return PlaintextHttp::Allowed;
         };
         match self.troupe_connect.model.fleet_hosts.iter().find(|h| h.host_id == saved.id) {
@@ -255,11 +255,11 @@ impl State {
             self.overlays.close(crate::settings_view::APP);
             self.route = Route::Workspace;
             self.reset_for_host_switch();
-            self.server = local_cfg.base_url.clone();
-            self.remote_host = None;
+            self.session.server = local_cfg.base_url.clone();
+            self.session.remote_host = None;
             self.first_run.config = Some(local_cfg.clone());
             if let Some(wake) = self.waker.clone() {
-                self.terms.host = Some(crate::term_host::TermHost::connect(
+                self.session.terms.host = Some(crate::term_host::TermHost::connect(
                     local_cfg.clone(),
                     wake.clone(),
                 ));
@@ -301,20 +301,20 @@ impl State {
         self.troupe_connect_mint_host_grant(seq, host_id, record);
     }
 
-    pub(crate) fn troupe_connect_finish_host_switch(
-        &mut self,
-        host_id: &str,
-        device: client::DeviceAuth,
-    ) {
+    /// Where a switch to `host_id` connects: the URL, and the saved host whose routes the
+    /// route racer may try (`None`: no race, this one URL only).
+    pub(crate) fn troupe_connect_switch_target(&self, host_id: &str) -> Option<SwitchTarget> {
+        // A page served by host X talks to X over the page origin. Its saved routes (the relay,
+        // the managed tunnel) would ride a detour to the server this page already is.
+        if self.first_run_is_direct() && self.first_run.health_host_id.as_deref() == Some(host_id) {
+            let base_url = self.first_run.config.as_ref()?.base_url.clone();
+            return Some(SwitchTarget { base_url, remote_host: None });
+        }
         let now_ms = crate::ids::now_ms() as u64;
-        let Some(saved) = self.remote_hosts.get(host_id, now_ms) else {
-            self.toast_error("Computer unavailable", "");
-            self.troupe_connect_abort_switch("the switch failed");
-            return;
-        };
+        let saved = self.remote_hosts.get(host_id, now_ms)?;
         let page_proto = crate::remote_hosts::page_protocol();
         let last_ok =
-            model::remote::last_successful_route_url(&saved, self.remote_epoch.current());
+            model::remote::last_successful_route_url(&saved, self.session.remote_epoch.current());
         let planned =
             model::remote::plan_route_race(&saved.routes, page_proto.as_deref(), last_ok.as_deref());
         let chosen_route = planned
@@ -322,40 +322,60 @@ impl State {
             .first()
             .map(|c| &c.route)
             .or_else(|| saved.routes.first());
-        let Some(base_url) = chosen_route.and_then(|r| {
+        let base_url = chosen_route.and_then(|r| {
             model::remote::route_endpoint_base(r, host_id).or_else(|| Some(r.url.clone()))
-        }) else {
-            self.toast_error("Computer has no reachable routes", "");
+        })?;
+        Some(SwitchTarget { base_url, remote_host: Some(saved) })
+    }
+
+    pub(crate) fn troupe_connect_finish_host_switch(
+        &mut self,
+        host_id: &str,
+        device: client::DeviceAuth,
+    ) {
+        let Some(SwitchTarget { base_url, remote_host }) = self.troupe_connect_switch_target(host_id) else {
+            let now_ms = crate::ids::now_ms() as u64;
+            let why = if self.remote_hosts.get(host_id, now_ms).is_none() {
+                "Computer unavailable"
+            } else {
+                "Computer has no reachable routes"
+            };
+            self.toast_error(why, "");
             self.troupe_connect_abort_switch("the switch failed");
             return;
         };
+        if remote_host.is_none() {
+            log::info!("[troupe-connect] {host_id} is this page's server; staying on the page origin, no route race");
+        }
 
         self.overlays.close(crate::settings_view::APP);
         self.route = Route::Workspace;
         self.reset_for_host_switch();
-        self.server = base_url.clone();
-        self.remote_host = Some(saved);
+        self.session.server = base_url.clone();
+        let race_host = remote_host.as_ref().map(|h| h.id.clone());
+        self.session.remote_host = remote_host;
         let device_id = self
             .first_run
             .config
             .as_ref()
-            .map_or_else(|| self.device_id.clone(), |c| c.device_id.clone());
+            .map_or_else(|| self.session.device_id.clone(), |c| c.device_id.clone());
         let config = client::Config {
             base_url,
             token: None,
             device_id,
             client_instance_id: crate::ids::uuid(),
             seed: crate::seed(),
+            expected_host_id: Some(host_id.to_owned()),
             host_local: None,
             device: Some(device),
         };
         self.first_run.config = Some(config.clone());
         if let Some(wake) = self.waker.clone() {
-            self.terms.host = Some(crate::term_host::TermHost::connect(
+            self.session.terms.host = Some(crate::term_host::TermHost::connect(
                 config.clone(),
                 wake.clone(),
             ));
-            let race = self.route_race_config_for(Some(host_id), &config);
+            let race = race_host.and_then(|id| self.route_race_config_for(Some(&id), &config));
             self.connect(crate::Host::connect_with_race(config, wake, race));
         }
     }
@@ -363,14 +383,16 @@ impl State {
     pub(crate) fn reset_for_host_switch(&mut self) {
         self.cancel_launch("host-switch");
         self.first_run_leave_token_gate();
-        self.projects = Default::default();
-        self.chats = Default::default();
-        self.workspace =
+        self.session.projects = Default::default();
+        self.session.chats = Default::default();
+        // What this device has seen is kept per host: the next one reads its own record.
+        self.session.chat.changes.seen = Default::default();
+        self.session.workspace =
             ui::workspace::Workspace::new(Box::new(ui::workspace::Uuids::new(crate::seed())));
-        self.composer.agents.clear();
-        self.composer.agents_read = false;
-        self.composer.picked = None;
-        self.composer.picked_read = false;
+        self.session.composer.agents.clear();
+        self.session.composer.agents_read = false;
+        self.session.composer.picked = None;
+        self.session.composer.picked_read = false;
         self.troupe_connect.local_host_repos.clear();
         self.troupe_connect.model.host_status = None;
         // The next computer's status seeds its own name and download folder.
@@ -380,7 +402,9 @@ impl State {
             self.troupe_connect.remote_connect_repos.clone(),
             &self.troupe_connect.local_host_repos,
         );
-        self.sync = Default::default();
+        self.session.sync = Default::default();
+        self.unread_note_screens();
+        self.device_approval_reset_for_host_switch();
     }
 
     pub(crate) fn troupe_connect_begin_repo_prep(
@@ -471,27 +495,27 @@ impl State {
         let Some(waiting) = self.troupe_connect.waiting_workspace_launch.clone() else {
             return;
         };
-        if waiting.seq != self.composer.launch_seq || self.composer.launching.is_none() {
+        if waiting.seq != self.session.composer.launch_seq || self.session.composer.launching.is_none() {
             self.troupe_connect.waiting_workspace_launch = None;
             return;
         }
         if self.now >= waiting.deadline {
             log::warn!("[troupe-connect] the launch's project never became ready; ending it");
             self.troupe_connect.waiting_workspace_launch = None;
-            if self.sync.select_when_listed.as_deref() == Some(waiting.project_id.as_str()) {
-                self.sync.select_when_listed = None;
+            if self.session.sync.select_when_listed.as_deref() == Some(waiting.project_id.as_str()) {
+                self.session.sync.select_when_listed = None;
             }
             self.launch_ended_saying(Some(LAUNCH_NOT_READY));
             return;
         }
         if !self
-            .projects
+            .session.projects
             .store
             .projects
             .iter()
             .any(|p| p.id == waiting.project_id)
         {
-            self.sync.select_when_listed = Some(waiting.project_id);
+            self.session.sync.select_when_listed = Some(waiting.project_id);
             return;
         }
         if self.active_project().map(|p| p.id.as_str()) != Some(waiting.project_id.as_str()) {
@@ -507,13 +531,13 @@ impl State {
         }
         self.troupe_connect.waiting_workspace_launch = None;
         let mut is_replacement = false;
-        if let Some(launch) = self.composer.launching.as_mut() {
+        if let Some(launch) = self.session.composer.launching.as_mut() {
             is_replacement = launch.replaces.is_some();
             if launch.pane.is_none() && !is_replacement {
                 launch.pane = Some(
-                    self.workspace
+                    self.session.workspace
                         .launcher_pane()
-                        .map_or_else(|| self.workspace.tree().active_pane_id.clone(), str::to_owned),
+                        .map_or_else(|| self.session.workspace.tree().active_pane_id.clone(), str::to_owned),
                 );
             }
         }
@@ -521,7 +545,7 @@ impl State {
             let base = waiting
                 .worktree_base
                 .or_else(|| {
-                    self.worktrees
+                    self.session.worktrees
                         .picks
                         .get(&waiting.project_id)
                         .and_then(|p| p.info.as_ref())
@@ -538,16 +562,67 @@ impl State {
         self.launch_spawn();
     }
 
+    /// Open the GitHub sign-in start URL. Native: the system browser. Web: a new tab, which the
+    /// browser blocks once the click's activation is spent (the ticket came back from the
+    /// network after it); then "Continue to GitHub" offers the URL for a tap, and the poll
+    /// keeps running. Continue is offered only for a blocked tab: the Connect worker spends the
+    /// start ticket on its first open, so reopening it after a tab reached GitHub would fail.
+    fn troupe_connect_open_sign_in_url(&mut self, url: &str, tx: &mut Tx) {
+        if cfg!(target_arch = "wasm32") {
+            if !blocked_tab_detectable() {
+                // Without `navigator.userActivation` a blocked open still reports success, which
+                // would leave no tab and no Continue. Keep the unused ticket for a tap instead.
+                log::info!("[troupe-connect] cannot detect a blocked tab; offering Continue to GitHub");
+                self.troupe_connect.oauth_continue_url = Some(url.to_owned());
+                return;
+            }
+            let pending = url.to_owned();
+            let asked = tx.open_url_then(url, move |s: &mut State, result, _tx| {
+                if result.is_err() && s.troupe_connect.oauth_poll.is_some() {
+                    log::info!("[troupe-connect] sign-in tab blocked; offering Continue to GitHub");
+                    s.troupe_connect.oauth_continue_url = Some(pending);
+                }
+            });
+            if asked.is_err() {
+                self.troupe_connect.oauth_continue_url = Some(url.to_owned());
+            }
+            return;
+        }
+        if let Err(err) = tx.open_url(url) {
+            log::warn!("[troupe-connect] failed to open GitHub OAuth sign-in URL in system browser");
+            self.troupe_connect.oauth_poll = None;
+            self.troupe_connect.model.error =
+                Some(format!("Failed to open browser for GitHub sign-in: {err}"));
+        }
+    }
+
+    /// "Continue to GitHub": open the blocked sign-in tab inside this tap's gesture.
+    pub(crate) fn troupe_connect_continue_sign_in(&mut self, tx: &mut Tx) {
+        // Taken at once: an opened tab spends the single-use start ticket, so a second tap could
+        // only replay it. A reported failure puts it back.
+        let Some(url) = self.troupe_connect.oauth_continue_url.take() else {
+            return;
+        };
+        log::info!("[troupe-connect] Continue to GitHub pressed");
+        let pending = url.clone();
+        let asked = tx.open_url_then(&url, move |s: &mut State, result, _tx| {
+            if result.is_err() && s.troupe_connect.oauth_poll.is_some() {
+                log::warn!("[troupe-connect] Continue to GitHub could not open the sign-in tab");
+                s.troupe_connect.oauth_continue_url = Some(pending);
+            }
+        });
+        if let Err(err) = asked {
+            log::warn!("[troupe-connect] Continue to GitHub could not open the sign-in tab");
+            self.troupe_connect.oauth_continue_url = Some(url);
+            self.troupe_connect.model.error = Some(format!("Failed to open browser for GitHub sign-in: {err}"));
+        }
+    }
+
     pub(crate) fn troupe_connect_tick(&mut self, now: f64, tx: &mut Tx) -> (bool, Option<f64>) {
         let mut changed = false;
         if let Some(url) = self.troupe_connect.pending_open_url.take() {
             changed = true;
-            if let Err(err) = tx.open_url(&url) {
-                log::warn!("[troupe-connect] failed to open GitHub OAuth sign-in URL in system browser");
-                self.troupe_connect.oauth_poll = None;
-                self.troupe_connect.model.error =
-                    Some(format!("Failed to open browser for GitHub sign-in: {err}"));
-            }
+            self.troupe_connect_open_sign_in_url(&url, tx);
         }
         let replies = drain_inbox(&self.troupe_connect.inbox);
         if !replies.is_empty() {
@@ -577,7 +652,7 @@ impl State {
         let has_folder = |p: &&model::projects::Project| p.path.as_deref().is_some_and(|d| !d.is_empty());
         self.active_project()
             .filter(has_folder)
-            .or_else(|| self.projects.store.projects.iter().find(has_folder))
+            .or_else(|| self.session.projects.store.projects.iter().find(has_folder))
             .map(|p| (p.id.clone(), p.path.clone().unwrap_or_default()))
     }
 
@@ -597,25 +672,25 @@ impl State {
             return (true, None);
         }
         let on_dest = self
-            .remote_host
+            .session.remote_host
             .as_ref()
             .is_some_and(|h| h.id == intent.target_host_id)
-            || (self.remote_host.is_none()
+            || (self.session.remote_host.is_none()
                 && self.troupe_connect.orig_local_host_id.as_deref()
                     == Some(intent.target_host_id.as_str()));
         let ready = on_dest
-            && self.status == client::link::Status::Live
-            && self.projects.store.is_loaded
-            && self.composer.agents_read
-            && self.composer.picked_read
-            && self.composer.launching.is_none();
+            && self.session.status == client::link::Status::Live
+            && self.session.projects.store.is_loaded
+            && self.session.composer.agents_read
+            && self.session.composer.picked_read
+            && self.session.composer.launching.is_none();
         if !ready {
             return (false, Some(intent.expires_at));
         }
         let Some(intent) = self.troupe_connect.cross_host_intent.take() else {
             return (false, None);
         };
-        let agents = &self.composer.agents;
+        let agents = &self.session.composer.agents;
         let chosen = intent
             .preferred_agent_id
             .as_deref()
@@ -626,7 +701,7 @@ impl State {
                 })
             })
             .or_else(|| {
-                self.composer
+                self.session.composer
                     .picked
                     .as_deref()
                     .and_then(|id| agents.iter().find(|a| a.id == id))
@@ -651,8 +726,8 @@ impl State {
             self.troupe_connect_abort_toast(LAUNCH_NO_PROJECT, &kept, false);
             return (true, None);
         }
-        self.composer.launch_seq += 1;
-        let seq = self.composer.launch_seq;
+        self.session.composer.launch_seq += 1;
+        let seq = self.session.composer.launch_seq;
         self.troupe_connect.intent_launch_seq = Some(seq);
         self.troupe_connect.intent_launch_repo_pending = intent.repo.is_some();
         self.troupe_connect.intent_launch_attachments =
@@ -660,7 +735,7 @@ impl State {
         self.troupe_connect.launch_source_project_id = None;
         if let Some(repo) = intent.repo {
             let fallback_proj = project.map_or_else(String::new, |(id, _)| id);
-            self.composer.launching = Some(crate::launch::Launch {
+            self.session.composer.launching = Some(crate::launch::Launch {
                 project_id: fallback_proj.clone(),
                 config_id,
                 cwd: String::new(),
@@ -686,7 +761,7 @@ impl State {
         let Some((proj_id, proj_path)) = project else {
             return (true, None);
         };
-        self.composer.launching = Some(crate::launch::Launch {
+        self.session.composer.launching = Some(crate::launch::Launch {
             project_id: proj_id.clone(),
             config_id,
             cwd: proj_path.clone(),
@@ -709,4 +784,27 @@ impl State {
         self.troupe_connect_check_waiting_launch();
         (true, None)
     }
+}
+
+/// Whether the browser can tell a blocked `window.open` from an opened one. Pinned Rune reports
+/// success when `navigator.userActivation` is missing (older Safari), blocked or not.
+#[cfg(target_arch = "wasm32")]
+fn blocked_tab_detectable() -> bool {
+    web_sys::window()
+        .and_then(|w| js_sys::Reflect::has(&w.navigator(), &"userActivation".into()).ok())
+        .unwrap_or(false)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn blocked_tab_detectable() -> bool {
+    true
+}
+
+/// Where a host switch connects (`troupe_connect_switch_target`).
+#[derive(Clone, Debug)]
+pub(crate) struct SwitchTarget {
+    pub(crate) base_url: String,
+    /// The saved host the session talks to remotely, whose routes are raced. `None` when the
+    /// target is the page's own server: the page origin only.
+    pub(crate) remote_host: Option<model::remote::SavedHost>,
 }

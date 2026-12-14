@@ -14,6 +14,7 @@ import {
   HostQuotaExceededError,
   INIT_SCHEMA_SQL,
   type OAuthTransactionRecord,
+  type RedeemHostLinkCodeResult,
   runSqlChanges,
   type SqlDriver,
   type SqlParam,
@@ -40,6 +41,7 @@ export {
   HostQuotaExceededError,
   INIT_SCHEMA_SQL,
   type OAuthTransactionRecord,
+  type RedeemHostLinkCodeResult,
   type SqlDriver,
   type SqlParam,
   type UpsertHostInput
@@ -552,33 +554,36 @@ export class ConnectStore {
   }
 
   createHostLinkRequest(record: HostLinkRequestRecord): HostLinkRequestRecord {
-    const normalizedLogin = record.targetGithubLogin.toLowerCase()
+    // An untargeted request stores '' so the NOT NULL column never matches a real login.
+    const storedLogin = record.targetGithubLogin?.toLowerCase() ?? ''
     return this.sql.transaction(() => {
       this.sql.run(
         `DELETE FROM host_link_requests
          WHERE host_id = ? AND target_github_login = ? AND status = 'pending'`,
-        [record.hostId, normalizedLogin]
+        [record.hostId, storedLogin]
       )
       this.sql.run(
         `INSERT INTO host_link_requests (
            request_id, code, target_github_login, host_id, display_name, public_spki,
-           status, approved_github_user_id, host_link_token, expires_at_ms, created_at_ms
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           status, approved_github_user_id, host_link_token, link_code_hash, expires_at_ms,
+           created_at_ms
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           record.requestId,
           record.code,
-          normalizedLogin,
+          storedLogin,
           record.hostId,
           record.displayName,
           record.publicSpki,
           record.status,
           record.approvedGithubUserId,
           record.hostLinkToken,
+          record.linkCodeHash,
           record.expiresAtMs,
           record.createdAtMs
         ]
       )
-      return record
+      return { ...record, targetGithubLogin: storedLogin || null }
     })
   }
 
@@ -668,30 +673,81 @@ export class ConnectStore {
         return { outcome: 'code_invalid', attempts: nextAttempts }
       }
 
-      const existingHost = this.getHost(req.hostId)
-      this.upsertHostInTx({
-        hostId: req.hostId,
-        githubUserId: input.githubUserId,
-        displayName: req.displayName,
-        publicSpki: req.publicSpki,
-        hostLinkTokenHash: input.hostLinkTokenHash,
-        e2eeOnly: input.e2eeOnly ?? existingHost?.e2eeOnly ?? false,
-        routes: existingHost?.routes ?? [],
-        repos: existingHost?.repos ?? [],
-        nowMs: input.nowMs,
-        defaultMaxHosts: input.defaultMaxHosts
-      })
-
-      const changes = this.runChanges(
-        `UPDATE host_link_requests SET
-           status = 'approved',
-           approved_github_user_id = ?,
-           host_link_token = ?
-         WHERE request_id = ? AND status = 'pending'`,
-        [input.githubUserId, input.encryptedHostLinkToken, input.requestId]
-      )
-      return changes === 0 ? { outcome: 'expired' } : { outcome: 'approved', hostId: req.hostId }
+      return this.approvePendingRequestInTx(req, input)
+        ? { outcome: 'approved', hostId: req.hostId }
+        : { outcome: 'expired' }
     })
+  }
+
+  /** The request a one-click link code names, if any (pending or not). */
+  getHostLinkRequestByLinkCodeHash(linkCodeHash: string): HostLinkRequestRecord | null {
+    const row = this.sql.get('SELECT * FROM host_link_requests WHERE link_code_hash = ?', [
+      linkCodeHash
+    ])
+    return row ? this.mapRequest(row) : null
+  }
+
+  /**
+   * Redeem a one-click link code for the signed-in account. The pending ->
+   * approved transition is a single conditional UPDATE inside the transaction,
+   * so two concurrent redeems of one code produce exactly one approval.
+   */
+  redeemHostLinkCode(input: {
+    linkCodeHash: string
+    githubUserId: number
+    githubLogin: string
+    hostLinkTokenHash: string
+    encryptedHostLinkToken: string
+    nowMs: number
+    defaultMaxHosts: number
+  }): RedeemHostLinkCodeResult {
+    return this.sql.transaction(() => {
+      const req = this.getHostLinkRequestByLinkCodeHash(input.linkCodeHash)
+      if (!req || !linkRequestAllowsLogin(req, input.githubLogin)) {
+        return { outcome: 'not_found' }
+      }
+      if (req.status !== 'pending' || req.expiresAtMs < input.nowMs) {
+        return { outcome: 'expired' }
+      }
+      return this.approvePendingRequestInTx(req, input)
+        ? { outcome: 'approved', hostId: req.hostId, displayName: req.displayName }
+        : { outcome: 'expired' }
+    })
+  }
+
+  private approvePendingRequestInTx(
+    req: HostLinkRequestRecord,
+    input: {
+      githubUserId: number
+      hostLinkTokenHash: string
+      encryptedHostLinkToken: string
+      e2eeOnly?: boolean
+      nowMs: number
+      defaultMaxHosts: number
+    }
+  ): boolean {
+    const existingHost = this.getHost(req.hostId)
+    this.upsertHostInTx({
+      hostId: req.hostId,
+      githubUserId: input.githubUserId,
+      displayName: req.displayName,
+      publicSpki: req.publicSpki,
+      hostLinkTokenHash: input.hostLinkTokenHash,
+      e2eeOnly: input.e2eeOnly ?? existingHost?.e2eeOnly ?? false,
+      routes: existingHost?.routes ?? [],
+      repos: existingHost?.repos ?? [],
+      nowMs: input.nowMs,
+      defaultMaxHosts: input.defaultMaxHosts
+    })
+    const changes = this.runChanges(
+      `UPDATE host_link_requests SET
+         status = 'approved',
+         approved_github_user_id = ?,
+         host_link_token = ?
+       WHERE request_id = ? AND status = 'pending'`,
+      [input.githubUserId, input.encryptedHostLinkToken, req.requestId]
+    )
+    return changes > 0
   }
 
   markHostLinkRequestClaimed(requestId: string): boolean {
@@ -730,7 +786,8 @@ export class ConnectStore {
     return {
       requestId: String(row.request_id),
       code: String(row.code),
-      targetGithubLogin: String(row.target_github_login),
+      targetGithubLogin: row.target_github_login ? String(row.target_github_login) : null,
+      linkCodeHash: (row.link_code_hash as string | null) ?? null,
       hostId: String(row.host_id),
       displayName: String(row.display_name),
       publicSpki: String(row.public_spki),
@@ -743,4 +800,9 @@ export class ConnectStore {
       createdAtMs: Number(row.created_at_ms)
     }
   }
+}
+
+/** A targeted request admits only its login; an untargeted one admits any signed-in account. */
+export function linkRequestAllowsLogin(req: HostLinkRequestRecord, githubLogin: string): boolean {
+  return req.targetGithubLogin === null || req.targetGithubLogin === githubLogin.toLowerCase()
 }

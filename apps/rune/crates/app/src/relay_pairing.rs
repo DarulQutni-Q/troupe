@@ -164,12 +164,15 @@ impl State {
                     let config = client::Config {
                         base_url,
                         token: None,
-                        device_id: self.device_id.clone(),
+                        device_id: self.session.device_id.clone(),
                         client_instance_id: format!("rune-{}", crate::ids::uuid()),
                         seed: crate::seed(),
+                        expected_host_id: Some(host_id.clone()),
                         host_local: None,
                         device,
                     };
+                    // A new link for this host replaces any parked one.
+                    self.drop_parked(&host_id);
                     crate::reload_for_host(self, wake, host_id, false, Some(config));
                 }
                 // An already saved host without a relay route: select it as it

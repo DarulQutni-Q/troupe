@@ -92,6 +92,7 @@ pub(crate) fn host_config() -> client::Config {
         device_id: "d".into(),
         client_instance_id: "i".into(),
         seed: 0,
+        expected_host_id: None,
         host_local: Some(client::HostLocalCredential::new(|| Some("host-proof".into()))),
         device: None,
     }
@@ -112,7 +113,7 @@ pub(crate) fn desktop_about() -> Runtime<State> {
 }
 
 pub(crate) fn last_call_of(rt: &Runtime<State>, kind: WsRequestType) -> Option<(u64, Value)> {
-    rt.state.sync.sent.iter().rev().find_map(|cmd| match cmd {
+    rt.state.session.sync.sent.iter().rev().find_map(|cmd| match cmd {
         Command::Call {
             call,
             kind: k,
@@ -125,7 +126,7 @@ pub(crate) fn last_call_of(rt: &Runtime<State>, kind: WsRequestType) -> Option<(
 
 pub(crate) fn calls_of(rt: &Runtime<State>, kind: WsRequestType) -> Vec<(u64, Value)> {
     rt.state
-        .sync
+        .session.sync
         .sent
         .iter()
         .filter_map(|cmd| match cmd {
@@ -562,7 +563,7 @@ fn pending_approval_screen_shows_literal_code_and_cancel_forgets_credential() {
     tap(&mut rt, "device-pending-cancel");
     assert!(
         rt.state
-            .sync
+            .session.sync
             .sent
             .iter()
             .any(|cmd| matches!(cmd, Command::CancelPendingDevice)),
@@ -595,7 +596,7 @@ fn rejected_screen_shows_literal_and_pair_again_exits_rejected_state() {
     tap(&mut rt, "device-rejected-pair-again");
     assert!(
         rt.state
-            .sync
+            .session.sync
             .sent
             .iter()
             .any(|cmd| matches!(cmd, Command::CancelPendingDevice))
@@ -918,7 +919,7 @@ fn tokenless_device_auth_unavailable_shows_recovery_screen_and_reaches_token_gat
     assert!(shows(&rt, "Server access token required"));
     assert!(
         !rt.state
-            .sync
+            .session.sync
             .sent
             .iter()
             .any(|c| matches!(c, Command::CancelPendingDevice)),
@@ -952,7 +953,7 @@ fn tokenless_host_key_changed_shows_recovery_screen_and_clears_only_that_host_fo
     assert!(shows(&rt, "Server access token required"));
     assert!(
         rt.state
-            .sync
+            .session.sync
             .sent
             .iter()
             .any(|c| matches!(c, Command::CancelPendingDevice)),
@@ -1170,6 +1171,7 @@ fn standalone_web_state() -> State {
         device_id: "device".into(),
         client_instance_id: "client".into(),
         seed: 0,
+        expected_host_id: None,
         host_local: None,
         device: None,
     });
@@ -1675,6 +1677,7 @@ fn raced_reload_authenticated_reply() -> AuthenticatedReply {
         device_id: "d".into(),
         client_instance_id: "i".into(),
         seed: 0,
+        expected_host_id: None,
         host_local: None,
         device: Some(device),
     });

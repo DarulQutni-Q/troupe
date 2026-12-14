@@ -4,8 +4,9 @@
 //! labels, 0.5 px separators, shortcuts at the row end and submenus.
 //!
 //! Up and Down move between rows and wrap, Home and End jump, typing selects by name, Return
-//! and Space pick (Rune's `focus_group` on a `menu`). Escape and a press outside close the top
-//! menu only; focus returns to the trigger.
+//! and Space pick (Rune's `focus_group` on a `menu`). Right on a row with a submenu opens it,
+//! as Radix's `SubTrigger` does. Escape and a press outside close the top menu only; focus
+//! returns to the trigger.
 
 use rune::{El, PointerPress, col, el, icon, row, text};
 use theme::Tokens;
@@ -35,8 +36,10 @@ pub struct MenuItem {
     destructive: bool,
     disabled: bool,
     submenu: Option<Box<Menu>>,
-    select: Option<Box<dyn FnOnce(El) -> El>>,
+    /// Binds the row's pick; `true` when the row opens a submenu, so Right picks it too.
+    select: Option<Box<dyn FnOnce(El, bool) -> El>>,
     help: Option<String>,
+    description: Option<String>,
 }
 
 impl MenuItem {
@@ -54,7 +57,14 @@ impl MenuItem {
             submenu: None,
             select: None,
             help: None,
+            description: None,
         }
+    }
+    /// A muted second line under the label (`text-2xs text-muted-foreground`), such as what
+    /// a tool does. A reader hears it after the name.
+    pub fn description(mut self, d: impl Into<String>) -> Self {
+        self.description = Some(d.into());
+        self
     }
     /// The hover help, such as why a disabled row is off (a `title`).
     pub fn help(mut self, h: impl Into<String>) -> Self {
@@ -105,13 +115,28 @@ impl MenuItem {
         self.submenu = Some(Box::new(menu));
         self
     }
-    pub fn on_select<S: 'static>(mut self, f: impl Fn(&mut S) + 'static) -> Self {
-        self.select = Some(Box::new(move |e: El| e.on_press(f)));
-        self
+    pub fn on_select<S: 'static>(self, f: impl Fn(&mut S) + 'static) -> Self {
+        self.on_select_tx(move |s: &mut S, _: &mut rune::Tx| f(s))
     }
     /// `on_select` with the frame's `Tx`, for a row that copies or moves focus.
     pub fn on_select_tx<S: 'static>(mut self, f: impl Fn(&mut S, &mut rune::Tx) + 'static) -> Self {
-        self.select = Some(Box::new(move |e: El| e.on_press(f)));
+        let f = std::rc::Rc::new(f);
+        self.select = Some(Box::new(move |e: El, opens: bool| {
+            let e = if opens {
+                let open = f.clone();
+                e.chain_on_key(move |s: &mut S, k: &rune::KeyEvent, tx: &mut rune::Tx| {
+                    let plain = !k.mods.shift && !k.mods.cmd && !k.mods.ctrl && !k.mods.alt;
+                    if k.key == rune::Key::Right && plain {
+                        open(s, tx);
+                        return true;
+                    }
+                    false
+                })
+            } else {
+                e
+            };
+            e.on_press(move |s: &mut S, tx: &mut rune::Tx| f(s, tx))
+        }));
         self
     }
 
@@ -153,15 +178,29 @@ impl MenuItem {
                     .child(icon(tick, 14.0).color(ink).opacity(if on { 1.0 } else { 0.0 })),
             );
         }
+        // A described row tops its glyph to the label line (`self-start pt-0.5`).
+        let described = self.description.is_some();
         if let Some(leading) = self.leading {
             e = e.child(leading.key("icon").mr(8.0).a11y_hidden());
         } else if let Some(glyph) = self.icon {
-            e = e.child(icon(glyph, 14.0).key("icon").mr(8.0).color(ink).a11y_hidden());
+            let glyph = icon(glyph, 14.0).key("icon").mr(8.0).color(ink).a11y_hidden();
+            e = e.child(if described { glyph.self_start().mt(1.0) } else { glyph });
         }
         // The label is content-sized, not a zero-basis grow item, so a menu sized to its rows
         // grows to the whole label; a fixed-width menu cuts it with "…" inside its edge. The
         // spacer after it pushes a shortcut to the row's end (`ml-auto`).
-        e = e.child(text(self.label).key("label").font(sans(12.0, 400.0, 16.0)).color(ink).shrink().truncate());
+        let label = text(self.label).key("label").font(sans(12.0, 400.0, 16.0)).color(ink).shrink().truncate();
+        e = match self.description {
+            Some(d) => e.description(d.clone()).child(
+                col()
+                    .key("label-stack")
+                    .shrink()
+                    .min_w(0.0)
+                    .child(label)
+                    .child(text(d).key("description").font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).truncate().a11y_hidden()),
+            ),
+            None => e.child(label),
+        };
         e = e.child(el().key("label-space").grow(1.0));
         if let Some(on) = self.switch {
             let mark = crate::base::Switch::new(on).size(crate::base::SwitchSize::Sm).build(t).focusable(false);
@@ -173,6 +212,7 @@ impl MenuItem {
         if let Some(s) = self.badge {
             e = e.child(text(s).key("badge").font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).pl(16.0));
         }
+        let opens = self.submenu.is_some();
         if let Some(sub) = self.submenu {
             let chevron = theme::icons::named("ChevronRight").expect("bundled icon");
             e = e.expanded(sub.open).child(row().key("chevron").pl(16.0).a11y_hidden().child(icon(chevron, 14.0).color(c.muted_foreground)));
@@ -191,7 +231,7 @@ impl MenuItem {
             return e.opacity(0.5);
         }
         match self.select {
-            Some(select) => select(e),
+            Some(select) => select(e, opens),
             None => e,
         }
     }

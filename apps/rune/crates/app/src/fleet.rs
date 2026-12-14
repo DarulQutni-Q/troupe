@@ -1,0 +1,396 @@
+//! The computers one window is connected to. `State` shows one computer at a
+//! time. Every other computer the window has shown stays here, parked, as a
+//! whole `State` with its links, projects, chats and terminals. Showing it again
+//! is a swap, not a reload.
+
+use super::*;
+use crate::settings_troupe_connect::TroupeConnectUi;
+
+#[derive(Default)]
+pub(crate) struct Fleet {
+    /// Parked computers by host id. A whole `State` each, so the host-scoped
+    /// fields outside `HostSession` (layout, settings, agents, MCP) stay with
+    /// the computer they came from.
+    pub(crate) parked: std::collections::BTreeMap<String, Box<State>>,
+    /// The computers whose Projects section is folded, by host id.
+    pub(crate) folded: std::collections::BTreeSet<String>,
+    /// The offline computers whose section is open. An offline computer's
+    /// section folds unless it is here.
+    pub(crate) opened: std::collections::BTreeSet<String>,
+    /// The saved chat the read-only dialog shows, copied when it opened, so the
+    /// cache evicting it meanwhile does not take the dialog away.
+    pub(crate) reading: Option<SavedChatRead>,
+}
+
+/// A saved chat open in the read-only dialog, and the computer it came from.
+pub(crate) struct SavedChatRead {
+    pub(crate) host_id: String,
+    pub(crate) chat: model::remote_cache::OfflineCachedChat,
+}
+
+/// Whether a parked computer is out of reach, so the Projects list offers its
+/// saved chats instead of its projects: its link gave up, or it is trying again
+/// after Reconnect or retrying before its projects ever loaded. A first
+/// connection, and a link that dropped by itself after loading, keep its rows.
+pub(crate) fn parked_offline(parked: &State) -> bool {
+    match parked.session.status {
+        client::link::Status::Live => false,
+        client::link::Status::Connecting => parked.host_switcher.offline_reconnecting,
+        client::link::Status::Reconnecting { .. } => {
+            !parked.session.projects.store.is_loaded || parked.host_switcher.offline_reconnecting
+        }
+        client::link::Status::Halted { .. } | client::link::Status::HostOffline | client::link::Status::Stopped => true,
+    }
+}
+
+impl State {
+    /// Trades the fields that belong to the window rather than to a computer:
+    /// the saved computers, the offline chat cache, the Troupe Connect account,
+    /// device keys and the updater. One fresh copy travels with whichever
+    /// `State` runs, so a parked computer never writes back a stale one, and a
+    /// sign-in started on one computer finishes on whichever is shown.
+    pub(crate) fn trade_window(&mut self, other: &mut State) {
+        std::mem::swap(&mut self.remote_hosts, &mut other.remote_hosts);
+        std::mem::swap(&mut self.offline_chats, &mut other.offline_chats);
+        std::mem::swap(&mut self.troupe_connect, &mut other.troupe_connect);
+        keep_host_connect(&mut self.troupe_connect, &mut other.troupe_connect);
+        std::mem::swap(&mut self.device_security, &mut other.device_security);
+        std::mem::swap(&mut self.updater, &mut other.updater);
+        std::mem::swap(&mut self.whats_new, &mut other.whats_new);
+    }
+
+    /// Drops the copies of the window's saved hosts and offline chat cache that
+    /// `State::default` loaded from disk. A parked state is lent the window's
+    /// own whenever it runs, so its copies are never read, and with many saved
+    /// computers they would each hold the whole offline cache.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn shed_window_copies(&mut self) {
+        self.remote_hosts = Default::default();
+        self.offline_chats = Default::default();
+    }
+
+    /// Shows `incoming` in this window and parks the computer shown until now
+    /// under its host id. Native only: the web client still reloads the page to
+    /// switch host.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn focus(&mut self, mut incoming: State) {
+        self.trade_window(&mut incoming);
+        incoming.fleet = std::mem::take(&mut self.fleet);
+        let outgoing = std::mem::replace(self, incoming);
+        // The account may have changed while this computer was parked.
+        self.troupe_connect_sync_relay_auth();
+        // So may the native "hide content" preference, which is kept once for the window.
+        if !self.push.env.is_web {
+            self.push_load_native_prefs();
+        }
+        let id = outgoing.host_switcher.active_host_id.clone();
+        // A new link to the host already shown replaces it rather than parking a
+        // second link to the same computer.
+        if !id.is_empty() && id != self.host_switcher.active_host_id {
+            let mut outgoing = outgoing;
+            outgoing.shed_window_copies();
+            self.fleet.parked.insert(id, Box::new(outgoing));
+        }
+    }
+
+    /// Shows the parked computer `host_id`, if there is one.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn focus_parked(&mut self, host_id: &str) -> bool {
+        let Some(parked) = self.fleet.parked.remove(host_id) else {
+            return false;
+        };
+        self.focus(*parked);
+        true
+    }
+
+    /// Connects every saved computer that is not archived, shown or parked yet,
+    /// parked, so its projects and chats load without it being shown.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn connect_saved_hosts(&mut self) {
+        // A desktop's saved hosts can hold its own record, saved when it signed in
+        // to itself. It is This computer, not a second one.
+        let this = self.this_desktop_host_id();
+        let ids: Vec<String> = self
+            .remote_hosts
+            .hosts()
+            .into_iter()
+            .filter(|host| !host.archived && Some(&host.id) != this.as_ref())
+            .map(|host| host.id)
+            .collect();
+        for id in ids {
+            self.connect_parked(&id);
+        }
+    }
+
+    /// Opens links to `host_id` in a new parked state.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn connect_parked(&mut self, host_id: &str) {
+        if host_id.is_empty()
+            || host_id == self.host_switcher.active_host_id
+            || self.fleet.parked.contains_key(host_id)
+        {
+            return;
+        }
+        let Some(wake) = self.waker.clone() else { return };
+        let Some(config) = self.config_for_host(host_id) else { return };
+        log::info!("[fleet] connect parked host {host_id}");
+        let mut fresh = State::default();
+        fresh.host_switcher.is_desktop = self.host_switcher.is_desktop;
+        fresh.host_switcher.active_host_id = host_id.to_owned();
+        fresh.host_switcher.is_local_supervised = host_id == model::remote_cache::LOCAL_HOST_ID
+            && config.host_local.is_some();
+        fresh.host_switcher.device_auth = config.device.clone();
+        fresh.session.server = config.base_url.clone();
+        fresh.session.device_id = config.device_id.clone();
+        // The window's storage, and the native notification preference `push_start` reads
+        // from it for the shown host.
+        fresh.push.store = self.push.store.clone();
+        fresh.push_load_native_prefs();
+        // The window fields are lent while the links start: the route race reads the
+        // saved hosts.
+        self.trade_window(&mut fresh);
+        crate::setup_host(&mut fresh, wake, config, Some(host_id));
+        self.trade_window(&mut fresh);
+        fresh.shed_window_copies();
+        self.fleet.parked.insert(host_id.to_owned(), Box::new(fresh));
+    }
+
+    /// Whether `host_id` is a parked computer that is out of reach.
+    pub(crate) fn computer_offline(&self, host_id: &str) -> bool {
+        self.fleet.parked.get(host_id).is_some_and(|parked| parked_offline(parked))
+    }
+
+    /// Whether a computer's section in the Projects list is folded. An offline
+    /// computer's folds until it is opened.
+    pub(crate) fn computer_folded(&self, host_id: &str) -> bool {
+        if self.computer_offline(host_id) {
+            !self.fleet.opened.contains(host_id)
+        } else {
+            self.fleet.folded.contains(host_id)
+        }
+    }
+
+    /// Folds or unfolds a computer's section in the Projects list.
+    pub(crate) fn toggle_computer_fold(&mut self, host_id: &str) {
+        let set = if self.computer_offline(host_id) { &mut self.fleet.opened } else { &mut self.fleet.folded };
+        if !set.remove(host_id) {
+            set.insert(host_id.to_owned());
+        }
+    }
+
+    /// Opens the saved chat `chat_id` of the offline computer `host_id`, read only.
+    pub(crate) fn read_saved_chat(&mut self, host_id: &str, chat_id: &str) {
+        let Some(chat) = self.offline_chats.get_chat(host_id, chat_id) else {
+            log::warn!("[fleet] saved chat {chat_id} of {host_id} is no longer cached");
+            return;
+        };
+        log::info!("[fleet] read saved chat {chat_id} of {host_id}");
+        self.offline_chats.touch(host_id, chat_id);
+        crate::remote_hosts::touch_offline_chat(host_id, chat_id);
+        self.fleet.reading = Some(SavedChatRead { host_id: host_id.to_owned(), chat });
+        self.overlays.open(crate::saved_chat_view::KEY);
+    }
+
+    /// Closes the saved chat dialog.
+    pub(crate) fn close_saved_chat(&mut self) {
+        if let Some(read) = self.fleet.reading.take() {
+            log::info!("[fleet] closed saved chat {} of {}", read.chat.chat_id, read.host_id);
+        }
+        self.overlays.close(crate::saved_chat_view::KEY);
+    }
+
+    /// Retries the link of the parked computer `host_id`. It reconnects as the
+    /// shown computer would, with the window's saved hosts lent for the route race.
+    /// With no route left to try, it says so and leaves Reconnect pressable.
+    pub(crate) fn reconnect_parked(&mut self, host_id: &str) {
+        if !self.fleet.parked.contains_key(host_id) {
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.config_for_host(host_id).is_none() {
+            let label = crate::rail_hosts_view::computer_label(self, host_id);
+            log::warn!("[fleet] no route to reconnect {host_id}");
+            self.toasts.push(
+                self.now,
+                ui::overlay::ToastKind::Error,
+                format!("Could not reconnect to {label}: none of its saved routes is current"),
+                None,
+            );
+            return;
+        }
+        let Some(mut parked) = self.fleet.parked.remove(host_id) else { return };
+        log::info!("[fleet] reconnect parked host {host_id}");
+        self.trade_window(&mut parked);
+        parked.reconnect_host(host_id);
+        self.trade_window(&mut parked);
+        self.fleet.parked.insert(host_id.to_owned(), parked);
+    }
+
+    /// Shows the computer `host_id` and opens `project_id` on it: a press on a
+    /// parked computer's project in the Projects list.
+    pub(crate) fn show_project_on(&mut self, host_id: &str, project_id: &str) {
+        self.switch_host(host_id);
+        if self.host_switcher.active_host_id == host_id {
+            self.select_project(project_id);
+        }
+    }
+
+    /// Shows the computer `host_id` and opens its chat `chat_id`: a press on another
+    /// computer's chat in the command palette.
+    /// Preferences covers the whole window, so it closes on the computer left, where it
+    /// would cover that computer's chats when shown again, and on the one shown.
+    pub(crate) fn open_chat_on(&mut self, host_id: &str, chat_id: &str) {
+        self.close_preferences();
+        self.switch_host(host_id);
+        if self.host_switcher.active_host_id == host_id {
+            self.close_preferences();
+            self.open_chat(chat_id);
+        }
+    }
+
+    fn close_preferences(&mut self) {
+        if self.overlays.is_open(crate::settings_view::APP) {
+            self.close_settings();
+        }
+    }
+
+    /// Disconnects and forgets a parked computer.
+    pub(crate) fn drop_parked(&mut self, host_id: &str) {
+        if self.fleet.parked.remove(host_id).is_some() {
+            log::info!("[fleet] dropped parked host {host_id}");
+        }
+        self.fleet.opened.remove(host_id);
+        if self.fleet.reading.as_ref().is_some_and(|read| read.host_id == host_id) {
+            self.close_saved_chat();
+        }
+    }
+
+    /// Keeps every parked computer's links drained and reconnecting. Returns
+    /// whether any of them changed and when one next needs a frame.
+    pub(crate) fn tick_parked(&mut self, now: f64) -> (bool, Option<f64>) {
+        if self.fleet.parked.is_empty() {
+            return (false, None);
+        }
+        let mut changed = self.drop_parked_self();
+        changed |= self.route_parked_repo_tokens();
+        let mut parked = std::mem::take(&mut self.fleet.parked);
+        let mut next: Option<f64> = None;
+        for state in parked.values_mut() {
+            self.trade_window(state);
+            state.troupe_connect_sync_relay_auth();
+            let (moved, due) = state.background_tick(now);
+            self.trade_window(state);
+            changed |= moved;
+            next = match (next, due) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+        }
+        self.fleet.parked = parked;
+        (changed, next)
+    }
+
+    /// Drops a parked copy of this desktop computer. Its own saved record can be
+    /// connected at startup, before the local host has said which id is its own.
+    fn drop_parked_self(&mut self) -> bool {
+        let Some(id) = self.this_desktop_host_id() else { return false };
+        if id == self.host_switcher.active_host_id || !self.fleet.parked.contains_key(&id) {
+            return false;
+        }
+        log::info!("[fleet] {id} is this computer");
+        self.drop_parked(&id);
+        true
+    }
+
+    /// Hands each repository-token reply to the parked computer whose launch asked
+    /// for it. The Connect inbox travels with the window, so the shown computer's
+    /// `troupe_connect_tick` would drain it and drop a reply for another computer.
+    /// The shown computer keeps any reply its own launch matches: launch numbers
+    /// count per computer, so two computers can use the same one.
+    fn route_parked_repo_tokens(&mut self) -> bool {
+        use crate::settings_troupe_connect_api::{ConnectControlAsk, drain_inbox, push_inbox};
+        let replies = drain_inbox(&self.troupe_connect.inbox);
+        let mut routed = false;
+        for reply in replies {
+            let owner = match &reply.0 {
+                ConnectControlAsk::MintRepoToken { seq, repo_full_name, .. }
+                    if !self.awaits_repo_token(*seq, repo_full_name) =>
+                {
+                    self.fleet
+                        .parked
+                        .iter()
+                        .find(|(_, p)| p.awaits_repo_token(*seq, repo_full_name))
+                        .map(|(id, _)| id.clone())
+                }
+                _ => None,
+            };
+            let Some(id) = owner else {
+                push_inbox(&self.troupe_connect.inbox, None, reply);
+                continue;
+            };
+            let Some(mut parked) = self.fleet.parked.remove(&id) else { continue };
+            self.trade_window(&mut parked);
+            parked.troupe_connect_control_replied(reply.0, reply.1);
+            self.trade_window(&mut parked);
+            self.fleet.parked.insert(id, parked);
+            routed = true;
+        }
+        routed
+    }
+
+    fn awaits_repo_token(&self, seq: u64, repo: &str) -> bool {
+        self.troupe_connect
+            .pending_repo_prep
+            .as_ref()
+            .is_some_and(|p| p.seq == seq && p.repo_full_name == repo)
+    }
+
+    /// The part of `poll` a computer that is not shown still needs: its links,
+    /// their reconnects and the timers that retry or expire host calls.
+    fn background_tick(&mut self, now: f64) -> (bool, Option<f64>) {
+        self.now = now;
+        let mut changed = self.pump(now);
+        // The turn ends this pump deferred, as `poll`'s `chat_tick` runs them.
+        changed |= self.flush_chat();
+        changed |= self.pump_terminals(now);
+        let (connection, next_connection) = self.connection_tick();
+        let (retried, next_retry) = self.fire_retries(now);
+        let (waited, next_wait) = self.fire_readvertise_waits(now);
+        let (gave_up, next_arm) = self.expire_pending_arms(now);
+        let (lifecycle, next_lifecycle) = self.lifecycle_tick(now);
+        changed |= connection | retried | waited | gave_up | lifecycle;
+        let next = [next_connection, next_retry, next_wait, next_arm, next_lifecycle]
+            .into_iter()
+            .flatten()
+            .reduce(f64::min);
+        (changed, next)
+    }
+}
+
+/// Swaps back the parts of `troupe_connect` that describe one computer rather
+/// than the account, after `trade_window` swapped the whole value: its Remote
+/// access status and link, its repositories, the forms that link it, and its
+/// remote-writes setting with the reads in flight, and the bookkeeping of a
+/// repository launch its composer runs. A parked computer's reply to its own
+/// `/connect/status` then lands on its own status, and its launch waits with it.
+/// A cross-computer launch intent is not here: it goes to the computer it names,
+/// so it follows the window.
+fn keep_host_connect(a: &mut TroupeConnectUi, b: &mut TroupeConnectUi) {
+    std::mem::swap(&mut a.model.host_status, &mut b.model.host_status);
+    std::mem::swap(&mut a.model.linking_host, &mut b.model.linking_host);
+    std::mem::swap(&mut a.local_host_repos, &mut b.local_host_repos);
+    std::mem::swap(&mut a.workspace_edit, &mut b.workspace_edit);
+    std::mem::swap(&mut a.name_edit, &mut b.name_edit);
+    std::mem::swap(&mut a.token_edit, &mut b.token_edit);
+    std::mem::swap(&mut a.notice_host_writes, &mut b.notice_host_writes);
+    std::mem::swap(&mut a.full_control_saving, &mut b.full_control_saving);
+    std::mem::swap(&mut a.full_control_error, &mut b.full_control_error);
+    std::mem::swap(&mut a.host_writes_reads, &mut b.host_writes_reads);
+    std::mem::swap(&mut a.stale_host_writes_reads, &mut b.stale_host_writes_reads);
+    std::mem::swap(&mut a.pending_repo_prep, &mut b.pending_repo_prep);
+    std::mem::swap(&mut a.waiting_workspace_launch, &mut b.waiting_workspace_launch);
+    std::mem::swap(&mut a.launch_source_project_id, &mut b.launch_source_project_id);
+    std::mem::swap(&mut a.intent_launch_seq, &mut b.intent_launch_seq);
+    std::mem::swap(&mut a.intent_launch_repo_pending, &mut b.intent_launch_repo_pending);
+    std::mem::swap(&mut a.intent_launch_attachments, &mut b.intent_launch_attachments);
+}

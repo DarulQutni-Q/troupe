@@ -8,6 +8,7 @@ import { Onboarding } from '@/components/onboarding/Onboarding'
 import { useOnboardingGate } from '@/components/onboarding/onboarding-gate'
 import { RemotePolicyOffScreen } from '@/components/RemotePolicyOffScreen'
 import { HostedFleetLobby } from '@/components/settings/troupe-connect/HostedFleetLobby'
+import { HostedLinkConfirm } from '@/components/settings/troupe-connect/HostedLinkConfirm'
 import { ShellFrame } from '@/components/shell/ShellFrame'
 import { Button } from '@/components/ui/button'
 import { WebTokenGateScreen } from '@/components/WebTokenGateScreen'
@@ -46,6 +47,10 @@ import {
   subscribePendingOfflineCachedChat
 } from '@/lib/push-deep-link'
 import { isTauriContext } from '@/lib/tauri-runtime'
+import {
+  clearPendingHostLinkCode,
+  readPendingHostLinkCode
+} from '@/lib/troupe-connect/host-link-code'
 import { isHostedFleetLobbyActive, isHostedWebClient } from '@/lib/troupe-connect/hosted-mode'
 import { useWebAuthGate } from '@/lib/web-auth-gate'
 import { isWorkspaceRoutePath } from '@/lib/workspace-route'
@@ -83,6 +88,9 @@ export default function WorkspaceLayout(): React.JSX.Element {
   const location = useLocation()
   const navigate = useNavigate()
   const [isNewProjectModalOpen, setIsNewProjectModalOpen] = useState(false)
+  const [hostLinkCode, setHostLinkCode] = useState(() =>
+    isHostedWebClient() ? readPendingHostLinkCode() : null
+  )
 
   // Agent chat entry point (moved from the pane tab bar to the Activity Rail).
   // The dialogs are owned here so the rail button can open them globally; the
@@ -280,6 +288,18 @@ export default function WorkspaceLayout(): React.JSX.Element {
     if (hostUnreachable) setLoadedOfflineLatched(true)
     else if (controlChannel === 'connected') setLoadedOfflineLatched(false)
   }, [hostUnreachable, controlChannel])
+
+  if (hostLinkCode) {
+    return (
+      <HostedLinkConfirm
+        code={hostLinkCode}
+        onDone={() => {
+          clearPendingHostLinkCode()
+          setHostLinkCode(null)
+        }}
+      />
+    )
+  }
 
   if (isHostedFleetLobbyActive()) {
     if (webAuthGate.status === 'unauthorized') {

@@ -19,9 +19,17 @@ pub(crate) struct CompatEnrollment {
     pub(crate) credential: String,
 }
 
-/// The ceiling the bearer token grants this peer: exactly what the shared
-/// write predicate would allow the plain token connection it replaces.
-pub(crate) fn token_access(peer: SocketAddr, flags: WriteFlags, policy: RemotePolicy) -> Access {
+/// The ceiling the bearer token or an owner grant gives this peer: exactly
+/// what the shared write predicate would allow the plain token connection it
+/// replaces. A `proxied` upgrade never counts as loopback, even when the
+/// caller passed the transport peer (a same-host tunnel forwards from
+/// 127.0.0.1), because this ceiling is saved with the device.
+pub(crate) fn token_access(peer: SocketAddr, flags: WriteFlags, policy: RemotePolicy, proxied: bool) -> Access {
+    let peer = if proxied && peer.ip().is_loopback() {
+        SocketAddr::from(([0, 0, 0, 0], peer.port()))
+    } else {
+        peer
+    };
     if write_decision_with_policy(peer, flags, policy, false).is_allowed() {
         Access::FullControl
     } else {

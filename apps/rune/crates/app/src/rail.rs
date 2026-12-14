@@ -38,7 +38,7 @@ pub const COLOURS: [&str; 9] = [
 ];
 
 /// What the colour picker recolours, or the rename field renames.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Paint {
     Project(String),
     Group(String),
@@ -70,7 +70,7 @@ pub struct RailUi {
     pub rename: Option<Rename>,
     /// The host's chat list as session index rows (`fromPersistedSessionSummary`), which a
     /// delete adds to the chat index so it reaches a conversation never opened here.
-    pub listed: Vec<serde_json::Map<String, serde_json::Value>>,
+    pub listed: model::acp::revised::Revised<Vec<serde_json::Map<String, serde_json::Value>>>,
     /// Confirmed deletes in flight, counted per session (`pendingHistoryDeletes`): only these
     /// drop their row and GitHub links when the model closes their tab (an index reload
     /// closes tabs too), and one refused attempt leaves a retry still counted.
@@ -90,10 +90,9 @@ pub struct RailUi {
     pub group_name: TextEdit,
     /// The project "Create new group…" files into the new group.
     pub group_for: Option<String>,
-    /// The chat row under the pointer: it shows its "More actions" button.
+    /// The chat whose collapsed-rail icon the pointer is on: its peek row takes the hover
+    /// fill and shows its actions. The expanded rail draws its hover instead (`hover_group`).
     pub hovered_chat: Option<String>,
-    /// The project row under the pointer: its chevron and row actions show.
-    pub hovered_project: Option<String>,
     /// The chat row whose row or action has keyboard focus: it shows its row actions too, as
     /// React's `group-focus-within` does.
     pub focused_chat: Option<String>,
@@ -122,6 +121,8 @@ pub struct RailUi {
     pub project_drag: Option<crate::rail_project_drag::ProjectDrag>,
     /// Last-layout rail row geometry for project/group drag hit testing.
     pub project_drag_geometry: crate::rail_project_drag::DragGeometry,
+    /// What the rail's cached lists were built from (`rail_stamp`).
+    pub stamps: crate::rail_stamp::Stamps,
 }
 
 impl State {
@@ -189,8 +190,8 @@ impl State {
             crate::subagent_panel_view::SUBAGENT_SHEET => self.close_subagent_sheet(),
             // Back, or the stack closing under it, cancels "Close Terminal".
             crate::term_close::KEY => {
-                self.terms.close_remember = false;
-                self.workspace.cancel_terminal_close();
+                self.session.terms.close_remember = false;
+                self.session.workspace.cancel_terminal_close();
             }
             crate::ssh::EDITOR => {
                 self.ssh.form.password = TextEdit::default();
@@ -201,7 +202,7 @@ impl State {
                 self.ssh.model.set_editing_file(None);
             }
             crate::ssh::HOST_MENU => self.ssh.host_menu = None,
-            crate::worktree_switcher::ROW_MENU => self.worktrees.switcher.menu = None,
+            crate::worktree_switcher::ROW_MENU => self.session.worktrees.switcher.menu = None,
             PROJECT_MENU | MOVE_MENU | SHELL_MENU => r.at = r.at.filter(|_| self.overlays.is_open(COLOUR)),
             COLOUR => r.paint = None,
             NEW_PROJECT => self.new_project_reset(),
@@ -213,8 +214,8 @@ impl State {
             GROUP_MENU | DELETE_GROUP => r.group = None,
             // A create in flight keeps its dialog, so reopening shows it; it settles either way.
             crate::worktrees::NEW_WORKTREE => {
-                if self.worktrees.dialog.as_ref().is_none_or(|d| d.creating.is_none()) {
-                    self.worktrees.dialog = None;
+                if self.session.worktrees.dialog.as_ref().is_none_or(|d| d.creating.is_none()) {
+                    self.session.worktrees.dialog = None;
                 }
             }
             CHAT_MENU | DELETE_CHAT => {
@@ -222,12 +223,12 @@ impl State {
                 r.chat_row = None;
                 r.delete_from_recents = false;
             }
-            crate::chat_select::MESSAGE_SHEET => self.chat.selection.sheet = None,
+            crate::chat_select::MESSAGE_SHEET => self.session.chat.selection.sheet = None,
             crate::chat_select::MESSAGE_SELECT => self.message_select_closed(),
             crate::import_chats::IMPORT_CHATS => self.import_closed(),
             // A closed sheet drops the pick a busy chat held, as the desktop menu does.
             crate::model_sheet::MODEL_SHEET => {
-                if let Some(host) = self.composer.sheet_host.clone() {
+                if let Some(host) = self.session.composer.sheet_host.clone() {
                     self.draft_mut(&host).switch_confirm = None;
                 }
             }
@@ -244,7 +245,7 @@ impl State {
                 self.device_trust_close_settings();
             }
             crate::settings_view::SELECT => self.settings_ui.select = None,
-            crate::project_settings::PROJECT => self.project_ui.import_request += 1,
+            crate::project_settings::PROJECT => self.session.project_ui.import_request += 1,
             crate::snapshots::CREATE | crate::snapshots::RESTORE | crate::snapshots::DELETE => self.snapshot_dialog_closed(key),
             crate::settings_mcp_dialog::DIALOG => self.mcp_ui.dialog = None,
             crate::mcp_install::INSTALL => self.install_closed(),
@@ -252,7 +253,7 @@ impl State {
             ui::markdown::DIAGRAM_ZOOM => self.diagram_zoom_closed(),
             ui::chat::lightbox::LIGHTBOX => self.lightbox_closed(),
             crate::chat_lifecycle::RELOAD_CONFIRM => {
-                if let Some(request) = self.chat.lifecycle.reload_confirm.take() {
+                if let Some(request) = self.session.chat.lifecycle.reload_confirm.take() {
                     log::info!("[acp.reloadChat] Reload cancelled: {} background agents and {} background commands running", request.agents, request.commands);
                 }
             }

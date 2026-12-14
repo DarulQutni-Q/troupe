@@ -10,6 +10,7 @@ import {
   DEFAULT_CONNECT_URL,
   loadPersistedConnectSession,
   normalizeConnectServerUrl,
+  pollDesktopGithubSignIn,
   savePersistedConnectSession,
   signOutFromConnect,
   startDesktopGithubSignInPoll
@@ -123,6 +124,59 @@ describe('startDesktopGithubSignInPoll', () => {
     await expect(startDesktopGithubSignInPoll(SELF_HOSTED, 20)).rejects.toMatchObject({
       code: 'OAUTH_SETUP_TIMEOUT'
     })
+  })
+})
+
+describe('pollDesktopGithubSignIn', () => {
+  const json = (status: number, body: unknown) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { 'content-type': 'application/json' }
+    })
+  const authenticated = {
+    status: 'authenticated',
+    sessionToken: 'tcs_new',
+    issuerPublicSpki: 'spki',
+    user: { githubUserId: 1, githubLogin: 'me', avatarUrl: null },
+    entitlement: { plan: 'free', maxHosts: 3, activeHosts: 0 }
+  }
+
+  it('keeps polling through a dropped connection and a server error (app switch)', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError('Load failed'))
+      .mockResolvedValueOnce(json(503, { error: 'busy', code: 'UNAVAILABLE' }))
+      .mockResolvedValueOnce(json(200, { status: 'pending' }))
+      .mockResolvedValueOnce(json(200, authenticated))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await pollDesktopGithubSignIn(SELF_HOSTED, 'p1', 'ps', 10_000, 1)
+
+    expect(result.session.sessionToken).toBe('tcs_new')
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+  })
+
+  it('still stops on a refused poll', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(json(410, { error: 'Sign-in request expired.', code: 'GONE' }))
+    )
+    await expect(pollDesktopGithubSignIn(SELF_HOSTED, 'p1', 'ps', 10_000, 1)).rejects.toMatchObject(
+      { code: 'GONE', status: 410 }
+    )
+  })
+
+  it('checks at once when the page becomes visible again', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(json(200, authenticated))
+    vi.stubGlobal('fetch', fetchMock)
+    const started = Date.now()
+    // A long interval: only the visibility change can wake the poll in time.
+    const pending = pollDesktopGithubSignIn(SELF_HOSTED, 'p1', 'ps', 60_000, 30_000)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    document.dispatchEvent(new Event('visibilitychange'))
+    const result = await pending
+    expect(result.session.sessionToken).toBe('tcs_new')
+    expect(Date.now() - started).toBeLessThan(5_000)
   })
 })
 

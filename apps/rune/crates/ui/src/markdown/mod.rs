@@ -17,6 +17,7 @@ mod gallery;
 mod highlight;
 mod links;
 mod mermaid;
+pub(crate) mod probe;
 mod rendered;
 mod segments;
 mod style;
@@ -60,7 +61,7 @@ pub use chips::{EXPLICIT_SCHEME, LinkChipView, bare_urls, rewrite_chips};
 pub use fences::{PLAN_LANGUAGE, agent_prose, normalize_plan_fence_boundary, strip_empty_fences, strip_plan_fences};
 pub use highlight::{highlighter, recut};
 pub use links::{FILE_SCHEME, LinkTarget, classify, find_paths, link_file_paths};
-pub use mermaid::{DIAGRAM_ZOOM, DiagramHooks, ZoomedDiagram, diagram_svg, diagram_zoom, fullscreen_fit};
+pub use mermaid::{DIAGRAM_ZOOM, DiagramHooks, ZoomedDiagram, diagram_svg, diagram_zoom, fullscreen_fit, wake_on_web_diagrams};
 pub(crate) use mermaid::diagram_controls;
 pub use rendered::{Rendered, rendered_text};
 pub use segments::{Segment, segments};
@@ -161,6 +162,13 @@ pub struct Hooks<S> {
     /// A configured MCP server's icon, by the name a tool call parsed.
     /// None when that server has no resolved icon.
     pub mcp_icon: std::rc::Rc<dyn Fn(&str) -> Option<rune::Image>>,
+    /// What the hooks' handlers capture besides the session and message (the chat's session,
+    /// workspace and pane), so a cached subtree whose handlers would name another builds again.
+    pub scope: Rc<str>,
+    /// `on_link` gets every link but a `#fragment` as [`LinkTarget::Url`] with its href as
+    /// written (query, fragment and scheme kept), for a confirm that shows what was pressed
+    /// (the document view's `createExternalLinkClickExtension`). Chat leaves it off.
+    pub href_as_written: bool,
 }
 
 /// How a chat reply's images resolve and open.
@@ -213,6 +221,8 @@ impl<S> Clone for Hooks<S> {
             chips: self.chips.clone(),
             diagrams: self.diagrams.clone(),
             mcp_icon: self.mcp_icon.clone(),
+            scope: self.scope.clone(),
+            href_as_written: self.href_as_written,
         }
     }
 }
@@ -236,6 +246,8 @@ impl<S> Default for Hooks<S> {
             chips: None,
             diagrams: None,
             mcp_icon: Rc::new(|_| None),
+            scope: Rc::from(""),
+            href_as_written: false,
         }
     }
 }
@@ -256,28 +268,48 @@ pub fn display_source<S>(raw: &str, streaming: bool, hooks: &Hooks<S>) -> String
 /// An agent reply's prose: `raw` is the message text as the store holds it (plan fences and
 /// all); `streaming` while the reply is still arriving. `key` names this reply's root.
 pub fn prose<S: 'static>(t: &'static Tokens, key: &str, raw: &str, streaming: bool, hooks: &Hooks<S>) -> El {
+    prose_in(t, key, raw, streaming, hooks, false)
+}
+
+/// [`prose`] for a transcript reply, inside its cached row with recording hooks
+/// ([`probe::recording`]): while it streams, each settled segment is its own cached subtree, so
+/// a token builds only the growing last one.
+pub(crate) fn reply_prose<S: 'static>(t: &'static Tokens, key: &str, raw: &str, streaming: bool, hooks: &Hooks<S>) -> El {
+    prose_in(t, key, raw, streaming, hooks, true)
+}
+
+fn prose_in<S: 'static>(t: &'static Tokens, key: &str, raw: &str, streaming: bool, hooks: &Hooks<S>, settle: bool) -> El {
     let src = display_source(raw, streaming, hooks);
     let parts = segments(&src);
     let last = parts.len().saturating_sub(1);
     let defs = segments::shared_definitions(&src, &parts);
     let mut prev: Option<Segment> = None;
-    let blocks = parts.into_iter().enumerate().map(|(n, part)| {
+    let mut blocks = Vec::with_capacity(parts.len());
+    for (n, part) in parts.into_iter().enumerate() {
         // Only the last segment is still being written. Every segment draws its words on this
         // frame: a fade would hold the tail invisible (`stream_reveal`).
         let live = Live { parse: streaming && n == last, fade: streaming };
         let top = segments::seam_margin(prev.as_ref(), &part);
-        // The other runs' definitions draw nothing; Copy and the full view keep the run's own text.
-        let linked = |src: &str| format!("{}{src}", defs[n]);
-        let block = match &part {
-            Segment::Prose(src) => prose_run(t, &format!("{key}-seg{n}"), linked(src), live, streaming, hooks),
-            Segment::Table(src) => table::framed(t, src, &linked(src), live, hooks, &format!("{key}-table-{n}")),
-            // A fence is its own card. Its text is not a prose run, so it is not parsed as one.
-            Segment::Code(src) => prose_run(t, &format!("{key}-seg{n}"), src.clone(), Live { fade: false, ..live }, streaming, hooks),
+        let build = || {
+            // The other runs' definitions draw nothing; Copy and the full view keep the run's own text.
+            let linked = |src: &str| format!("{}{src}", defs[n]);
+            let block = match &part {
+                Segment::Prose(src) => prose_run(t, &format!("{key}-seg{n}"), linked(src), live, streaming, hooks),
+                Segment::Table(src) => table::framed(t, src, &linked(src), live, hooks, &format!("{key}-table-{n}")),
+                // A fence is its own card. Its text is not a prose run, so it is not parsed as one.
+                Segment::Code(src) => prose_run(t, &format!("{key}-seg{n}"), src.clone(), Live { fade: false, ..live }, streaming, hooks),
+            };
+            let block = block.key(format!("seg{n}"));
+            if top > 0.0 { block.mt(top) } else { block }
         };
+        blocks.push(if settle && streaming && n < last {
+            let inputs = (&part, &defs[n], top.to_bits(), live, probe::tokens_id(t));
+            probe::cached(format!("seg{n}"), format!("{key}-seg{n}"), inputs, hooks, build)
+        } else {
+            build()
+        });
         prev = Some(part);
-        let block = block.key(format!("seg{n}"));
-        if top > 0.0 { block.mt(top) } else { block }
-    });
+    }
     col().key(key.to_owned()).w_full().min_w(0.0).children(blocks)
 }
 
@@ -303,7 +335,7 @@ pub fn thought_prose<S: 'static>(t: &'static Tokens, key: &str, raw: &str, strea
 }
 
 /// How one segment of a reply is still arriving.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Live {
     /// The segment's source is still growing: parse its unfinished tail (`parseIncompleteMarkdown`).
     pub parse: bool,
@@ -326,15 +358,26 @@ pub(crate) fn stream_reveal(_t: &Tokens, md: Markdown, _live: Live) -> Markdown 
     md
 }
 
+/// What a pressed `url` gives `on_link`: [`classify`]'s target, or with `as_written` the href
+/// itself for anything but a fragment.
+pub(crate) fn link_target(url: &str, as_written: bool) -> LinkTarget {
+    match classify(url) {
+        LinkTarget::Fragment(f) => LinkTarget::Fragment(f),
+        _ if as_written => LinkTarget::Url(url.trim().strip_prefix(EXPLICIT_SCHEME).unwrap_or(url.trim()).to_owned()),
+        target => target,
+    }
+}
+
 /// The rune-kit `Markdown` for one prose run, with Troupe's hooks.
 pub(crate) fn markdown<S: 'static>(t: &'static Tokens, src: String, streaming: bool, hooks: &Hooks<S>) -> Markdown {
     let link = hooks.on_link.clone();
+    let as_written = hooks.href_as_written;
     let images = hooks.images.clone();
     let mut md = Markdown::new(src)
         .streaming(streaming)
         .on_link_tx(move |s: &mut S, url: &str, tx: &mut rune::Tx| {
             if tx.button() != rune::PointerButton::Middle {
-                link(s, classify(url), tx);
+                link(s, link_target(url, as_written), tx);
             }
         })
         .images(move |src| images(chips::image_source(src)))

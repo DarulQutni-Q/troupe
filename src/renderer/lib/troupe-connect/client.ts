@@ -396,6 +396,33 @@ export async function startDesktopGithubSignInPoll(
   }
 }
 
+/** A poll failure worth retrying: no HTTP answer, or a server error. */
+function isTransientPollError(err: unknown): boolean {
+  if (err instanceof ConnectApiError) return (err.status ?? 0) >= 500
+  return err instanceof TypeError
+}
+
+/**
+ * Wait `ms` before the next poll, or less when the page becomes visible
+ * again: a page coming back from the GitHub tab checks at once instead of
+ * waiting out a timer the browser throttled while it was hidden.
+ */
+function waitForNextPoll(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const doc = typeof document !== 'undefined' ? document : null
+    const done = (): void => {
+      clearTimeout(timer)
+      doc?.removeEventListener('visibilitychange', onVisible)
+      resolve()
+    }
+    const onVisible = (): void => {
+      if (doc?.visibilityState === 'visible') done()
+    }
+    const timer = setTimeout(done, ms)
+    doc?.addEventListener('visibilitychange', onVisible)
+  })
+}
+
 type DesktopGithubPollReply =
   | { status: 'pending' }
   | { status: 'failed'; error?: string; code?: string }
@@ -422,7 +449,7 @@ export async function pollDesktopGithubSignIn(
   const timedOut = () =>
     new ConnectApiError('GitHub sign-in timed out in browser.', 'OAUTH_TIMEOUT')
   while (Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, intervalMs))
+    await waitForNextPoll(intervalMs)
     const remainingMs = deadline - Date.now()
     if (remainingMs <= 0) break
     const signal = AbortSignal.timeout(remainingMs)
@@ -442,6 +469,9 @@ export async function pollDesktopGithubSignIn(
       )
     } catch (err) {
       if (signal.aborted && !(err instanceof ConnectApiError)) throw timedOut()
+      // A dropped connection or a server hiccup (a phone switching apps
+      // while GitHub is open) is retried until the deadline, as Rune does.
+      if (isTransientPollError(err)) continue
       throw err
     }
     if (data.status === 'failed') {
@@ -580,6 +610,38 @@ export async function approveHeadlessHostRequest(
       method: 'POST',
       body: JSON.stringify({ code: code.trim() })
     },
+    session.sessionToken
+  )
+}
+
+export interface HostLinkCodePreview {
+  hostId: string
+  displayName: string
+  expiresAtMs: number
+  targetGithubLogin: string | null
+}
+
+/** What a `troupe-server connect` link would add. Read-only: it never links. */
+export async function lookupHostLinkCode(
+  session: ConnectPersistedSession,
+  code: string
+): Promise<HostLinkCodePreview> {
+  return connectFetchJson<HostLinkCodePreview>(
+    session.connectUrl,
+    '/v1/host-link-codes/lookup',
+    { method: 'POST', body: JSON.stringify({ code }) },
+    session.sessionToken
+  )
+}
+
+export async function redeemHostLinkCode(
+  session: ConnectPersistedSession,
+  code: string
+): Promise<{ hostId: string; displayName: string }> {
+  return connectFetchJson<{ hostId: string; displayName: string }>(
+    session.connectUrl,
+    '/v1/host-link-codes/redeem',
+    { method: 'POST', body: JSON.stringify({ code }) },
     session.sessionToken
   )
 }

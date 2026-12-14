@@ -7,7 +7,7 @@ name: Rune
 # scene of the design-system gallery. A wasm job builds hello and the gallery for
 # wasm32-unknown-unknown, and the Troupe shell (troupe-dev natively, troupe-web
 # as a web bundle).
-# check-pin keeps the `rune` dependency and the nine [patch.crates-io] revs in
+# check-pin keeps the `rune` dependency and the five [patch.crates-io] revs in
 # apps/rune/Cargo.toml equal to apps/rune/rune.pin. Linux draws through Mesa's
 # lavapipe Vulkan driver, Windows through WARP and macOS through a virtual
 # Metal adapter — the runners have no GPU.
@@ -553,8 +553,7 @@ jobs:
           ")
           bash "$rune_root/scripts/web-build.sh" hello --out target/web
           bash "$rune_root/scripts/web-build.sh" gallery --out target/web-gallery
-          bash "$rune_root/scripts/web-build.sh" troupe-web --out target/web-troupe --no-html
-          cp crates/web/index.html target/web-troupe/
+          bash ../../scripts/rune/web-bundle.sh target/web-troupe
 
       - name: Upload the Troupe web bundle
         uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08 # v4.6.0

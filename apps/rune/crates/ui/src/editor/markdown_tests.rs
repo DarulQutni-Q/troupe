@@ -38,7 +38,7 @@ fn view_with_diagrams(s: &Editors, _cx: &mut rune::Cx<Editors>) -> El {
     let t = theme::tokens("termul", true);
     let path = s.docs.docs.keys().next().cloned().unwrap_or_default();
     let pane = |_: &Editors, _: &str| rune::el();
-    let host = super::PreviewHost { phone: false, html: &pane, diagrams: Some(diagram_hooks()) };
+    let host = super::PreviewHost { phone: false, html: &pane, diagrams: Some(diagram_hooks()), on_link: None, reveal: None };
     super::view_with(s, |e| e, |e| e, t, &path, &host).unwrap_or_else(rune::el)
 }
 
@@ -47,7 +47,7 @@ fn view_phone(s: &Editors, _cx: &mut rune::Cx<Editors>) -> El {
     let t = theme::tokens("termul", true);
     let path = s.docs.docs.keys().next().cloned().unwrap_or_default();
     let pane = |_: &Editors, _: &str| rune::el();
-    let host = super::PreviewHost { phone: true, html: &pane, diagrams: None };
+    let host = super::PreviewHost { phone: true, html: &pane, diagrams: None, on_link: None, reveal: None };
     super::view_with(s, |e| e, |e| e, t, &path, &host).unwrap_or_else(rune::el)
 }
 
@@ -289,7 +289,7 @@ fn html_view(s: &Editors, _cx: &mut rune::Cx<Editors>, phone: bool) -> El {
     let t = theme::tokens("termul", true);
     let path = s.docs.docs.keys().next().cloned().unwrap_or_default();
     let pane = |_: &Editors, p: &str| rune::el().key(format!("app-preview-{p}"));
-    let host = super::PreviewHost { phone, html: &pane, diagrams: None };
+    let host = super::PreviewHost { phone, html: &pane, diagrams: None, on_link: None, reveal: None };
     super::view_with(s, |e| e, |e| e, t, &path, &host).unwrap_or_else(rune::el)
 }
 
@@ -406,13 +406,15 @@ fn a_markdown_file_has_an_outline_panel_whose_rows_jump_and_whose_toggle_hides_i
 #[test]
 fn the_outline_footer_top_is_a_focusable_button_that_returns_to_the_first_line() {
     let path = "/p/top.md";
-    let mut rt = open(path, "# Guide\n\n## Install\n\nText\n");
+    // The footer shows once the document scrolls (`progress?.canScroll`), so the text is long.
+    let text = format!("# Guide\n\n## Install\n\n{}", "Text\n\n".repeat(400));
+    let mut rt = open(path, &text);
     tap(&mut rt, &format!("toc-row-{path}-2:Install:0"));
     assert_eq!(rt.state.docs.docs[path].editor.line_col(), (3, 1));
     let top = rt
         .elements()
         .iter()
-        .find(|e| e.key.as_deref() == Some(&format!("toc-top-{path}")))
+        .find(|e| !e.exiting && e.key.as_deref() == Some(&format!("toc-top-{path}")))
         .cloned()
         .expect("outline footer Top button");
     assert_eq!(top.role, "button");
@@ -547,4 +549,62 @@ fn closing_a_file_drops_the_diagram_views_it_kept() {
         e.diagram_views.contains_key("editor-diagram-/p/a.md-notes.md-0-0"),
         "a file whose name starts with the closed file's name keeps its views"
     );
+}
+
+#[test]
+fn a_link_press_in_the_document_view_reaches_the_apps_link_hook() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use crate::markdown::{LinkTarget, OnLink, classify};
+
+    let seen: Rc<RefCell<Vec<LinkTarget>>> = Rc::default();
+    let sink = seen.clone();
+    let on_link: OnLink<Editors> = Rc::new(move |_, target, _| sink.borrow_mut().push(target));
+    let hooks = super::markdown::hooks::<Editors>("/p/a.md", None, Some(&on_link));
+    (hooks.on_link)(&mut Editors::default(), classify("https://example.com"), &mut rune::Tx::default());
+    assert_eq!(*seen.borrow(), [LinkTarget::Url("https://example.com".into())]);
+    // No hook given: a press does nothing and does not panic.
+    let inert = super::markdown::hooks::<Editors>("/p/a.md", None, None);
+    (inert.on_link)(&mut Editors::default(), classify("https://example.com"), &mut rune::Tx::default());
+    assert_eq!(seen.borrow().len(), 1);
+}
+
+#[test]
+fn the_document_view_hands_its_confirm_the_href_as_written() {
+    use crate::markdown::{LinkTarget, link_target};
+
+    let on_link: crate::markdown::OnLink<Editors> = std::rc::Rc::new(|_, _, _| {});
+    assert!(super::markdown::hooks::<Editors>("/p/a.md", None, Some(&on_link)).href_as_written);
+    assert!(!super::markdown::hooks::<Editors>("/p/a.md", None, None).href_as_written);
+    // `createExternalLinkClickExtension` confirms the pressed href, query and fragment kept.
+    assert_eq!(link_target("./report.html?view=print#section", true), LinkTarget::Url("./report.html?view=print#section".into()));
+    assert_eq!(link_target("file:///tmp/a.md", true), LinkTarget::Url("file:///tmp/a.md".into()));
+    assert_eq!(link_target("#intro", true), LinkTarget::Fragment("intro".into()), "a fragment stays inside the document");
+    assert_eq!(link_target("mailto:123@example.com", true), LinkTarget::Url("mailto:123@example.com".into()), "classify would call it a file");
+    // Chat keeps classifying: a relative link names a file.
+    assert_eq!(link_target("./report.html?view=print", false), LinkTarget::File("./report.html".into()));
+}
+
+/// The tooltip of segment `i` of `path`'s view-mode track.
+fn mode_help(rt: &Runtime<Editors>, path: &str, i: usize) -> Option<String> {
+    let key = format!("editor-view-mode-{path}/{i}");
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key.as_str())).and_then(|e| e.help)
+}
+
+#[test]
+fn the_view_mode_buttons_carry_reacts_titles() {
+    // `EditorToolbar.tsx` VIEW_MODE_SEGMENTS: Markdown has Preview and Source.
+    let md = open("/p/m.md", "# a\n");
+    assert_eq!(mode_help(&md, "/p/m.md", 0).as_deref(), Some("Switch to preview mode"));
+    assert_eq!(mode_help(&md, "/p/m.md", 1).as_deref(), Some("Switch to source mode"));
+    // HTML adds Split between them.
+    let html = open_html(false);
+    let path = "/p/site/index.html";
+    assert_eq!(mode_help(&html, path, 0).as_deref(), Some("Switch to preview mode"));
+    assert_eq!(mode_help(&html, path, 1).as_deref(), Some("Show source and preview side by side"));
+    assert_eq!(mode_help(&html, path, 2).as_deref(), Some("Switch to source mode"));
+    // A source file's only mode is Source.
+    let rs = open("/p/main.rs", "fn main() {}\n");
+    assert_eq!(mode_help(&rs, "/p/main.rs", 0).as_deref(), Some("Switch to source mode"));
 }

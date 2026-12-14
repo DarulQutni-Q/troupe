@@ -9,7 +9,7 @@ use rune::{El, Tx, col, icon, row, text, text_input};
 use theme::Tokens;
 use ui::overlay::Select;
 use ui::type_::{mono, sans};
-use ui::{Button, ButtonSize, ButtonVariant};
+use ui::{Button, ButtonSize, ButtonVariant, Spinner};
 
 use crate::State;
 use crate::first_run::Gate;
@@ -35,6 +35,9 @@ pub fn screen(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) -
     }
     if let Some(gate) = crate::device_trust_gate_view::gate_screen(s, t, phone) {
         return Some(gate);
+    }
+    if f.auth == AuthGate::PolicyOff {
+        return Some(crate::policy_off_view::screen(s, t, phone));
     }
     if f.auth == AuthGate::Unauthorized {
         return Some(token_gate(s, t, phone));
@@ -112,6 +115,11 @@ fn wizard(s: &State, t: &'static Tokens, layer: &mut Vec<El>) -> El {
         };
         return page(t, "setup-wizard").justify_center().child(body);
     };
+    // The answers passed the dry run: the last card replaces the form (#2840 D15).
+    if w.phone_card {
+        let card = crate::remote_access_setup_view::first_run_phone_card(s, t);
+        return page(t, "setup-wizard").child(col().w_full().grow(1.0).items_center().justify_center().child(card));
+    }
     let errs = &w.errors;
     let err = |key: &str| errs.get(key).map(|m| error(t, m));
     let host_index = setup::HOSTS.iter().position(|(v, _)| *v == a.host).unwrap_or(0);
@@ -198,32 +206,6 @@ fn wizard(s: &State, t: &'static Tokens, layer: &mut Vec<El>) -> El {
             Some(hint(t, "The part after the colon in the address — like :8080. The default works for most people.")),
             err("port"),
         ]));
-    if a.host == setup::ALL {
-        form = form.child(
-            row()
-                .w_full()
-                .gap(16.0)
-                .justify_between()
-                .child(
-                    col().grow(1.0).min_w(0.0).gap(6.0).children(
-                        [
-                            Some(label(t, "Let other devices make changes")),
-                            Some(hint(t, if s.remote_policy_message().is_empty() { "When off, other devices can watch terminals and browse files but can't type or edit." } else { s.remote_policy_message() })),
-                            err("allowRemoteWrites"),
-                        ]
-                        .into_iter()
-                        .flatten(),
-                    ),
-                )
-                .child(
-                    ui::Switch::new(a.allow_remote_writes)
-                        .disabled(!s.remote_writes_allowed())
-                        .label("Let other devices make changes")
-                        .build(t)
-                        .on_press(|s: &mut State| s.wizard_toggle_remote()),
-                ),
-        );
-    }
     form = form.child(group(vec![
         Some(label(t, "Updates")),
         Some(channels),
@@ -360,10 +342,13 @@ fn token_gate(s: &State, t: &'static Tokens, phone: bool) -> El {
         .autofocus()
         .on_edit_menu(|s: &mut State| &mut s.first_run.token)
         .on_submit(|s: &mut State, _tx: &mut Tx| s.submit_token());
-    let connect_card = if s.troupe_connect.model.session.is_some() {
+    // A server opened directly gets a card for this computer, never the fleet lobby.
+    let connect_card = if s.first_run_is_direct() {
+        crate::first_run_direct::card(s, t, phone, f.submitting)
+    } else if s.troupe_connect.model.session.is_some() {
         crate::first_run_fleet::card(s, t, phone)
     } else {
-        sign_in_card(t, f.submitting, phone)
+        sign_in_card(s, t, f.submitting, phone)
     };
     let mut form = col()
         .key("token-form")
@@ -387,8 +372,9 @@ fn token_gate(s: &State, t: &'static Tokens, phone: bool) -> El {
                 ),
         )
         .child(input);
-    if let Some(problem) = f.token_error {
-        form = form.child(text(problem.message()).font(sans(14.0, 400.0, 20.0)).color(c.destructive).role("alert"));
+    // One line for either failure, as the React screen's single `error` state.
+    if let Some(problem) = f.token_error.map(|p| p.message().to_owned()).or_else(|| s.first_run_sign_in_error()) {
+        form = form.child(text(problem).key("token-error").font(sans(14.0, 400.0, 20.0)).color(c.destructive).role("alert").wrap().w_full());
     }
     let _ = Submit::Empty;
     form = form.child(
@@ -404,8 +390,16 @@ fn token_gate(s: &State, t: &'static Tokens, phone: bool) -> El {
     col().key("token-gate").w_full().h_full().fill(c.background).px(24.0).center().child(form)
 }
 
-fn sign_in_card(t: &'static Tokens, submitting: bool, phone: bool) -> El {
+fn sign_in_card(s: &State, t: &'static Tokens, submitting: bool, phone: bool) -> El {
     let c = &t.colors;
+    // A poll sign-in is out (React `WebTokenGateScreen`): "Signing in…", and a status line
+    // with "Continue to GitHub" (the tab was blocked) and Cancel.
+    let polling = s.troupe_connect.oauth_poll.is_some();
+    let status = polling.then(|| signing_in_status(s, t));
+    let mut sign_in = Button::new(if polling { "Signing in…" } else { "Sign in with GitHub" }).disabled(submitting || polling);
+    if polling {
+        sign_in = sign_in.leading(Spinner::new().size(16.0).decorative().build(c.primary_foreground, false));
+    }
     col()
         .key("token-connect-card")
         .w_full()
@@ -431,13 +425,43 @@ fn sign_in_card(t: &'static Tokens, submitting: bool, phone: bool) -> El {
                 ),
         )
         .child(
-            Button::new("Sign in with GitHub")
-                .disabled(submitting)
+            sign_in
                 .build(t)
                 .key("token-connect-signin")
                 .w_full()
                 .h(if phone { 44.0 } else { 36.0 })
-                .on_press(|s: &mut State| s.troupe_connect_sign_in_oauth()),
+                .on_press(|s: &mut State| s.first_run_sign_in()),
+        )
+        .children(status)
+}
+
+/// The poll sign-in's status line: "Finish signing in in your browser…", "Continue to GitHub"
+/// (the tab was blocked) and Cancel.
+pub(crate) fn signing_in_status(s: &State, t: &'static Tokens) -> El {
+    let c = &t.colors;
+    row()
+        .key("token-connect-signing-in")
+        .role("status")
+        .w_full()
+        .gap(8.0)
+        .items_center()
+        .flex_wrap()
+        .child(
+            text(model::remote_access::copy("account.signingIn"))
+                .font(sans(12.0, 400.0, 16.0))
+                .color(c.muted_foreground)
+                .wrap()
+                .grow(1.0)
+                .min_w(0.0),
+        )
+        .children(crate::settings_remote_access_view::continue_to_github(s, t, "token-connect-continue-to-github"))
+        .child(
+            Button::new(model::remote_access::copy("account.cancel"))
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::Xs)
+                .build(t)
+                .key("token-connect-cancel")
+                .on_press(|s: &mut State| s.remote_access_cancel_sign_in()),
         )
 }
 
@@ -639,7 +663,7 @@ fn project(s: &State, t: &'static Tokens, phone: bool) -> El {
             )
     };
     // A project created from this step is the pick (`PickedProject`); Continue lands in it.
-    let picked = s.first_run.project.as_ref().and_then(|id| s.projects.store.projects.iter().find(|p| &p.id == id));
+    let picked = s.first_run.project.as_ref().and_then(|id| s.session.projects.store.projects.iter().find(|p| &p.id == id));
     let choices = match picked {
         Some(project) => row()
             .key("onboarding-picked")

@@ -1983,6 +1983,19 @@
     "effects": [],
     "result": "fetch: http 500",
     "state": null
+   },
+   {
+    "event": {
+     "action": "stopReasonText",
+     "args": [
+      "__proto__"
+     ]
+    },
+    "query": true,
+    "ids": [],
+    "effects": [],
+    "result": "__proto__",
+    "state": null
    }
   ]
  },

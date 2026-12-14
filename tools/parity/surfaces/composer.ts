@@ -55,7 +55,12 @@ export const COMPOSER: Surface[] = [
     source: { overlay: ['components/chat/composer/ComposerAddMenu.tsx'] },
     steps: [
       DASHBOARD,
-      step('b-menu', [click(label('Add to chat'))], see('Add files or photos', 'Slash commands'))
+      step('b-menu', [click(label('Add to chat'))], see('Add files or photos', 'Slash commands')),
+      step(
+        'c-tools',
+        [wait(1500), press('End'), press('ArrowRight')],
+        see('Computer Use', 'Orchestrate')
+      )
     ]
   },
   {

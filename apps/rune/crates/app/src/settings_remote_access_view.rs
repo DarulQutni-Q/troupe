@@ -9,7 +9,7 @@
 
 use model::connect::{DEFAULT_MAX_HOSTS, plan_summary_label};
 use model::remote_access::{Card, Lamp, anchor, computer_order, copy, fill};
-use rune::{El, TextEdit, col, el, icon, row, text};
+use rune::{El, TextEdit, Tx, col, el, icon, row, text};
 use serde_json::json;
 use theme::Tokens;
 use ui::overlay::{Menu, MenuItem, Placement};
@@ -46,9 +46,36 @@ fn small(t: &'static Tokens, label: &str, variant: ButtonVariant, key: impl Into
     Button::new(label).variant(variant).size(ButtonSize::Xs).build(t).key(key.into())
 }
 
+/// "Continue to GitHub" while a web poll sign-in waits on a GitHub tab the browser blocked
+/// (React `ContinueToGithub`): the tap opens it inside its own gesture.
+pub(crate) fn continue_to_github(s: &State, t: &'static Tokens, key: &str) -> Option<El> {
+    s.troupe_connect.oauth_poll.as_ref()?;
+    s.troupe_connect.oauth_continue_url.as_ref()?;
+    Some(
+        small(t, copy("account.continueToGithub"), ButtonVariant::Secondary, key.to_owned())
+            .on_press(|s: &mut State, tx: &mut Tx| s.troupe_connect_continue_sign_in(tx)),
+    )
+}
+
 /// A muted 12 px line.
 pub(crate) fn muted(t: &Tokens, words: impl Into<String>) -> El {
     text(words.into()).font(sans(12.0, 400.0, 16.0)).color(t.colors.muted_foreground).wrap()
+}
+
+/// [`muted`] with each `backtick` span drawn as inline code, a command to run (React
+/// `CopyWithCode`).
+pub(crate) fn muted_with_code(t: &Tokens, words: &str) -> El {
+    let c = &t.colors;
+    let mut plain = String::with_capacity(words.len());
+    let mut spans = Vec::new();
+    for (i, part) in words.split('`').enumerate() {
+        let start = plain.len();
+        plain.push_str(part);
+        if i % 2 == 1 {
+            spans.push(rune::Span::new(start, plain.len()).mono().color(c.foreground).bg(c.muted, 2.0));
+        }
+    }
+    muted(t, plain).spans(spans)
 }
 
 /// A conflict shown in place (spec section 4): one muted line with the reason and, when another
@@ -207,7 +234,13 @@ fn account(s: &State, t: &'static Tokens) -> El {
             copy("account.signingIn"),
             Some(Spinner::new().size(12.0).decorative().build(t.colors.muted_foreground, false)),
             vec![],
-            Some(small(t, copy("account.cancel"), ButtonVariant::Ghost, "remote-access-cancel-sign-in").on_press(|s: &mut State| s.remote_access_cancel_sign_in())),
+            Some(
+                row()
+                    .gap(8.0)
+                    .items_center()
+                    .children(continue_to_github(s, t, "remote-access-continue-to-github"))
+                    .child(small(t, copy("account.cancel"), ButtonVariant::Ghost, "remote-access-cancel-sign-in").on_press(|s: &mut State| s.remote_access_cancel_sign_in())),
+            ),
         )
     } else if let Some(session) = &m.session {
         let login = session.user.as_ref().map_or("github", |u| u.github_login.as_str());
@@ -352,7 +385,7 @@ fn join_rows(s: &State, t: &'static Tokens, phone: bool) -> Vec<El> {
         .iter()
         .map(|req| {
             let id = req.request_id.clone();
-            let edit = s.troupe_connect.approval_codes.get(&id).unwrap_or(&s.composer.empty.edit);
+            let edit = s.troupe_connect.approval_codes.get(&id).unwrap_or(&s.session.composer.empty.edit);
             let code_ok = edit.text.trim().len() == 6;
             let input = ui::panel_field(t, edit, &format!("Verification code for {}", req.display_name), phone)
                 .h(if phone { 44.0 } else { 28.0 })
@@ -479,7 +512,7 @@ fn computers(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) ->
     let only_this = m.fleet_hosts.iter().all(|h| this_id == Some(h.host_id.as_str()));
     if only_this {
         let login = session.user.as_ref().map_or("you", |u| u.github_login.as_str());
-        rows.push(col().key("remote-access-computers-empty").w_full().px(16.0).py(16.0).child(muted(t, fill("computers.empty", &[("login", login)]))));
+        rows.push(col().key("remote-access-computers-empty").w_full().px(16.0).py(16.0).child(muted_with_code(t, &fill("computers.empty", &[("login", login)]))));
     }
     let meta = fill("computers.meta", &[("n", &m.fleet_hosts.len().to_string()), ("max", &max.to_string())]);
     let mut list = card(t, anchor::COMPUTERS, rows);

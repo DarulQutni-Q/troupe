@@ -97,7 +97,10 @@ export interface HostRecord {
 export interface HostLinkRequestRecord {
   requestId: string
   code: string
-  targetGithubLogin: string
+  /** The only account allowed to approve; `null` lets any signed-in account redeem the link code. */
+  targetGithubLogin: string | null
+  /** SHA-256 of the one-click link code; the code itself is never stored. */
+  linkCodeHash: string | null
   hostId: string
   displayName: string
   publicSpki: string
@@ -121,6 +124,9 @@ export const IDLE_TUNNEL_REAP_MS = 10 * 60 * 1000
 export const ENROLLMENT_GRANT_TTL_MS = 5 * 60 * 1000
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000
 export const HOST_REQUEST_TTL_MS = 7 * 24 * 60 * 60 * 1000
+export const HOST_LINK_CODE_TTL_MS = 15 * 60 * 1000
+/** 24 random bytes (192 bits); a 6-digit code has about 20. */
+export const HOST_LINK_CODE_BYTES = 24
 export const DPOP_SKEW_MS = 60_000
 export const MAX_HOST_REQUEST_ATTEMPTS = 5
 export const RELAY_CONNECT_AUTH_HEADER = 'X-Troupe-Connect-Authorization'

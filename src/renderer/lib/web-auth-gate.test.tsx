@@ -23,11 +23,13 @@ import { useProjectRegistry } from '@/hooks/use-project-registry'
 import { _setInitialDevicePairingForTesting, getInitialDevicePairing } from '@/lib/device-pairing'
 import { postJsonOnce } from '@/lib/ipc/http'
 import { logFrontendError } from '@/lib/log-api'
+import { useTroupeConnectStore } from '@/lib/troupe-connect/store'
 import {
   _resetWebAuthGateForTesting,
   checkWebAuthGate,
   flagDeviceAuthenticated,
   flagDeviceRejected,
+  flagDeviceTrustRefusal,
   flagDeviceWaiting,
   flagRemotePolicyOff,
   flagWebAuthUnauthorized,
@@ -299,6 +301,13 @@ describe('web auth gate (lib)', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
+  it('does not repost a device-trust refusal raised by the frontend log endpoint', () => {
+    flagDeviceTrustRefusal('DEVICE_REVOKED', 'frontend-log')
+
+    expect(getWebAuthGateState()).toMatchObject({ status: 'unauthorized', reason: 'revoked' })
+    expect(vi.mocked(logFrontendError)).not.toHaveBeenCalled()
+  })
+
   it('transitions to policy-off idempotently without remote log POSTs and recovers via retryWebAuthGate', async () => {
     const policyOff = () =>
       jsonResponse(
@@ -426,6 +435,76 @@ describe('WebTokenGateScreen (component)', () => {
       expect(getWebAuthGateState().status).toBe('ok')
     })
     expect(getWebAuthToken()).toBe('good-token')
+  })
+
+  it('a self-hosted page signs in with the poll flow in a tab opened by the click', async () => {
+    bootUnauthorized()
+    const tab = { opener: window, closed: false, location: { href: 'about:blank' } }
+    const open = vi.spyOn(window, 'open').mockReturnValue(tab as unknown as Window)
+    let finish: (ok: boolean) => void = () => {}
+    const signInViaBrowserTab = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          useTroupeConnectStore.setState({ signInContinueUrl: 'https://connect.test/start' })
+          finish = resolve
+        })
+    )
+    useTroupeConnectStore.setState({ meta: null, signInViaBrowserTab })
+    render(<WebTokenGateScreen />)
+    // Connect meta: no dev auth, the hosted app address (not this page).
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ appPublicUrl: 'https://app.usetroupe.dev', devAuthEnabled: false })
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in with Troupe Connect' }))
+    // Opened in the click itself, before the meta request answered.
+    expect(open).toHaveBeenCalledWith('about:blank', '_blank')
+    await waitFor(() => expect(signInViaBrowserTab).toHaveBeenCalledWith(tab))
+    expect(await screen.findByRole('link', { name: 'Continue to GitHub' })).toHaveAttribute(
+      'href',
+      'https://connect.test/start'
+    )
+    await act(async () => finish(true))
+    await waitFor(() => expect(getWebAuthGateState().status).toBe('ok'))
+    open.mockRestore()
+  })
+
+  it('a direct origin with a saved Connect session opens straight in, with no probe and no screen', () => {
+    window.localStorage.setItem(
+      'troupe.connect.session.v1',
+      JSON.stringify({ connectUrl: 'https://connect.usetroupe.dev', sessionToken: 'tok_1' })
+    )
+    checkWebAuthGate()
+    expect(getWebAuthGateState().status).toBe('ok')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('a direct origin without a session names this computer, Connect first, token second, no fleet', async () => {
+    bootUnauthorized()
+    render(<WebTokenGateScreen />)
+    expect(
+      await screen.findByRole('heading', { name: `Open ${window.location.host}` })
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Sign in with Troupe Connect' })).toBeInTheDocument()
+    expect(screen.queryByText('Sign in to Troupe Connect')).not.toBeInTheDocument()
+    expect(screen.queryByText('Your computers')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Access token')).toBeInTheDocument()
+  })
+
+  it('the hosted app keeps its Troupe Connect card and has no token form', async () => {
+    vi.stubEnv('VITE_TROUPE_HOSTED_WEB', 'true')
+    try {
+      // The hosted lobby is refused without a probe.
+      checkWebAuthGate()
+      expect(getWebAuthGateState().status).toBe('unauthorized')
+      expect(fetchMock).not.toHaveBeenCalled()
+      render(<WebTokenGateScreen />)
+      expect(await screen.findByText('Sign in to Troupe Connect')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Sign in with GitHub' })).toBeInTheDocument()
+      expect(screen.queryByRole('heading', { name: /^Open / })).not.toBeInTheDocument()
+      expect(screen.queryByLabelText('Access token')).not.toBeInTheDocument()
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   it('requires a non-empty token', async () => {
