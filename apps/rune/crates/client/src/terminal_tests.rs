@@ -505,11 +505,12 @@ mod direct {
     }
 
     #[test]
-    fn a_direct_terminal_pinned_to_another_host_does_not_sign_the_challenge() {
+    fn a_direct_terminal_for_another_host_does_not_sign_the_challenge() {
         let (device, _) = device(true);
-        // This route belongs to host-x; its server relays HOST's challenge.
-        device.pin_route_host("http://127.0.0.1:8190", "host-x");
-        let mut client = TerminalClient::new(direct_config(device));
+        // This config is for host-x; its server relays HOST's challenge.
+        let mut config = direct_config(device);
+        config.expected_host_id = Some("host-x".into());
+        let mut client = TerminalClient::new(config);
         let (socket, _) = open(&mut client);
         let fx: Vec<_> =
             client.step(Event::Socket(SocketEvent::Text(socket, challenge_frame())), 0.1).into_iter().collect();
@@ -522,10 +523,11 @@ mod direct {
     }
 
     #[test]
-    fn a_direct_terminal_pinned_to_the_challenging_host_signs() {
+    fn a_direct_terminal_for_the_challenging_host_signs() {
         let (device, _) = device(true);
-        device.pin_route_host("http://127.0.0.1:8190", HOST);
-        let mut client = TerminalClient::new(direct_config(device));
+        let mut config = direct_config(device);
+        config.expected_host_id = Some(HOST.into());
+        let mut client = TerminalClient::new(config);
         let (socket, _) = open(&mut client);
         let fx: Vec<_> =
             client.step(Event::Socket(SocketEvent::Text(socket, challenge_frame())), 0.1).into_iter().collect();

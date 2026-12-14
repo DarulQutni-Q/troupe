@@ -130,6 +130,7 @@ fn paired_host() -> Host {
         device_id: "install-device".into(),
         client_instance_id: "tab".into(),
         seed: 7,
+        expected_host_id: None,
         host_local: None,
         device: Some(auth),
     };
@@ -197,6 +198,7 @@ fn a_challenge_that_cannot_be_signed_never_falls_back_to_legacy() {
         device_id: "install-device".into(),
         client_instance_id: "tab".into(),
         seed: 7,
+        expected_host_id: None,
         host_local: None,
         device: Some(auth),
     };
@@ -255,6 +257,7 @@ fn host_with_credential(read: impl Fn() -> Option<String> + Send + Sync + 'stati
         device_id: "install-device".into(),
         client_instance_id: "tab".into(),
         seed: 7,
+        expected_host_id: None,
         host_local: Some(HostLocalCredential::new(read)),
         device: Some(auth),
     };
@@ -313,6 +316,7 @@ fn pairing_enrollment_sends_the_pairing_code_and_stores_the_reply() {
         device_id: "install-device".into(),
         client_instance_id: "tab".into(),
         seed: 7,
+        expected_host_id: None,
         host_local: None,
         device: Some(auth),
     };
@@ -537,6 +541,7 @@ fn pairing_expired_refusal_clears_secret_and_halts_and_stored_credential_check_w
             device_id: "install-device".into(),
             client_instance_id: "tab".into(),
             seed: 7,
+            expected_host_id: None,
             host_local: None,
             device: Some(pairing_auth.clone()),
         }),
@@ -607,6 +612,7 @@ fn host_key_changed_from_a_pairing_fragment_discards_the_pairing_and_keeps_the_h
             device_id: "install-device".into(),
             client_instance_id: "tab".into(),
             seed: 7,
+            expected_host_id: None,
             host_local: None,
             device: Some(auth.clone()),
         }),
@@ -649,10 +655,10 @@ fn the_authenticate_reply_says_whether_this_device_may_ask_to_make_changes() {
     assert!(!decode(json!({})).can_request_changes);
 }
 
-/// A `/ws` route pinned to one host never signs a challenge that names another: a server
+/// A `/ws` config built for one host never signs a challenge that names another: a server
 /// relaying that host's challenge gets no signed authenticate to replay.
 #[test]
-fn a_route_pinned_to_another_host_halts_before_signing() {
+fn a_config_for_another_host_halts_before_signing() {
     let mut host = paired_host();
     // An enrolled credential for "host" that a relayed challenge could otherwise get signed.
     let mut record = crate::device::generate_device_key().unwrap();
@@ -660,32 +666,37 @@ fn a_route_pinned_to_another_host_halts_before_signing() {
     record.credential = Some("host-credential".into());
     record.device_id = Some("registry-device".into());
     host.store.install("host", record);
-    let device = host.client.config().device.clone().unwrap();
-    device.pin_route_host("http://host.test:8080", "host-x");
+    host.client = WsClient::new(Config { expected_host_id: Some("host-x".into()), ..host.client.config().clone() });
     host.open();
     let out = host.frame(challenge());
     assert!(host.requests("authenticate").is_empty(), "no authentication material leaves");
     assert!(
-        out.iter().any(|output| matches!(output, Output::Status(Status::Halted { code, .. }) if code == "HOST_ID_MISMATCH")),
+        out.iter().any(|output| matches!(
+            output,
+            Output::Status(Status::Halted { code, message })
+                if code == "HOST_ID_MISMATCH" && message.contains("pair it again or forget it")
+        )),
         "{out:?}"
     );
     assert!(host.store.load("host").is_some(), "the other host's credential is kept");
 }
 
+/// Signing in on a URL pins nothing beyond that config: a host that later answers there with
+/// a new identity (reinstalled, tunnel repointed) is not halted for a config with no expected
+/// host.
 #[test]
-fn a_signed_in_route_is_pinned_to_the_host_it_signed_in_to() {
+fn a_signed_in_url_does_not_lock_out_a_new_identity_there() {
     let mut host = paired_host();
-    let device = host.client.config().device.clone().unwrap();
-    assert_eq!(device.pinned_route_host("http://host.test:8080"), None);
     signed_connect(&mut host, false);
     host.reply("authenticate", success("approved"));
-    assert_eq!(device.pinned_route_host("http://host.test:8080/"), Some("host".to_owned()));
-    // The next challenge on this route for the same host signs as before.
-    host.close();
-    host.now += 10.0;
-    host.step(Event::Tick);
-    let socket = host.socket.unwrap();
-    host.step(Event::Socket(SocketEvent::Opened(socket)));
-    host.frame(challenge());
-    assert_eq!(host.requests("authenticate").len(), 2);
+    let mut fresh = paired_host();
+    fresh.client = WsClient::new(host.client.config().clone());
+    fresh.open();
+    let mut reinstalled = challenge();
+    reinstalled["payload"]["hostId"] = json!("host-reinstalled");
+    let out = fresh.frame(reinstalled);
+    assert!(
+        !out.iter().any(|output| matches!(output, Output::Status(Status::Halted { code, .. }) if code == "HOST_ID_MISMATCH")),
+        "{out:?}"
+    );
 }

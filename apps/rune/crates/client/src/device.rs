@@ -209,9 +209,6 @@ struct Inner {
     records: Mutex<BTreeMap<String, DeviceKeyRecord>>,
     /// Hosts whose cached record holds a credential the store failed to write.
     unsaved: Mutex<BTreeSet<String>>,
-    /// The host each base URL ([`crate::session::session_key`]) is pinned to
-    /// ([`crate::host_pin`]). Memory only.
-    route_pins: Mutex<BTreeMap<String, String>>,
 }
 
 /// The credential layer shared by the main socket and every route probe. Its
@@ -257,7 +254,6 @@ impl DeviceAuth {
                 connect_grants: Mutex::new(BTreeMap::new()),
                 records: Mutex::new(BTreeMap::new()),
                 unsaved: Mutex::new(BTreeSet::new()),
-                route_pins: Mutex::new(BTreeMap::new()),
             }),
         }
     }
@@ -278,26 +274,6 @@ impl DeviceAuth {
             .relay_pairing
             .store(true, std::sync::atomic::Ordering::Relaxed);
         auth
-    }
-
-    /// Pin `base_url` to `host_id`: challenges on that route are signed only for this host
-    /// ([`crate::host_pin`]).
-    pub fn pin_route_host(&self, base_url: &str, host_id: &str) {
-        let Some(key) = crate::session::session_key(base_url) else {
-            return;
-        };
-        let mut pins = self.inner.route_pins.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if pins.get(&key).is_none_or(|pinned| pinned != host_id) {
-            log::info!("[client] route {key} pinned to host {host_id}");
-            pins.insert(key, host_id.to_owned());
-        }
-    }
-
-    /// The host `base_url` is pinned to, if any.
-    #[must_use]
-    pub fn pinned_route_host(&self, base_url: &str) -> Option<String> {
-        let key = crate::session::session_key(base_url)?;
-        self.inner.route_pins.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&key).cloned()
     }
 
     /// True while an unspent relay pairing link targets `host_id`.

@@ -259,6 +259,7 @@ mod imp {
                     device_id: "test".into(),
                     client_instance_id: "test".into(),
                     seed: 1,
+                    expected_host_id: None,
                     host_local: None,
                     device: None,
                 },

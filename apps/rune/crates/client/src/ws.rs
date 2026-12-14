@@ -430,8 +430,8 @@ impl WsClient {
             self.link_step(
                 LinkEvent::AuthRefused {
                     socket,
-                    code: "HOST_ID_MISMATCH".into(),
-                    message: "the host asked to sign in for another host".into(),
+                    code: crate::host_pin::HOST_ID_MISMATCH.into(),
+                    message: crate::host_pin::MISMATCH_MESSAGE.into(),
                     fatal: true,
                 },
                 now,
@@ -988,9 +988,6 @@ impl WsClient {
         }
         if let Some(device) = &self.config.device {
             device.enrolled(&challenge.host_id, &raw);
-            if crate::host_pin::relay_host_id(&self.config.base_url).is_none() {
-                device.pin_route_host(&self.config.base_url, &challenge.host_id);
-            }
         }
         let approval = raw
             .get("device")

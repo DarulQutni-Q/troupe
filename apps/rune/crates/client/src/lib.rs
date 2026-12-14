@@ -42,6 +42,8 @@ pub use rune_core::machine::{Attempt, Effects};
 #[cfg(test)]
 mod machine_tests;
 #[cfg(test)]
+mod host_pin_tests;
+#[cfg(test)]
 mod ledger_tests;
 #[cfg(test)]
 mod link_tests;

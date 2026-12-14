@@ -57,6 +57,9 @@ pub struct Sessions {
     by_base: Mutex<HashMap<String, Cached>>,
     /// When each base URL may be asked for a session again after a failed exchange.
     backoff: Mutex<HashMap<String, u64>>,
+    /// The last exchange refusal by base URL, with when it came: requests that were already
+    /// queued behind that exchange take it instead of each running their own.
+    refused: Mutex<HashMap<String, (u64, HttpError)>>,
 }
 
 impl std::fmt::Debug for Sessions {
@@ -194,6 +197,18 @@ impl Sessions {
         self.backoff.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn refusals(&self) -> std::sync::MutexGuard<'_, HashMap<String, (u64, HttpError)>> {
+        self.refused.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The refusal of an exchange that finished at or after `queued_at`, if any.
+    fn refused_since(&self, base: &str, queued_at: u64) -> Option<HttpError> {
+        self.refusals()
+            .get(base)
+            .filter(|(at, _)| *at >= queued_at)
+            .map(|(_, error)| error.clone())
+    }
+
     fn backing_off(&self, base: &str, now_ms: u64) -> bool {
         self.backoffs().get(base).is_some_and(|until| now_ms < *until)
     }
@@ -224,18 +239,22 @@ impl Sessions {
         if !auth.has_stored_credential() {
             return Ok(None);
         }
+        let queued_at = exchange.now_ms();
         let _guard = exchange.guard(base).await;
         // Another request may have refreshed it while this one waited.
         if let Some(bearer) = self.usable(base, exchange.now_ms(), failed) {
             return Ok(Some(bearer));
+        }
+        // Or been refused while this one waited.
+        if let Some(error) = self.refused_since(base, queued_at) {
+            return Err(error);
         }
         if self.backing_off(base, exchange.now_ms()) {
             return Ok(None);
         }
         let refresh = failed.is_some() || self.cached(base).is_some();
         self.forget(base, None);
-        let expected = crate::host_pin::expected_host_id(config);
-        match self.issue(auth, base, expected.as_deref(), exchange).await {
+        match self.issue(config, auth, base, exchange).await {
             Ok(issued) => {
                 log::info!(
                     "[client] HTTP device session {} for host {} on {base}, expires at {}",
@@ -246,12 +265,14 @@ impl Sessions {
                 let bearer = issued.cached.bearer.clone();
                 self.lock().insert(base.to_owned(), issued.cached);
                 self.backoffs().remove(base);
+                self.refusals().remove(base);
                 Ok(Some(bearer))
             }
             Err(Failure::Refused(error)) => {
                 if let HttpError::Refused { code, .. } = &error {
                     log::warn!("[client] HTTP device session refused on {base}: {code}");
                 }
+                self.refusals().insert(base.to_owned(), (exchange.now_ms(), error.clone()));
                 Err(error)
             }
             Err(Failure::Skipped(code)) => {
@@ -271,9 +292,9 @@ impl Sessions {
 
     async fn issue<E: Exchange>(
         &self,
+        config: &Config,
         auth: &crate::DeviceAuth,
         base: &str,
-        expected_host: Option<&str>,
         exchange: &E,
     ) -> Result<Issued, Failure> {
         let asked_at = exchange.now_ms();
@@ -284,10 +305,7 @@ impl Sessions {
             .get("expiresAt")
             .and_then(Value::as_u64)
             .ok_or(Failure::Skipped("SESSION_CHALLENGE_INVALID".into()))?;
-        if let Some(expected) = expected_host.filter(|expected| *expected != host_id) {
-            log::warn!(
-                "[client] HTTP session challenge on {base} names host {host_id}, but this route is pinned to host {expected}; not signing"
-            );
+        if !crate::host_pin::admits(config, &host_id, "HTTP session") {
             return Err(Failure::Skipped("SESSION_HOST_MISMATCH".into()));
         }
         let Some(record) = auth.enrolled_record(&host_id) else {

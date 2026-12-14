@@ -58,6 +58,7 @@ fn config(token: Option<&str>, device: bool) -> Config {
         device_id: "install".into(),
         client_instance_id: "win".into(),
         seed: 1,
+        expected_host_id: None,
         host_local: None,
         device: device.then(|| DeviceAuth::new(Arc::new(client::device::MemoryDeviceStore::new()))),
     }

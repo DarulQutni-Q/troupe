@@ -16,6 +16,7 @@ fn projects_against_local_test_server() {
         device_id: "test".into(),
         client_instance_id: "test".into(),
         seed: 1,
+        expected_host_id: None,
         host_local: None,
         device: None,
     };
@@ -50,6 +51,7 @@ fn device_only_git_status_against_legacy_gated_test_server() {
         device_id: "rune-session-test".into(),
         client_instance_id: "rune-session-test".into(),
         seed: 7,
+        expected_host_id: None,
         host_local: None,
         device: Some(device.clone()),
     };

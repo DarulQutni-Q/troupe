@@ -189,9 +189,18 @@ fn config(base_url: &str, device: Option<DeviceAuth>) -> Config {
         device_id: "install".into(),
         client_instance_id: "win".into(),
         seed: 1,
+        expected_host_id: None,
         host_local: None,
         device,
     }
+}
+
+fn leak(text: String) -> &'static str {
+    Box::leak(text.into_boxed_str())
+}
+
+fn config_for(base_url: &str, device: Option<DeviceAuth>, expected: &str) -> Config {
+    Config { expected_host_id: Some(expected.to_owned()), ..config(base_url, device) }
 }
 
 fn get_status(sessions: &Sessions, config: &Config, host: &Rc<FakeHost>) -> Result<Value, HttpError> {
@@ -388,10 +397,15 @@ fn session_keys_and_refresh_points() {
 /// The host a `send` signs for must be the host the route is pinned to: a server that relays
 /// another host's challenge gets no signature, so it has nothing to replay to that host.
 fn refused_relayed_challenge(base: &'static str, device: DeviceAuth, spki: &str) {
-    let host = FakeHost::new(base, spki);
+    refused_relayed_challenge_for(config(base, Some(device)), spki);
+}
+
+fn refused_relayed_challenge_for(config: Config, spki: &str) {
+    let base = config.base_url.clone();
+    let host = FakeHost::new(leak(base.clone()), spki);
     // The device holds a credential for HOST; this server relays HOST's challenge.
     host.challenge_host.set(HOST);
-    let result = get_status(&Sessions::default(), &config(base, Some(device)), &host);
+    let result = get_status(&Sessions::default(), &config, &host);
     assert!(matches!(result, Err(HttpError::Refused { status: 401, .. })), "{result:?}");
     assert_eq!(
         *host.exchanges.borrow(),
@@ -408,20 +422,26 @@ fn a_relay_route_refuses_a_challenge_for_another_host() {
 }
 
 #[test]
-fn a_pinned_direct_route_refuses_a_challenge_for_another_host() {
+fn a_config_built_for_another_host_refuses_its_challenge() {
     let (device, spki) = enrolled_device();
-    device.pin_route_host(A, "host-x");
-    refused_relayed_challenge(A, device, &spki);
+    refused_relayed_challenge_for(config_for(A, Some(device), "host-x"), &spki);
 }
 
 #[test]
-fn a_challenge_for_the_pinned_host_signs_as_before() {
+fn a_relay_path_that_disagrees_with_the_expected_host_refuses() {
     let (device, spki) = enrolled_device();
-    device.pin_route_host(A, HOST);
     let relay = "https://connect.usetroupe.dev/v1/relay/host-1";
-    for base in [A, relay] {
-        let host = FakeHost::new(base, &spki);
-        assert_eq!(get_status(&Sessions::default(), &config(base, Some(device.clone())), &host), Ok(json!({"branch": "dev"})));
+    refused_relayed_challenge_for(config_for(relay, Some(device), "host-x"), &spki);
+}
+
+#[test]
+fn a_challenge_for_the_expected_host_signs_as_before() {
+    let (device, spki) = enrolled_device();
+    let relay = "https://connect.usetroupe.dev/v1/relay/host-1";
+    for config in [config_for(A, Some(device.clone()), HOST), config_for(relay, Some(device.clone()), HOST), config(A, Some(device.clone()))] {
+        let base = config.base_url.clone();
+        let host = FakeHost::new(leak(base.clone()), &spki);
+        assert_eq!(get_status(&Sessions::default(), &config, &host), Ok(json!({"branch": "dev"})));
         assert_eq!(host.exchange_count(), 2, "{base}: challenge and session");
         assert_eq!(host.headers(), vec![bearer("s1")], "{base}");
     }
@@ -462,6 +482,24 @@ fn concurrent_requests_with_no_session_share_one_exchange() {
     }
     assert_eq!(host.exchange_count(), 2, "one challenge and one session for all five");
     assert_eq!(host.headers(), vec![bearer("s1"); 5], "every request carries the one session");
+}
+
+#[test]
+fn requests_queued_behind_a_refused_exchange_take_its_refusal() {
+    let (device, spki) = enrolled_device();
+    let host = FakeHost::new(A, &spki);
+    host.slow_posts.set(true);
+    *host.exchange_refusal.borrow_mut() = Some((401, "DEVICE_REVOKED"));
+    let sessions = Sessions::default();
+    let config = config(A, Some(device));
+    let requests: Vec<_> = (0..5)
+        .map(|_| send(&sessions, &config, &host, |bearer| std::future::ready(host.route(bearer))))
+        .collect();
+    for result in run_all(requests) {
+        assert!(matches!(result, Err(HttpError::Refused { status: 401, ref code, .. }) if code == "DEVICE_REVOKED"), "{result:?}");
+    }
+    assert_eq!(host.exchange_count(), 2, "one challenge and one refused session POST for all five");
+    assert!(host.headers().is_empty(), "no request is sent");
 }
 
 #[test]
