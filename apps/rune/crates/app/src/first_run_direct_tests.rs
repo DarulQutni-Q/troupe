@@ -186,6 +186,9 @@ fn a_credential_for_this_host_connects_straight_away() {
         c.device = Some(client::DeviceAuth::new(store as Arc<dyn DeviceCredentialStore>));
     }
     s.first_run_replied(Ask::Health, Ok(json!({ "status": "ok", "setupRequired": false, "hostId": HOST })));
-    assert_eq!(s.first_run.auth, AuthGate::Ok);
-    assert_eq!(s.first_run.connect_attempts, 1);
+    assert_eq!(s.first_run.auth, AuthGate::Ok, "this host's credential signs its challenge");
+    assert!(
+        !s.first_run.sent.iter().any(|(a, _)| *a == Ask::Projects { submitted: false }),
+        "no token probe when this host's credential is stored"
+    );
 }

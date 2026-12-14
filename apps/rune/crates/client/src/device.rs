@@ -440,8 +440,7 @@ impl DeviceAuth {
     /// `/health` names. A credential for another host cannot sign this host's challenge.
     #[must_use]
     pub fn has_stored_credential_for(&self, host_id: &str) -> bool {
-        let _ = host_id;
-        self.has_stored_credential()
+        self.restore(host_id)
     }
 
     fn generate_key(&self) -> Result<DeviceKeyRecord, DeviceAuthError> {
