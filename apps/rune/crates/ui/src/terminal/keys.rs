@@ -93,6 +93,3 @@ pub fn encode(e: &KeyEvent, application_cursor: bool) -> Option<Vec<u8>> {
     })
 }
 
-#[cfg(test)]
-#[path = "keys_tests.rs"]
-mod tests;

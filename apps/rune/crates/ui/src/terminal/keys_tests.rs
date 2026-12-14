@@ -2,7 +2,7 @@
 
 use rune::{Key, KeyEvent, Mods};
 
-use super::encode;
+use super::keys::encode;
 
 fn enter(mods: Mods) -> Option<Vec<u8>> {
     encode(&KeyEvent { key: Key::Enter, mods }, false)

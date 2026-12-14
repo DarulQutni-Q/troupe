@@ -827,3 +827,26 @@ fn other_failed_requests_do_not_toast() {
     write_failed(&mut s, 999, "RESIZE_FAILED", "nope");
     assert!(toast_titles(&s).is_empty(), "only writes report to the user");
 }
+
+#[test]
+fn each_terminal_keeps_its_own_write_failure_episode() {
+    // React keeps `lastWriteFailureToastRef` per `ConnectedTerminal`, so one terminal's open
+    // episode never hides another terminal's first failure with the same code.
+    let mut s = live_pty();
+    s.session.terms.writes.insert(900, "pty-1".into());
+    write_failed(&mut s, 900, "WRITE_FAILED", "Terminal A is not connected");
+    s.session.terms.writes.insert(901, "pty-2".into());
+    write_failed(&mut s, 901, "WRITE_FAILED", "Terminal B is not connected");
+    assert_eq!(
+        toast_titles(&s),
+        ["Terminal A is not connected", "Terminal B is not connected"],
+        "the second terminal's first failure toasts"
+    );
+
+    // A delivered write to B ends only B's episode: A's next identical failure stays quiet.
+    s.session.terms.writes.insert(902, "pty-2".into());
+    s.terminal_output(client::terminal::Output::Reply { call: 902, result: Ok(serde_json::Value::Null) });
+    s.session.terms.writes.insert(903, "pty-1".into());
+    write_failed(&mut s, 903, "WRITE_FAILED", "Terminal A is not connected");
+    assert_eq!(toast_titles(&s).len(), 2, "A's episode is still open");
+}

@@ -125,11 +125,13 @@ pub struct TerminalUi {
     pub blink_shown: Option<bool>,
     /// The last pointer report, by terminal: a move to the same cell is not sent again.
     pub last_mouse: Option<(String, troupe_term::mouse::MouseEvent)>,
-    /// Write calls on the wire, to tell their replies from the other requests'.
-    pub(crate) writes: BTreeSet<CallId>,
-    /// The error code the last write-failure toast was for (`lastWriteFailureToastRef`): one
+    /// Write calls on the wire with the terminal each wrote to, to tell their replies from the
+    /// other requests' and to know whose episode a reply belongs to.
+    pub(crate) writes: BTreeMap<CallId, String>,
+    /// The error code each terminal's last write-failure toast was for, by terminal id
+    /// (`lastWriteFailureToastRef` lives per `ConnectedTerminal`): one
     /// toast per outage episode, so a held key does not stack them.
-    pub(crate) write_failure: Option<String>,
+    pub(crate) write_failure: BTreeMap<String, String>,
     /// Every command sent, for the tests (a test state has no terminal link).
     #[cfg(test)]
     pub(crate) sent: Vec<Command>,
@@ -306,14 +308,14 @@ impl State {
             return;
         }
         if let Output::Reply { call, result } = &output
-            && self.session.terms.writes.remove(call)
+            && let Some(id) = self.session.terms.writes.remove(call)
         {
-            self.terminal_write_replied(result);
+            self.terminal_write_replied(&id, result);
             return;
         }
         if matches!(output, Output::Status(client::link::Status::Live)) {
             // Channel recovery starts a new episode: the next failure toasts again.
-            self.session.terms.write_failure = None;
+            self.session.terms.write_failure.clear();
         }
         match output {
             Output::Reply { call, result } if self.session.terms.sessions.spawning.contains_key(&call) => match result {
@@ -718,7 +720,7 @@ impl State {
         let live = self.session.terms.sessions.get(id).is_some_and(|s| s.status == model::terminal::Status::Live);
         if live {
             let call = self.session.terms.request(WebTerminalRequestType::Write, json!({ "terminalId": id, "data": data }), true);
-            self.session.terms.writes.insert(call);
+            self.session.terms.writes.insert(call, id.to_owned());
         }
     }
 
@@ -726,14 +728,14 @@ impl State {
     /// an error toast carrying the host's message, once per error code until a write is
     /// delivered or the channel recovers. The reply only comes once the host took the frame,
     /// so a buffered offline write never ends an episode early (`:409-413`, `:610-613`).
-    fn terminal_write_replied(&mut self, result: &Result<Value, client::terminal::TermError>) {
+    fn terminal_write_replied(&mut self, id: &str, result: &Result<Value, client::terminal::TermError>) {
         let Err(e) = result else {
-            self.session.terms.write_failure = None;
+            self.session.terms.write_failure.remove(id);
             return;
         };
         let key = if e.code.is_empty() { "UNKNOWN_ERROR" } else { e.code.as_str() };
-        if self.session.terms.write_failure.as_deref() != Some(key) {
-            self.session.terms.write_failure = Some(key.to_owned());
+        if self.session.terms.write_failure.get(id).map(String::as_str) != Some(key) {
+            self.session.terms.write_failure.insert(id.to_owned(), key.to_owned());
             self.toast_error(&e.message, "");
             // Metadata only: the code, never the input.
             log::warn!("[term] write failed ({key}); user notified, dedup episode started");
