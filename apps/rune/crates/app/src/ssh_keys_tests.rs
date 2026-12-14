@@ -295,3 +295,30 @@ fn reopening_the_editor_hides_the_secrets_again() {
     s.ssh_edit_host(None);
     assert!(!s.ssh.form.show_password && !s.ssh.form.show_passphrase);
 }
+
+#[test]
+fn a_key_chosen_from_the_open_picker_list_reaches_the_form() {
+    let mut s = desktop();
+    s.ssh_edit_host(None);
+    s.ssh.form.keys.local = vec![
+        info("/home/a/.ssh/id_ed25519", KeyStatus::Ok, false, Some("ssh-ed25519")),
+        info("/home/a/.ssh/id_rsa", KeyStatus::Ok, false, Some("ssh-rsa")),
+    ];
+    s.ssh.form.keys.picker_open = true;
+    let mut rt = editor(s);
+    // The list sits above the editor's card, so a press on an option lands on it.
+    crate::tests::tap(&mut rt, "option1");
+    assert_eq!(rt.state.ssh.form.key_path.text, "/home/a/.ssh/id_rsa");
+}
+
+#[test]
+fn a_typed_passphrase_stays_visible_after_switching_to_a_plain_key() {
+    let mut s = desktop();
+    s.ssh_edit_host(None);
+    s.ssh.form.key_path = TextEdit::new("/plain");
+    s.ssh.form.passphrase = TextEdit::new("typed for the old key");
+    s.ssh.form.keys.info = Some(info("/plain", KeyStatus::Ok, false, Some("ssh-rsa")));
+    let rt = editor(s);
+    // Save still sends what is typed, so the field that holds it stays on screen.
+    assert!(present(&rt, "ssh-form-passphrase"));
+}

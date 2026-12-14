@@ -94,7 +94,8 @@ pub(crate) fn key_fields(s: &State, t: &'static Tokens, layer: &mut Vec<El>) -> 
     };
     let mut out = vec![block.child(line)];
     let stored = has_stored(s, true);
-    if shows_passphrase(form.keys.info.as_ref(), stored) {
+    // A passphrase still typed in stays on screen: Save sends it, so it is never hidden.
+    if shows_passphrase(form.keys.info.as_ref(), stored) || !form.passphrase.text.is_empty() {
         let (placeholder, hint) = secret_copy(stored);
         out.push(
             col()
