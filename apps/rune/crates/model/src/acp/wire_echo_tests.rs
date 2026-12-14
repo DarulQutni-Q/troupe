@@ -157,3 +157,31 @@ fn an_agent_message_that_echoes_the_framing_is_untouched() {
     normalize_user_message(&mut message);
     assert_eq!(message.blocks[0]["text"], json!(wire));
 }
+
+#[test]
+fn a_restored_and_an_echoed_skill_prompt_keep_the_skill_paths_for_retry() {
+    let wire = format!("# Agent Skills\n\ngit-worktree: {PATH}\n\n---\n\n(git-worktree)");
+    let kept = vec![("git-worktree".to_owned(), PATH.to_owned())];
+
+    let mut message: ChatMessage = serde_json::from_value(json!({
+        "id": "m", "role": "user", "streaming": false, "timestamp": 1,
+        "blocks": [{ "type": "text", "text": wire.clone() }]
+    }))
+    .expect("a message");
+    normalize_user_message(&mut message);
+    assert_eq!(message.blocks[0]["text"], json!("\u{E000}git-worktree\u{E001}"));
+    assert_eq!(super::queries::wire_skills(&message), kept);
+
+    let mut state = chat();
+    echo(&mut state, "t1", vec![json!({ "type": "text", "text": wire })]);
+    assert_eq!(super::queries::wire_skills(&state.messages["s1"][0]), kept);
+
+    // A prompt with no framing keeps none.
+    let mut plain: ChatMessage = serde_json::from_value(json!({
+        "id": "p", "role": "user", "streaming": false, "timestamp": 1,
+        "blocks": [{ "type": "text", "text": "hi" }]
+    }))
+    .expect("a message");
+    normalize_user_message(&mut plain);
+    assert!(super::queries::wire_skills(&plain).is_empty());
+}

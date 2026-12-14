@@ -12,7 +12,7 @@ use serde_json::Value;
 use unicode_general_category::{GeneralCategory as Gc, get_general_category};
 
 use super::wire_labels::{
-    Piece, chat_pieces, is_conversation_envelope, is_note_envelope, note_pieces,
+    Piece, canvas_pieces, chat_pieces, is_conversation_envelope, is_note_envelope, note_pieces,
     restore_conversation_labels, restore_note_labels, restore_tool_tokens,
 };
 use crate::composer::doc::{CMD_END, CMD_START, Pill, SKILL_END, SKILL_START, is_js_space};
@@ -50,10 +50,10 @@ fn command_token(name: &str) -> String {
 
 /// `parseHeaderLine`: a `name: path` line with a valid name and a non-empty path (the first
 /// `": "` splits, so a Windows drive letter in the path survives).
-fn header_name(line: &str) -> Option<&str> {
+fn header_entry(line: &str) -> Option<(&str, &str)> {
     let at = line.find(": ").filter(|at| *at > 0)?;
     let (name, path) = (&line[..at], &line[at + 2..]);
-    (name.chars().all(is_name_char) && !path.is_empty()).then_some(name)
+    (name.chars().all(is_name_char) && !path.is_empty()).then_some((name, path))
 }
 
 /// `^\/(\S+) ` where the skills header follows: the command and the prefix's length.
@@ -92,9 +92,13 @@ fn skill_markers(user_text: &str, framed: &[&str]) -> (String, bool) {
     (out, resolved)
 }
 
-/// `framedSkillsToDisplay`: the display of a body that starts with the skills framing, or None
-/// when it is not exactly that framing.
-fn framed_skills_to_display(body: &str) -> Option<String> {
+/// The skills a prompt's framing names, each with the path its `SKILL.md` was framed with, in
+/// first-seen order.
+pub(crate) type SkillPaths = Vec<(String, String)>;
+
+/// `framedSkillsToDisplay`: the display of a body that starts with the skills framing and the
+/// skills it frames, or None when it is not exactly that framing.
+fn framed_skills_to_display(body: &str) -> Option<(String, SkillPaths)> {
     let after_header = body.strip_prefix(SKILLS_HEADER)?;
     let header_and_body = after_header.strip_prefix("\n\n")?;
     let (header_lines, user_text) = match header_and_body.find(SEPARATOR) {
@@ -115,13 +119,15 @@ fn framed_skills_to_display(body: &str) -> Option<String> {
         }
     };
     let mut framed: Vec<&str> = Vec::new();
+    let mut paths: SkillPaths = Vec::new();
     for line in header_lines.split('\n') {
-        let name = header_name(line)?;
+        let (name, path) = header_entry(line)?;
         if !framed.contains(&name) {
             framed.push(name);
+            paths.push((name.to_owned(), path.to_owned()));
         }
     }
-    match user_text {
+    let display = match user_text {
         // A separator with nothing after it is a split-streaming prefix: keep the raw text.
         Some("") => None,
         // Chips for the framed skills, never `""`, which would blank the bubble.
@@ -137,25 +143,27 @@ fn framed_skills_to_display(body: &str) -> Option<String> {
             let (display, resolved) = skill_markers(user_text, &framed);
             resolved.then_some(display)
         }
-    }
+    }?;
+    Some((display, paths))
 }
 
-/// `skillsWireTextToDisplay`.
-fn skills_wire_text_to_display(wire: &str) -> String {
+/// `skillsWireTextToDisplay`, with the skills the framing carried.
+fn skills_wire_text_to_display(wire: &str) -> (String, SkillPaths) {
     if !wire.contains(SKILLS_HEADER) {
-        return wire.to_owned();
+        return (wire.to_owned(), Vec::new());
     }
     let text = wire.replace("\r\n", "\n");
     let command = framed_command_prefix(&text);
     let body = &text[command.map_or(0, |(_, len)| len)..];
-    let Some(display) = framed_skills_to_display(body) else {
-        return wire.to_owned();
+    let Some((display, paths)) = framed_skills_to_display(body) else {
+        return (wire.to_owned(), Vec::new());
     };
-    match command {
+    let display = match command {
         None => display,
         Some((name, _)) if display.is_empty() => command_token(name),
         Some((name, _)) => format!("{} {display}", command_token(name)),
-    }
+    };
+    (display, paths)
 }
 
 // ----- Selection contexts ---------------------------------------------------------------------
@@ -178,6 +186,13 @@ fn replace_markers(text: &str, mut edit: impl FnMut(&str, &str) -> Option<String
             (digits > 0 && rest[digits..].starts_with(']')).then_some(digits)
         });
         let Some(digits) = marker else {
+            // No marker follows the run, so none of its tails starts one either: skip it whole
+            // rather than rescanning it a character at a time.
+            if slashes > 0 {
+                out.push_str(&text[i..after]);
+                i = after;
+                continue;
+            }
             let c = text[i..].chars().next().expect("i is inside the text");
             out.push(c);
             i += c.len_utf8();
@@ -290,8 +305,15 @@ fn selection_contexts_to_display(text: &str) -> String {
 
 /// `wireTextToDisplay`: the display text of one wire text block. Selection quote blocks sit in
 /// the user text after any skills framing, so they reverse last.
+#[cfg(test)]
 pub(crate) fn wire_text_to_display(wire: &str) -> String {
-    selection_contexts_to_display(&skills_wire_text_to_display(wire))
+    wire_text_to_display_with_skills(wire).0
+}
+
+/// [`wire_text_to_display`] and the skills (name, `SKILL.md` path) its framing named.
+fn wire_text_to_display_with_skills(wire: &str) -> (String, SkillPaths) {
+    let (display, paths) = skills_wire_text_to_display(wire);
+    (selection_contexts_to_display(&display), paths)
 }
 
 // ----- Files ----------------------------------------------------------------------------------
@@ -409,37 +431,52 @@ fn restore_file_tokens(text: &str, paths: &[(String, String)]) -> String {
     out
 }
 
-/// `outsideNoteTokens`: `restore` over the text between note pills only. A note's label is the
-/// user's text, so a `(README.md)` inside it stays text and the pill stays whole.
-fn outside_note_tokens(text: &str, restore: impl Fn(&str) -> String) -> String {
+/// `outsideNoteTokens`: `restore` over the text between note and canvas pills only. A note's or
+/// canvas's label is the user's text, so a `(README.md)` inside it stays text and the pill stays
+/// whole.
+fn outside_label_tokens(text: &str, restore: impl Fn(&str) -> String) -> String {
+    let outside_canvas = |text: &str| {
+        if !text.contains(crate::canvas_mention::TOKEN_START) {
+            return restore(text);
+        }
+        canvas_pieces(text)
+            .into_iter()
+            .map(|piece| match piece {
+                Piece::Token(token) => token,
+                Piece::Text(text) => restore(&text),
+            })
+            .collect()
+    };
     if !text.contains(crate::composer::doc::NOTE_START) {
-        return restore(text);
+        return outside_canvas(text);
     }
     note_pieces(text)
         .into_iter()
         .map(|piece| match piece {
             Piece::Token(token) => token,
-            Piece::Text(text) => restore(&text),
+            Piece::Text(text) => outside_canvas(&text),
         })
         .collect()
 }
 
-/// The display text of one text block.
-fn block_text_to_display(wire: &str, paths: &[(String, String)]) -> String {
-    let labelled = restore_conversation_labels(&wire_text_to_display(wire));
+/// The display text of one text block, and the skills its framing carried.
+fn block_text_to_display(wire: &str, paths: &[(String, String)]) -> (String, SkillPaths) {
+    let (shown, skills) = wire_text_to_display_with_skills(wire);
+    let labelled = restore_conversation_labels(&shown);
     // File markers inside a chat title stay title text.
-    chat_pieces(&labelled)
+    let display = chat_pieces(&labelled)
         .into_iter()
         .map(|piece| match piece {
             Piece::Token(token) => token,
             Piece::Text(text) => {
                 let restored = restore_note_labels(&crate::canvas_mention::restore_labels(&text));
-                outside_note_tokens(&restored, |text| {
+                outside_label_tokens(&restored, |text| {
                     restore_file_tokens(&restore_tool_tokens(text), paths)
                 })
             }
         })
-        .collect()
+        .collect();
+    (display, skills)
 }
 
 fn is_envelope(block: &Value) -> bool {
@@ -458,9 +495,17 @@ fn is_envelope(block: &Value) -> bool {
 /// `wireBlocksToDisplay`: the transcript envelopes of mentioned chats, canvas layers and notes
 /// are dropped, and each text block's wire framing reads as the pills the sender's bubble
 /// showed. Blocks of other types pass through (a `resource_link` stays an attachment).
+#[cfg(test)]
 pub(crate) fn wire_blocks_to_display(blocks: Vec<Value>) -> Vec<Value> {
+    wire_blocks_to_display_with_skills(blocks).0
+}
+
+/// [`wire_blocks_to_display`] and the skills (name, `SKILL.md` path) the prompt's framing named,
+/// which the display's skill chips do not carry: a Retry frames its wire with them again.
+pub(crate) fn wire_blocks_to_display_with_skills(blocks: Vec<Value>) -> (Vec<Value>, SkillPaths) {
     let paths = unambiguous_file_paths(&blocks);
-    blocks
+    let mut skills: SkillPaths = Vec::new();
+    let display = blocks
         .into_iter()
         .filter(|block| !is_envelope(block))
         .map(|mut block| {
@@ -469,10 +514,37 @@ pub(crate) fn wire_blocks_to_display(blocks: Vec<Value>) -> Vec<Value> {
                 .get("text")
                 .and_then(Value::as_str)
                 .filter(|_| is_text);
-            if let Some(display) = text.map(|text| block_text_to_display(text, &paths))
-                && Some(display.as_str()) != block.get("text").and_then(Value::as_str)
+            if let Some((display, framed)) = text.map(|text| block_text_to_display(text, &paths)) {
+                for (name, path) in framed {
+                    if !skills.iter().any(|(known, _)| *known == name) {
+                        skills.push((name, path));
+                    }
+                }
+                if Some(display.as_str()) != block.get("text").and_then(Value::as_str) {
+                    block["text"] = Value::String(display);
+                }
+            }
+            block
+        })
+        .collect();
+    (display, skills)
+}
+
+/// A display override (a handoff's or a send-now's blocks) as the host records it. The record
+/// carries no mark that it is display text, and every reader reverses a recorded prompt as wire
+/// text, which takes one backslash off a typed `[Context N]` beside the selection label. So the
+/// typed marker gets the wire's escape here, and that one reversal gives back the user's text.
+pub(crate) fn display_record_blocks(blocks: Vec<Value>) -> Vec<Value> {
+    blocks
+        .into_iter()
+        .map(|mut block| {
+            let is_text = block.get("type").and_then(Value::as_str) == Some("text");
+            if let Some(text) = block
+                .get("text")
+                .and_then(Value::as_str)
+                .filter(|text| is_text && text.contains(LABEL_SUFFIX))
             {
-                block["text"] = Value::String(display);
+                block["text"] = Value::String(crate::composer::wire::escape_markers(text));
             }
             block
         })

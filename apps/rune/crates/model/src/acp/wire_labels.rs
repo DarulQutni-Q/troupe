@@ -144,7 +144,7 @@ pub(super) fn restore_conversation_labels(text: &str) -> String {
             ", transcript partial: earlier history unavailable",
         ],
         id_of: chat_id,
-        token: conversation_token,
+        token: |title, id| conversation_token(&unescape_opening(title, "conversation"), id),
     }
     .restore(text)
 }
@@ -156,13 +156,15 @@ fn note_id(rest: &str) -> Option<&str> {
     is_note_id(&rest[..end]).then(|| &rest[..end])
 }
 
-/// The inverse of the wire's escape: one backslash less before every `(note\+: `.
-fn unescape_note_label(label: &str) -> String {
+/// The inverse of the wire's escape: one backslash less before every `(<word>\+: `.
+fn unescape_opening(label: &str, word: &str) -> String {
+    let opening = format!("({word}\\");
     let mut out = String::new();
     let mut rest = label;
-    while let Some(at) = rest.find("(note\\") {
-        out.push_str(&rest[..at + 5]);
-        let after = &rest[at + 5..];
+    while let Some(at) = rest.find(&opening) {
+        let slash_at = at + opening.len() - 1;
+        out.push_str(&rest[..slash_at]);
+        let after = &rest[slash_at..];
         let slashes = after.chars().take_while(|c| *c == '\\').count();
         if after[slashes..].starts_with(": ") {
             out.push_str(&after[1..slashes]);
@@ -185,7 +187,7 @@ pub(super) fn restore_note_labels(text: &str) -> String {
         suffix: " [troupe-note:",
         gaps: &[],
         id_of: note_id,
-        token: |label, id| note_token(&unescape_note_label(label), id),
+        token: |label, id| note_token(&unescape_opening(label, "note"), id),
     }
     .restore(text)
 }
@@ -263,5 +265,13 @@ pub(super) fn note_pieces(value: &str) -> Vec<Piece> {
     pieces(value, NOTE_START, NOTE_END, |inner| {
         let (label, id) = inner.rsplit_once(SEP)?;
         (!label.is_empty() && is_note_id(id)).then(|| note_token(label, id))
+    })
+}
+
+/// A canvas token's pill: its label and node ids must decode; the token stays as written.
+pub(super) fn canvas_pieces(value: &str) -> Vec<Piece> {
+    use crate::canvas_mention::{TOKEN_END, TOKEN_START, decode};
+    pieces(value, TOKEN_START, TOKEN_END, |inner| {
+        decode(inner).map(|_| format!("{TOKEN_START}{inner}{TOKEN_END}"))
     })
 }

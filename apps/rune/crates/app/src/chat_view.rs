@@ -572,7 +572,17 @@ impl State {
         }
         // Skill paths are not kept with the message: frame the pills from the agent's skills
         // list as the composer's send does, and stop if one no longer resolves.
-        let skills = self.skill_paths(&crate::composer::Host::Chat(session_id.to_owned()));
+        // A restored prompt keeps the paths its original wire framed its skills with.
+        let kept = self
+            .session
+            .chat
+            .acp
+            .messages
+            .get(session_id)
+            .and_then(|messages| messages.iter().rev().find(|m| model::acp::subagent_update::is_user_turn(m)))
+            .map(model::acp::queries::wire_skills)
+            .unwrap_or_default();
+        let skills = [kept, self.skill_paths(&crate::composer::Host::Chat(session_id.to_owned()))].concat();
         let framed = match ui::composer::retry_skills(&display, &skills) {
             Ok(framed) => framed,
             Err(e) => {

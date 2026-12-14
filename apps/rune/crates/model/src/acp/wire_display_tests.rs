@@ -3,7 +3,10 @@
 
 use serde_json::{Value, json};
 
-use super::wire_display::{wire_blocks_to_display, wire_text_to_display};
+use super::wire_display::{
+    display_record_blocks, wire_blocks_to_display, wire_blocks_to_display_with_skills,
+    wire_text_to_display,
+};
 use crate::composer::doc::{CMD_END, CMD_START, Pill, SKILL_END, SKILL_START};
 use crate::composer::wire::{format_with_skills, serialize_contexts, wire_text};
 
@@ -354,4 +357,65 @@ fn undoes_the_escape_of_a_typed_marker_and_leaves_other_text() {
     );
     let label_only = "Context 1 (selected from the conversation):\nno quote";
     assert_eq!(wire_text_to_display(label_only), label_only);
+}
+
+#[test]
+fn a_long_backslash_run_beside_the_label_is_read_in_one_pass() {
+    let suffix = " (selected from the conversation):";
+    let run = "\\".repeat(60_000);
+    let text = format!("{run} then{suffix}");
+    let started = std::time::Instant::now();
+    assert_eq!(wire_text_to_display(&text), text);
+    assert!(started.elapsed().as_millis() < 1000, "the run is not rescanned per character");
+    // Markers after a run keep their one-backslash unescape.
+    let marked = format!("\\\\\\[Context 3] and \\ alone{suffix}");
+    assert_eq!(
+        wire_text_to_display(&marked),
+        format!("\\\\[Context 3] and \\ alone{suffix}")
+    );
+}
+
+#[test]
+fn the_reverse_reports_the_skill_paths_its_framing_named() {
+    let wire = format!(
+        "# Agent Skills\n\ngit-worktree: {GIT_PATH}\nrelease-version: {REL_PATH}\n\n---\n\n(git-worktree) then (release-version) and (git-worktree)"
+    );
+    let (display, skills) = wire_blocks_to_display_with_skills(vec![text(&wire)]);
+    assert_eq!(
+        display[0]["text"],
+        json!(format!(
+            "{} then {} and {}",
+            skill("git-worktree"),
+            skill("release-version"),
+            skill("git-worktree")
+        ))
+    );
+    assert_eq!(
+        skills,
+        vec![
+            ("git-worktree".to_owned(), GIT_PATH.to_owned()),
+            ("release-version".to_owned(), REL_PATH.to_owned())
+        ]
+    );
+    let (_, none) = wire_blocks_to_display_with_skills(vec![text("plain (git-worktree)")]);
+    assert!(none.is_empty());
+}
+
+#[test]
+fn a_recorded_display_override_reads_back_as_the_text_the_user_typed() {
+    for typed in [
+        "\\[Context 1] (selected from the conversation):",
+        "[Context 2] (selected from the conversation): x",
+        "plain (selected from the conversation): \\\\[Context 7]",
+    ] {
+        let recorded = display_record_blocks(vec![text(typed)]);
+        assert_eq!(
+            wire_blocks_to_display(recorded),
+            vec![text(typed)],
+            "{typed}"
+        );
+    }
+    // Text without the label, and other blocks, are recorded as they are.
+    let other = vec![text("\\[Context 1] alone"), link("file:///a", "a")];
+    assert_eq!(display_record_blocks(other.clone()), other);
 }

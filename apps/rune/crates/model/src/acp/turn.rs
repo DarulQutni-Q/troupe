@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::transcript::{split_read_only_guard, strip_handoff_preamble};
-use super::wire_display::wire_blocks_to_display;
 use super::types::{ChatMessage, PlanEntry, Role};
+use super::wire_display::{SkillPaths, wire_blocks_to_display_with_skills};
 use super::{Effect, Env, State, js};
 
 /// `ENDED_PROMPT_TURN_LIMIT`.
@@ -186,7 +186,23 @@ pub(crate) fn normalize_user_message(message: &mut ChatMessage) {
             Some(_) => {}
         }
     }
-    message.blocks = wire_blocks_to_display(std::mem::take(&mut message.blocks));
+    let (blocks, skills) = wire_blocks_to_display_with_skills(std::mem::take(&mut message.blocks));
+    message.blocks = blocks;
+    keep_wire_skills(&mut message.rest, skills);
+}
+
+/// The skills a restored prompt's framing named. Its skill chips carry no path, and a Retry
+/// frames the wire with them again (see `queries::wire_skills`).
+pub(crate) fn keep_wire_skills(rest: &mut super::types::Object, skills: SkillPaths) {
+    if !skills.is_empty() {
+        let skills = skills
+            .into_iter()
+            .map(|(name, path)| json!({ "name": name, "path": path }));
+        rest.insert(
+            super::queries::WIRE_SKILLS_KEY.into(),
+            Value::Array(skills.collect()),
+        );
+    }
 }
 
 /// `finalizeStreaming`: every streaming message of the session stops.

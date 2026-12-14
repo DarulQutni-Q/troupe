@@ -10,7 +10,7 @@ use super::wire_labels::{
 };
 use crate::canvas_mention::{self, CanvasRef};
 use crate::composer::doc::{Pill, conversation_token, note_token};
-use crate::composer::wire::{Gap, note_wire_label, replace_conversations};
+use crate::composer::wire::{Gap, note_wire_label, replace_conversations, wire_text};
 
 fn text(text: &str) -> Value {
     json!({ "type": "text", "text": text })
@@ -150,6 +150,36 @@ fn a_typed_label_with_a_later_opening_does_not_swallow_a_real_one() {
     assert_eq!(restore_conversation_labels(no_id), no_id);
 }
 
+#[test]
+fn a_chat_title_that_contains_the_opening_round_trips_through_the_real_wire() {
+    for title in [
+        "Explain (conversation: Foo)",
+        "a (conversation: b",
+        "Header (conversation\\: CTA)",
+        "(conversation: (conversation: ",
+    ] {
+        let display = format!("see {} now", conversation_token(title, "c9"));
+        let wire = wire_text(&display, &[], None, None);
+        assert_eq!(
+            wire_blocks_to_display(vec![text(&wire)]),
+            vec![text(&display)],
+            "{title}: {wire}"
+        );
+    }
+    // The nested opening is escaped on the wire, so it never reads as a label of its own.
+    let wire = wire_text(&conversation_token("Explain (conversation: Foo)", "c9"), &[], None, None);
+    assert_eq!(
+        wire,
+        "(conversation: Explain (conversation\\: Foo), transcript unavailable [termul-chat:c9])"
+    );
+    // Typed text before a real label is still not swallowed.
+    let typed = format!("(conversation: typed {}", wire_text(&conversation_token("Real", "r1"), &[], None, None));
+    assert_eq!(
+        restore_conversation_labels(&typed),
+        format!("(conversation: typed {}", conversation_token("Real", "r1"))
+    );
+}
+
 fn card() -> CanvasRef {
     CanvasRef {
         label: "Button and Card".into(),
@@ -256,5 +286,29 @@ fn turns_a_0_4_prompt_naming_the_termul_server_back_into_pills() {
         vec![text(
             "\u{E00C}browser\u{E00D} open localhost and \u{E00C}canvas\u{E00D}"
         )]
+    );
+}
+
+#[test]
+fn a_file_name_inside_a_canvas_label_stays_label_text() {
+    let attached =
+        json!({ "type": "resource_link", "uri": "file:///w/auth.ts", "name": "auth.ts" });
+    let layer = CanvasRef {
+        label: "Fix (auth.ts)".into(),
+        ids: vec!["7".into()],
+    };
+    let wire = format!(
+        "{} and (auth.ts)",
+        canvas_mention::wire_label(&layer, None)
+    );
+    let out = wire_blocks_to_display(vec![text(&wire), attached]);
+    let pill = Pill::File {
+        display: "auth.ts".into(),
+        abs_path: "/w/auth.ts".into(),
+    }
+    .token();
+    assert_eq!(
+        out[0],
+        text(&format!("{} and {pill}", canvas_mention::token(&layer)))
     );
 }
