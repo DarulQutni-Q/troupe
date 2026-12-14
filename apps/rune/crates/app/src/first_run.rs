@@ -131,8 +131,9 @@ pub struct FirstRun {
     pub(crate) token_fleet_refresh_at: Option<f64>,
     /// The config the startup link was opened with, so a policy retry does not replace it.
     pub(crate) connected_config: Option<Config>,
-    /// Startup timed out and opened the shell; later health replies are recovery probes.
-    recovering: bool,
+    /// Startup timed out and opened the shell, or a policy-off gate lifted; later health replies
+    /// are recovery probes that update write admission without routing the app.
+    pub(crate) recovering: bool,
     waker: Option<Waker>,
     inbox: Inbox,
     /// Every request sent, for the tests.

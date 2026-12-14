@@ -68,6 +68,11 @@ impl State {
                 // The handshake names a device refusal itself (waiting, not approved).
                 self.first_run.auth = AuthGate::Ok;
                 self.first_run_connect();
+                // The boot `/health` refused writes while access was off: ask again so write
+                // admission (and the link and device trust it reconciles) follows the policy
+                // now. Recovering, the answer does not route the app to the setup wizard.
+                self.first_run.recovering = true;
+                self.request_health();
             }
             Retry::Unauthorized => {
                 self.first_run.auth = AuthGate::Unauthorized;

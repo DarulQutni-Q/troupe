@@ -149,3 +149,17 @@ fn a_token_check_refused_by_policy_shows_the_gate_not_a_bad_token() {
     assert!(!s.first_run.submitting);
     assert_eq!(s.first_run.token_error, None);
 }
+
+#[test]
+fn a_restored_policy_reads_write_admission_again_without_opening_the_setup_wizard() {
+    let mut s = gated();
+    assert!(!s.writes_admitted(), "the boot probe refused writes while access was off");
+    s.policy_off_retry();
+    let healths = |s: &State| s.first_run.sent.iter().filter(|(ask, _)| *ask == Ask::Health).count();
+    let before = healths(&s);
+    s.first_run_replied(Ask::Projects { submitted: false }, Ok(json!([])));
+    assert_eq!(healths(&s), before + 1, "/health is asked again");
+    s.first_run_replied(Ask::Health, Ok(json!({ "status": "ok", "allowRemoteWrites": true, "setupRequired": true })));
+    assert!(s.writes_admitted(), "writes follow the restored policy");
+    assert_ne!(s.first_run.gate, Gate::Setup, "a recovered session is not sent to the setup wizard");
+}
