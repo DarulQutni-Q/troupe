@@ -111,3 +111,12 @@ fn a_conflicted_draft_counts_as_unsaved_work() {
     assert!(editor_tabs(&s).contains(&path(0)), "its draft is unsaved work");
     assert!(!editor_tabs(&s).contains(&path(1)));
 }
+
+#[test]
+fn a_drop_whose_pane_the_tab_limit_closed_opens_in_the_active_pane() {
+    let mut s = opened(EDITOR_TAB_LIMIT);
+    let new = path(EDITOR_TAB_LIMIT);
+    s.open_dropped_file(new.clone(), "a-pane-that-is-gone", model::workspace::Position::Center);
+    assert!(editor_tabs(&s).contains(&new), "the dropped file opens instead of being lost");
+    assert_eq!(editor_tabs(&s).len(), EDITOR_TAB_LIMIT);
+}
