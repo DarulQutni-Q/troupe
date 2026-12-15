@@ -63,12 +63,6 @@ impl State {
             .collect()
     }
 
-    /// An agent's known model list.
-    pub(crate) fn subagent_catalog(&self, agent: &str) -> Option<sel::ModelCatalog> {
-        let (cwd, _) = self.subagents_place();
-        sel::known_catalog(&self.session.chat.acp, &self.session.composer.selector.catalogs, &cwd, agent)
-    }
-
     /// An agent's known modes: its warm session's, else the options cache's, else its saved list's.
     fn subagent_modes(&self, agent: &str) -> Option<Value> {
         let (cwd, _) = self.subagents_place();
@@ -83,23 +77,6 @@ impl State {
         let cached = || acp.agent_options_cache.get(agent).and_then(|c| c.get("modes")).filter(usable);
         let saved = || self.session.composer.selector.catalogs.by_config.get(agent).and_then(Option::as_ref).and_then(|c| c.get("modes")).filter(usable);
         prepared.or_else(cached).or_else(saved).cloned()
-    }
-
-    /// An agent's known config options (Thinking, Fast mode, …): its warm session's, else the
-    /// options cache's, as `composerOptionControls` reads them (`useProfilePicker`'s `effective`).
-    fn subagent_options(&self, agent: &str) -> Vec<Value> {
-        let (cwd, _) = self.subagents_place();
-        let acp = &self.session.chat.acp;
-        let prepared = (!cwd.is_empty())
-            .then(|| acp.prepared_sessions.get(&model::acp::State::prepare_key(agent, &cwd)))
-            .flatten()
-            .and_then(|sid| acp.sessions.get(sid))
-            .and_then(|s| s.rest.get("configOptions"))
-            .and_then(Value::as_array);
-        prepared
-            .or_else(|| acp.agent_options_cache.get(agent).and_then(|c| c.get("configOptions")).and_then(Value::as_array))
-            .cloned()
-            .unwrap_or_default()
     }
 
     /// `prepare`: start `agent` silently in the open project to read its options, once; a retry
