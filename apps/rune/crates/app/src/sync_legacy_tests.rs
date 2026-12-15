@@ -20,6 +20,7 @@ fn config(token: Option<&str>) -> client::Config {
         seed: 1,
         host_local: None,
         device: None,
+        expected_host_id: None,
     }
 }
 
