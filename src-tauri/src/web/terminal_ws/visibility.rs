@@ -38,7 +38,10 @@ impl HostVisibility {
     #[must_use]
     pub(crate) fn register(&self, apply: ApplyHidden) -> VisibilityVote {
         let connection = NEXT_VOTE_ID.fetch_add(1, Ordering::Relaxed);
-        self.votes.lock().visible_by_connection.insert(connection, true);
+        // A new visible vote un-hides a host the others had all hidden.
+        self.change(&apply, "a connection opened", |votes| {
+            votes.visible_by_connection.insert(connection, true);
+        });
         VisibilityVote {
             host: self.clone(),
             connection,
@@ -52,24 +55,21 @@ impl HostVisibility {
         self.votes.lock().hidden
     }
 
-    /// Record `visible` for `connection` and return the host's new hidden state when it changed.
-    fn cast(&self, connection: u64, visible: bool) -> Option<bool> {
+    /// Change the votes and, when the aggregate moved, tell the host — under the
+    /// one lock, so two connections' changes reach the host in the order they
+    /// were committed and an older state never lands after a newer one.
+    fn change(&self, apply: &ApplyHidden, why: &'static str, edit: impl FnOnce(&mut Votes)) {
         let mut votes = self.votes.lock();
-        if let Some(vote) = votes.visible_by_connection.get_mut(&connection) {
-            *vote = visible;
+        edit(&mut votes);
+        if let Some(hidden) = Self::settle(&mut votes) {
+            tracing::info!(target: "termul::web::terminal_ws", hidden, why, "host visibility changed");
+            apply(hidden);
         }
-        Self::settle(&mut votes)
-    }
-
-    fn withdraw(&self, connection: u64) -> Option<bool> {
-        let mut votes = self.votes.lock();
-        votes.visible_by_connection.remove(&connection);
-        Self::settle(&mut votes)
     }
 
     fn settle(votes: &mut Votes) -> Option<bool> {
-        let hidden =
-            !votes.visible_by_connection.is_empty() && votes.visible_by_connection.values().all(|v| !v);
+        let hidden = !votes.visible_by_connection.is_empty()
+            && votes.visible_by_connection.values().all(|v| !v);
         (hidden != votes.hidden).then(|| {
             votes.hidden = hidden;
             hidden
@@ -87,19 +87,23 @@ pub(crate) struct VisibilityVote {
 impl VisibilityVote {
     /// Change this connection's vote; the host follows the aggregate.
     pub(crate) fn set_visible(&self, visible: bool) {
-        if let Some(hidden) = self.host.cast(self.connection, visible) {
-            tracing::info!(target: "termul::web::terminal_ws", hidden, "host visibility changed");
-            (self.apply)(hidden);
-        }
+        let connection = self.connection;
+        self.host
+            .change(&self.apply, "a connection voted", |votes| {
+                if let Some(vote) = votes.visible_by_connection.get_mut(&connection) {
+                    *vote = visible;
+                }
+            });
     }
 }
 
 impl Drop for VisibilityVote {
     fn drop(&mut self) {
-        if let Some(hidden) = self.host.withdraw(self.connection) {
-            tracing::info!(target: "termul::web::terminal_ws", hidden, "host visibility changed: last hidden connection closed");
-            (self.apply)(hidden);
-        }
+        let connection = self.connection;
+        self.host
+            .change(&self.apply, "a connection closed", |votes| {
+                votes.visible_by_connection.remove(&connection);
+            });
     }
 }
 

@@ -63,6 +63,48 @@ fn a_connection_that_closes_while_hidden_cannot_leave_the_host_paused() {
 }
 
 #[test]
+fn a_connection_opening_while_the_others_are_hidden_shows_the_host() {
+    let host = HostVisibility::default();
+    let (apply, seen) = recorder();
+    let a = host.register(Arc::clone(&apply));
+    a.set_visible(false);
+    assert!(host.is_hidden());
+    // A new client counts as visible from the start, without a vote of its own.
+    let _b = host.register(Arc::clone(&apply));
+    assert!(!host.is_hidden());
+    assert_eq!(*seen.lock(), [true, false]);
+}
+
+#[test]
+fn concurrent_votes_leave_the_host_told_the_state_it_ends_in() {
+    for _ in 0..50 {
+        let host = HostVisibility::default();
+        let (apply, seen) = recorder();
+        let votes: Vec<_> = (0..4)
+            .map(|_| Arc::new(host.register(Arc::clone(&apply))))
+            .collect();
+        let threads: Vec<_> = votes
+            .iter()
+            .enumerate()
+            .map(|(i, vote)| {
+                let vote = Arc::clone(vote);
+                std::thread::spawn(move || {
+                    for n in 0..200 {
+                        vote.set_visible((n + i) % 3 == 0);
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        // What the host was told last is what the votes say now.
+        let last = seen.lock().last().copied().unwrap_or(false);
+        assert_eq!(last, host.is_hidden());
+    }
+}
+
+#[test]
 fn the_applier_sets_the_pty_manager_and_both_trackers() {
     let state = crate::web::terminal_ws::tests::gate_test_state(None);
     let host_applier = host_applier(&state);
