@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use model::acp::Event;
 use model::selector::{
-    self as sel, EscapeOutcome, FAVORITES_STORAGE_KEY, FavoriteWrite, FavoritesStore, PanelView,
+    self as sel, EscapeOutcome, FAVORITES_STORAGE_KEY, FavoriteWrite, FavoritesStore, PanelProjection, PanelView,
     PersistedCatalogs, SwitchModelPick,
 };
 use rune::{TextEdit, Tx};
@@ -283,20 +283,7 @@ impl State {
                 model_id,
                 options,
                 in_favorites: _,
-            } => {
-                let key = sel::favorite_key(config_id, model_id, options);
-                let on = !self.session.composer.selector.favorites.contains(&key);
-                let added_at = iso_now(self.now);
-                if let Some(write) = self
-                    .session.composer
-                    .selector
-                    .favorites
-                    .begin_set(key, on, added_at)
-                {
-                    self.session.composer.selector.fav_queued.push(write);
-                    self.flush_favorites();
-                }
-            }
+            } => self.toggle_favorite(config_id, model_id, options),
             SelectorAct::ToggleFlyout(id) => self.draft_mut(host).selector.open_flyout = id,
             SelectorAct::SetOption { option_id, value } => {
                 // A footer option's flyout closes on its pick (`OptionRow`); the Edit flyout
@@ -424,6 +411,22 @@ impl State {
         }
     }
 
+    /// A model's star pressed: the shared favorites gain or lose it.
+    pub(crate) fn toggle_favorite(&mut self, config_id: String, model_id: String, options: Option<BTreeMap<String, String>>) {
+        let key = sel::favorite_key(config_id, model_id, options);
+        let on = !self.session.composer.selector.favorites.contains(&key);
+        let added_at = iso_now(self.now);
+        if let Some(write) = self
+            .session.composer
+            .selector
+            .favorites
+            .begin_set(key, on, added_at)
+        {
+            self.session.composer.selector.fav_queued.push(write);
+            self.flush_favorites();
+        }
+    }
+
     /// Clears the typed API and gateway keys when a setup opens or closes, so a key typed
     /// for one agent can never be sent to another agent's sign-in.
     fn clear_setup_keys(&mut self, host: &Host) {
@@ -495,28 +498,7 @@ impl State {
     /// The search results in the order the panel lists them.
     fn selector_rows(&self, host: &Host) -> Vec<SearchRow> {
         let ctx = self.selector_ctx(host);
-        let projection = self.selector_projection(host, &ctx, false);
-        let PanelView::Search {
-            own,
-            others,
-            agents,
-            ..
-        } = projection.view
-        else {
-            return Vec::new();
-        };
-        let effective = projection.effective_id;
-        own.into_iter()
-            .map(|m| SearchRow::Model {
-                config_id: effective.clone(),
-                model_id: m.value,
-            })
-            .chain(others.into_iter().map(|h| SearchRow::Model {
-                config_id: Some(h.config_id),
-                model_id: h.model.value,
-            }))
-            .chain(agents.into_iter().map(|t| SearchRow::Agent(t.config_id)))
-            .collect()
+        search_rows(self.selector_projection(host, &ctx, false))
     }
 
     /// `openAgent`: the launcher selects that agent; a chat only shows its models. An agent not
@@ -927,7 +909,7 @@ impl State {
 
     // ----- favorites -----
 
-    fn read_favorites(&mut self) {
+    pub(crate) fn read_favorites(&mut self) {
         let ui = &mut self.session.composer.selector;
         if ui.favorites_asked || ui.favorites_loaded {
             return;
@@ -1124,8 +1106,33 @@ fn launcher_agent_ready(ctx: &SelectorCtx, config_id: &str) -> bool {
         .is_some_and(|tab| sel::agent_group(tab, &ctx.configs, Some(config_id)) == sel::AgentGroup::Ready)
 }
 
+/// The search results in the order a panel lists them.
+pub(crate) fn search_rows(projection: PanelProjection) -> Vec<SearchRow> {
+    let PanelView::Search {
+        own,
+        others,
+        agents,
+        ..
+    } = projection.view
+    else {
+        return Vec::new();
+    };
+    let effective = projection.effective_id;
+    own.into_iter()
+        .map(|m| SearchRow::Model {
+            config_id: effective.clone(),
+            model_id: m.value,
+        })
+        .chain(others.into_iter().map(|h| SearchRow::Model {
+            config_id: Some(h.config_id),
+            model_id: h.model.value,
+        }))
+        .chain(agents.into_iter().map(|t| SearchRow::Agent(t.config_id)))
+        .collect()
+}
+
 /// A search result row, in list order.
-enum SearchRow {
+pub(crate) enum SearchRow {
     Model {
         config_id: Option<String>,
         model_id: String,
