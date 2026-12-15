@@ -101,12 +101,12 @@ fn escape_shows_the_computer_shown_before() {
     settle(&mut rt);
     tap(&mut rt, "settings-computer-host-b");
 
-    rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
-    rt.frame(0.1);
+    let escape = KeyEvent { key: Key::Escape, mods: Mods::default() };
+    rt.update_if(move |s, tx| crate::keys::on_key(s, &escape, tx));
     settle(&mut rt);
 
+    assert!(!rt.state.overlays.is_open(APP), "Escape closes Settings");
     assert_eq!(rt.state.host_switcher.active_host_id, LOCAL_HOST_ID);
-    assert!(!rt.state.overlays.is_open(APP));
 }
 
 /// Change theme closes Settings and opens the theme picker on the computer edited, so
