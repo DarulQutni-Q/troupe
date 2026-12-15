@@ -309,7 +309,7 @@ impl State {
                     timestamp: Some(message.timestamp),
                 })
         });
-        running_background(calls, boundary.as_ref()).len()
+        running_background(calls, boundary.as_ref(), self.session_agent_live(session_id)).len()
     }
 
     pub(crate) fn runs_background_subagents(&self, session_id: &str) -> bool {
