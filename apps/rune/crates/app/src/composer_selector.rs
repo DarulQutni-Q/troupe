@@ -878,19 +878,12 @@ impl State {
     pub(crate) fn selector_flyout_focus_tick(&mut self, focused: Option<&str>) -> bool {
         let mut changed = false;
         for (host, draft) in &mut self.session.composer.drafts {
-            let Some(id) = draft.selector.open_flyout.clone().filter(|_| draft.agent_open) else {
-                draft.flyout_focused = None;
-                continue;
-            };
-            let (scope, trigger) = ui::composer::selector::flyout_focus_keys(&host.key(), &id);
-            let inside = focused.is_some_and(|f| f == scope || f.strip_prefix(scope.as_str()).is_some_and(|r| r.starts_with('-')));
-            if inside {
-                draft.flyout_focused = Some(id);
-            } else if draft.flyout_focused.as_deref() == Some(id.as_str()) && focused != Some(trigger.as_str()) {
-                draft.selector.open_flyout = None;
-                draft.flyout_focused = None;
-                changed = true;
-            }
+            let open = draft.agent_open;
+            changed |= flyout_focus_step(&host.key(), open, &mut draft.selector.open_flyout, &mut draft.flyout_focused, focused);
+        }
+        let profile = &mut self.subagents_ui;
+        if let Some(id) = profile.model_menu.clone() {
+            changed |= flyout_focus_step(&format!("subagent-profile-{id}"), true, &mut profile.panel.open_flyout, &mut profile.flyout_focused, focused);
         }
         changed
     }
@@ -1104,6 +1097,27 @@ fn launcher_agent_ready(ctx: &SelectorCtx, config_id: &str) -> bool {
     tabs.iter()
         .find(|tab| sel::agent_tab_selected(tab, Some(config_id)))
         .is_some_and(|tab| sel::agent_group(tab, &ctx.configs, Some(config_id)) == sel::AgentGroup::Ready)
+}
+
+/// One open selector's flyout against the focused key: focus inside marks it, and focus
+/// leaving it for anything but its own trigger closes it. Whether the flyout closed.
+fn flyout_focus_step(panel_key: &str, open: bool, open_flyout: &mut Option<String>, flyout_focused: &mut Option<String>, focused: Option<&str>) -> bool {
+    let Some(id) = open_flyout.clone().filter(|_| open) else {
+        *flyout_focused = None;
+        return false;
+    };
+    let (scope, trigger) = ui::composer::selector::flyout_focus_keys(panel_key, &id);
+    let inside = focused.is_some_and(|f| f == scope || f.strip_prefix(scope.as_str()).is_some_and(|r| r.starts_with('-')));
+    if inside {
+        *flyout_focused = Some(id);
+        return false;
+    }
+    if flyout_focused.as_deref() == Some(id.as_str()) && focused != Some(trigger.as_str()) {
+        *open_flyout = None;
+        *flyout_focused = None;
+        return true;
+    }
+    false
 }
 
 /// The search results in the order a panel lists them.

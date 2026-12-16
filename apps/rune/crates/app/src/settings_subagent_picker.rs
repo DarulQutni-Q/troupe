@@ -381,6 +381,7 @@ impl State {
     fn subagents_close_picker(&mut self) {
         self.subagents_ui.model_menu = None;
         self.subagents_ui.panel.reset();
+        self.subagents_ui.flyout_focused = None;
         self.subagents_ui.search = fresh_search();
     }
 

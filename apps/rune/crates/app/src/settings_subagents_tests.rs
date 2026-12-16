@@ -482,3 +482,16 @@ fn each_installed_profile_has_a_model_chip_naming_its_model() {
     let chip = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("subagent-profile-claude-agent")).expect("the chip");
     assert_eq!(chip.label.as_deref(), Some("Sonnet. Agent and model. Currently Claude Agent"), "the saved list's current model");
 }
+
+#[test]
+fn a_profiles_flyout_closes_when_focus_leaves_it() {
+    let mut rt = opened();
+    with_composer_agents(&mut rt);
+    act(&mut rt, "claude", SelectorAct::Open(true));
+    act(&mut rt, "claude", SelectorAct::ToggleFlyout(Some("web_search".into())));
+    let tick = |rt: &mut Runtime<State>, focused: &str| rt.state.selector_flyout_focus_tick(Some(focused));
+    assert!(!tick(&mut rt, "subagent-profile-claude-opt-flyout-web_search-on"), "focus inside keeps it open");
+    assert!(!tick(&mut rt, "subagent-profile-claude-opt-web_search"), "its own trigger keeps it open");
+    assert!(tick(&mut rt, "subagent-profile-claude-selector-search"), "focus elsewhere closes it");
+    assert_eq!(rt.state.subagents_ui.panel.open_flyout, None);
+}
