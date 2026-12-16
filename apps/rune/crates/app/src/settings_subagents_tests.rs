@@ -444,7 +444,9 @@ fn a_profile_saves_context_and_on_off_options() {
     );
     act(&mut rt, "claude", SelectorAct::Open(true));
     act(&mut rt, "claude", set_option("context", "1m"));
+    let set = calls(&rt, WsRequestType::SubagentSettingsSet).pop().expect("a save");
     assert_eq!(last_upsert(&rt)["configOptions"], json!({ "context": "1m" }));
+    reply(&mut rt, set.0, Ok(rules_applied(&set.1)));
     act(&mut rt, "claude", SelectorAct::ToggleOption { option_id: "web_search".into(), checked: true });
     assert_eq!(last_upsert(&rt)["configOptions"], json!({ "context": "1m", "web_search": "true" }), "the saved Context value is kept");
 }

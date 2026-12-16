@@ -22,7 +22,7 @@ use ui::Button;
 use crate::State;
 use crate::composer::edit_access;
 use crate::composer_selector::{SearchRow, fresh_search, search_rows};
-use crate::composer_selector_view::{SelectorCtx, model_config_id, tab_in};
+use crate::composer_selector_view::{SelectorCtx, model_config_id, option_of, tab_in};
 
 /// `NO_PROJECT`.
 const NO_PROJECT: &str = "Open a project to load models";
@@ -254,6 +254,21 @@ impl State {
     /// options and models with the profile's saved model listed and current, its saved option
     /// values as the panel's picks, its modes with the saved one current, and only the tabs
     /// [`Self::subagent_tabs`] offers.
+    /// The agent's options and models as the composer knows them, except that a saved catalog
+    /// the agent listed through `models` stays a model list: `known_options` hands it on as a
+    /// `model` config option, and a pick would then save a config option the agent lacks.
+    fn subagent_known_options(&self, agent: &str, cwd: &str) -> (Vec<Value>, Option<Value>) {
+        let known = self.known_options(agent, cwd);
+        let saved = sel::known_catalog(&self.session.chat.acp, &self.session.composer.selector.catalogs, cwd, agent);
+        match saved {
+            Some(catalog) if catalog.source == sel::CatalogSource::Models && known.1.is_none() && known.0 == [option_of(&catalog)] => {
+                let models: Vec<Value> = catalog.options.iter().map(|m| json!({ "modelId": m.value, "name": m.name, "description": m.description })).collect();
+                (Vec::new(), Some(json!({ "currentModelId": catalog.current_value, "availableModels": models })))
+            }
+            _ => known,
+        }
+    }
+
     pub(crate) fn subagent_selector_ctx(&self, profile: &Object, all: &[Object]) -> SelectorCtx {
         let agent = profile["agentId"].as_str().unwrap_or_default();
         let (cwd, _) = self.subagents_place();
@@ -264,7 +279,7 @@ impl State {
             .filter(|e| tabs.contains(&sel::armable_config_id(e, &configs).unwrap_or_else(|| e.config_id.clone())))
             .collect();
         let saved_model = profile.get("model").and_then(Value::as_str).filter(|m| !m.is_empty());
-        let (options, models) = self.known_options(agent, &cwd);
+        let (options, models) = self.subagent_known_options(agent, &cwd);
         let (options, models) = rules::with_saved_model(options, models, saved_model);
         let saved_mode = profile.get("mode").and_then(Value::as_str);
         SelectorCtx {
