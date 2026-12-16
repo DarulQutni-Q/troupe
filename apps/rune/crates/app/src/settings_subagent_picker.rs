@@ -263,9 +263,12 @@ impl State {
         let Some(catalog) = sel::known_catalog(&self.session.chat.acp, &self.session.composer.selector.catalogs, cwd, agent) else {
             return (options, models);
         };
-        // `known_options` hands a saved catalog on as a `model` config option; drop that copy.
+        // With nothing else known, `known_options` hands the saved catalog on as its lone
+        // `model` config option; drop that copy. A real option from a session or cache stays.
         let as_option = option_of(&catalog);
-        options.retain(|o| *o != as_option);
+        if models.is_none() && options == [as_option.clone()] {
+            options.clear();
+        }
         if sel::catalog_from_session_state(models.as_ref(), Some(options.as_slice())).is_some() {
             return (options, models);
         }
