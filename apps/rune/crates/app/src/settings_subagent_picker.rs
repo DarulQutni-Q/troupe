@@ -254,18 +254,30 @@ impl State {
     /// options and models with the profile's saved model listed and current, its saved option
     /// values as the panel's picks, its modes with the saved one current, and only the tabs
     /// [`Self::subagent_tabs`] offers.
-    /// The agent's options and models as the composer knows them, except that a saved catalog
-    /// the agent listed through `models` stays a model list: `known_options` hands it on as a
-    /// `model` config option, and a pick would then save a config option the agent lacks.
+    /// The agent's options and models as the composer knows them, with its saved catalog
+    /// merged in when they list no models (a warm session or cache with only a Thinking
+    /// option, say). The catalog keeps its own shape: one the agent listed through `models`
+    /// stays a model list, so a pick never saves a config option the agent lacks.
     fn subagent_known_options(&self, agent: &str, cwd: &str) -> (Vec<Value>, Option<Value>) {
-        let known = self.known_options(agent, cwd);
-        let saved = sel::known_catalog(&self.session.chat.acp, &self.session.composer.selector.catalogs, cwd, agent);
-        match saved {
-            Some(catalog) if catalog.source == sel::CatalogSource::Models && known.1.is_none() && known.0 == [option_of(&catalog)] => {
-                let models: Vec<Value> = catalog.options.iter().map(|m| json!({ "modelId": m.value, "name": m.name, "description": m.description })).collect();
-                (Vec::new(), Some(json!({ "currentModelId": catalog.current_value, "availableModels": models })))
+        let (mut options, models) = self.known_options(agent, cwd);
+        let Some(catalog) = sel::known_catalog(&self.session.chat.acp, &self.session.composer.selector.catalogs, cwd, agent) else {
+            return (options, models);
+        };
+        // `known_options` hands a saved catalog on as a `model` config option; drop that copy.
+        let as_option = option_of(&catalog);
+        options.retain(|o| *o != as_option);
+        if sel::catalog_from_session_state(models.as_ref(), Some(options.as_slice())).is_some() {
+            return (options, models);
+        }
+        match catalog.source {
+            sel::CatalogSource::Models => {
+                let list: Vec<Value> = catalog.options.iter().map(|m| json!({ "modelId": m.value, "name": m.name, "description": m.description })).collect();
+                (options, Some(json!({ "currentModelId": catalog.current_value, "availableModels": list })))
             }
-            _ => known,
+            sel::CatalogSource::Config => {
+                options.push(as_option);
+                (options, models)
+            }
         }
     }
 

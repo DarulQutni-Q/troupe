@@ -495,3 +495,20 @@ fn a_profiles_flyout_closes_when_focus_leaves_it() {
     assert!(tick(&mut rt, "subagent-profile-claude-selector-search"), "focus elsewhere closes it");
     assert_eq!(rt.state.subagents_ui.panel.open_flyout, None);
 }
+
+#[test]
+fn a_cache_with_only_a_thinking_option_keeps_the_saved_model_list() {
+    let mut rt = opened();
+    with_composer_agents(&mut rt);
+    edit(&mut rt, |s| {
+        s.session.chat.acp.agent_options_cache.insert("claude-acp".into(), json!({ "configOptions": [thinking()] }));
+    });
+    act(&mut rt, "claude", SelectorAct::Open(true));
+    act(&mut rt, "claude", pick(None, "opus", None));
+    assert_eq!(
+        last_upsert(&rt),
+        json!({ "id": "claude", "agentId": "claude-acp", "enabled": true, "model": "opus", "mode": null, "configOptions": {}, "approvals": "ask", "description": null })
+    );
+    let chip = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("subagent-profile-claude-agent")).expect("the composer's pill");
+    assert_eq!(chip.label.as_deref(), Some("Opus. Medium. Agent and model. Currently Claude Agent"), "the saved list's models and the cached Thinking level both show");
+}
